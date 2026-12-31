@@ -626,6 +626,7 @@ static int give(unsigned int component, unsigned int port, unsigned int context,
 #define OUT_SIZE  ((unsigned int)MAX_W * MAX_H * 3 / 2)
 #define RING_MAX  8
 #define FIFO      256
+#define FIFO_FULL 16                    /* packets waiting: a client's send waits */
 #define SERVICE   "decode/1"
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -636,6 +637,9 @@ static int bufs_ready;
 
 struct pkt { unsigned char * d; unsigned int len, at, flags; long long pts; };
 struct pic { int k; unsigned int len, flags; long long pts; unsigned int video[10]; };
+
+/* an answer pump looks for among the messages (disable_port) */
+static struct { unsigned int type, status; int got; } awaited;
 
 static struct {
   int on, enabled, broken, component_on;
@@ -746,6 +750,7 @@ static int pump(void)
       memmove(S.rx, S.rx + 1, (size_t)--S.rxn * sizeof *S.rx);
       if (p.flags & MMAL_FLAG_EOS) S.eos_out = 1;
       if (actual < 0) { vlog("vchiqd: a picture's transfer was aborted\n"); S.dropped++; give_out(p.k); continue; }
+      if (p.len == 0) { give_out(p.k); continue; }   /* (the stream's end, without a picture) */
       S.done[S.dn++] = p;
       continue;
     }
@@ -764,11 +769,11 @@ static int pump(void)
       }
       if (c >= 100 && c < 100 + OUT_BUFFERS) {
         int k = (int)c - 100;
-        if (m->length == 0) {
-          if (m->flags & MMAL_FLAG_EOS) S.eos_out = 1;
-          give_out(k);
-          continue;
-        }
+        /* (an empty one is only a buffer back; the stream's end, though
+           empty, has a bulk transfer of 8 bytes behind it all the same, as
+           Linux's: left unasked, the firmware waited for it, and the port
+           was never disabled) */
+        if (m->length == 0 && !(m->flags & MMAL_FLAG_EOS)) { give_out(k); continue; }
         if (m->payload_in_message || m->length > ob[k].size || S.rxn == OUT_BUFFERS) {
           vlog("vchiqd: a picture of %u bytes not taken\n", m->length);
           give_out(k);
@@ -781,9 +786,15 @@ static int pump(void)
         S.rx[S.rxn].pts = m->pts;
         memcpy(S.rx[S.rxn].video, m->video, sizeof m->video);
         S.rxn++;
-        if (bulk(MSG_BULK_RX, &ob[k], m->length) < 0) S.broken = 1;
+        if (bulk(MSG_BULK_RX, &ob[k], m->length ? m->length : 8) < 0) S.broken = 1;
         continue;
       }
+      continue;
+    }
+    if (awaited.type && mh->type == awaited.type) {
+      awaited.type = 0;
+      awaited.status = len >= sizeof *mh + 4 ? *(unsigned int *)(d + sizeof *mh) : 1;
+      awaited.got = 1;
       continue;
     }
     if (mh->type == MMAL_EVENT_TO_HOST) continue;   /* (a format's change: the size is the client's) */
@@ -835,27 +846,42 @@ static int ports_on(void)
   return S.broken ? -1 : 0;
 }
 
+/* a port disabled: 0, or -1. The firmware answers once the pictures it had
+   under way are out, and each needs its bulk receive asked: so the answer
+   is waited for with the pump running (mmal_call only queues what else
+   comes: the firmware waited for us, we for it, and the decoder was
+   refused from then on) */
+static int disable_port(struct port_reply * port)
+{
+  struct { unsigned int component, port, action; struct mmal_port p; } a;
+  double t;
+  memset(&a, 0, sizeof a);
+  a.component = S.component;
+  a.port = port->handle;
+  a.action = MMAL_PORT_ACTION_DISABLE;
+  a.p = port->info.port;
+  awaited.type = MMAL_PORT_ACTION;
+  awaited.got = 0;
+  if (mmal_send(MMAL_PORT_ACTION, &a, sizeof a) < 0) { awaited.type = 0; return -1; }
+  for (t = now_ms(); !awaited.got && now_ms() - t < 2000; ) if (!pump()) mynos_sleep(1000);
+  awaited.type = 0;
+  return awaited.got && awaited.status == 0 ? 0 : -1;
+}
+
 /* the ports disabled, every buffer back (the transfers done first);
    with destroy, the component gone too: -1 if the firmware did not give
    everything back (the decoder then refused from now on) */
 static int ports_off(int destroy)
 {
-  struct { unsigned int component, port, action; struct mmal_port p; } a;
-  struct port_reply * ports[2] = { &S.in, &S.out };
   unsigned int st;
   double t;
   int i, busy = 0;
   S.enabled = 0;
   while (S.qn > 0) { free(S.q[S.qh].d); S.q[S.qh].d = NULL; S.qh = (S.qh + 1) % FIFO; S.qn--; }
   for (t = now_ms(); (bulk_tx_out > 0 || bulk_rx_out > 0) && now_ms() - t < 1000; ) if (!pump()) mynos_sleep(1000);
-  for (i = 0; i < 2 && S.component_on; i++) {
-    memset(&a, 0, sizeof a);
-    a.component = S.component;
-    a.port = ports[i]->handle;
-    a.action = MMAL_PORT_ACTION_DISABLE;
-    a.p = ports[i]->info.port;
-    if (mmal_call(MMAL_PORT_ACTION, &a, sizeof a, &st, sizeof st) < 4 || st != 0)
-      vlog("vchiqd: the decoder's %s not disabled\n", i == 0 ? "input" : "output");
+  if (S.component_on) {
+    if (disable_port(&S.in) < 0) vlog("vchiqd: the decoder's input not disabled\n");
+    if (disable_port(&S.out) < 0) vlog("vchiqd: the decoder's output not disabled\n");
   }
   for (t = now_ms(); now_ms() - t < 1000; ) {
     for (busy = 0, i = 0; i < N_IN; i++) busy |= ib[i].busy;
@@ -970,6 +996,16 @@ static void finish(void)
   S.on = 0;
 }
 
+/* until the pump moved something, 20 ms at most (the lock let go meanwhile) */
+static void wait_change(void)
+{
+  struct timespec until;
+  clock_gettime(CLOCK_REALTIME, &until);
+  until.tv_nsec += 20000000L;
+  if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+  pthread_cond_timedwait(&changed, &lock, &until);
+}
+
 /* a session's request (the lock held); 1 when the session ends */
 static int request(int ch, wire_reader * r)
 {
@@ -1001,7 +1037,11 @@ static int request(int ch, wire_reader * r)
     unsigned int n;
     const char * b = wire_get_string(r, &n);
     struct pkt * p;
+    double t0;
     if (r->error || n == 0) { reply_error(ch, "send: a packet"); return 0; }
+    /* (a client faster than the decoder: it waits here, unless pictures
+       wait for it, which the decoder may need taken to go on) */
+    for (t0 = now_ms(); S.qn >= FIFO_FULL && S.fn == 0 && !S.broken && now_ms() - t0 < 1000; ) wait_change();
     if (S.qn == FIFO) { reply_error(ch, "send: the decoder's queue is full"); return 0; }
     p = &S.q[(S.qh + S.qn) % FIFO];
     if (!(p->d = malloc(n))) { reply_error(ch, "vchiqd: out of memory"); return 0; }
@@ -1017,13 +1057,8 @@ static int request(int ch, wire_reader * r)
     wire_writer w;
     double t0 = now_ms();
     /* (the end: its flag back, and no picture still on its way) */
-    while (wait && S.fn == 0 && !(S.eos_out && S.rxn == 0 && S.dn == 0) && !S.broken && now_ms() - t0 < 1000) {
-      struct timespec until;
-      clock_gettime(CLOCK_REALTIME, &until);
-      until.tv_nsec += 20000000L;
-      if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
-      pthread_cond_timedwait(&changed, &lock, &until);
-    }
+    while (wait && S.fn == 0 && !(S.eos_out && S.rxn == 0 && S.dn == 0) && !S.broken && now_ms() - t0 < 1000)
+      wait_change();
     wire_writer_init(&w);
     wire_reply_ok(&w);
     if (S.fn == 0) wire_put_bool(&w, 0);
