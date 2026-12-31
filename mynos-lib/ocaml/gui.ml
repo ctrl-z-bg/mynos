@@ -1322,8 +1322,13 @@ let menu_bar ui id bar =
    displayd without next_events: the second windows looked at between
    the main one's waits, every 50 ms while one is open. *)
 
-let open_window ?(title = "") ?resizable w h =
+let open_window ?(title = "") ?resizable ?above w h =
   let window = Display.window ~title (to_window w) (to_window h) in
+  (* (kept above a window of the program's, its main one say: a tool
+     window; an older displayd, without keep_above: as any, mynos-dchy.83) *)
+  (match above with
+   | Some (u : ui) -> (try Display.keep_above window (Some u.window) with Ipc.Remote_error _ -> ())
+   | None -> ());
   (match resizable with
    | Some (mw, mh) -> (try Display.set_resizable window (to_window mw) (to_window mh) with Ipc.Remote_error _ -> ())
    | None -> ());

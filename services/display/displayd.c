@@ -775,6 +775,10 @@ struct window {
      it without the focus; pimg: the pointer's picture over it; asks: its
      program asked for the focus and may not take it */
   int bare, popup, parent, rel_x, rel_y;
+  /* (mynos-dchy.83) kept above: the slot of another window of its
+     program's that it stays just above (raised with it, never under it:
+     a program's tool window, Euterpe's effects), -1: none */
+  int above;
   int follow, told_x, told_y;
   struct pimage * pimg;
   int asks;
@@ -5153,20 +5157,31 @@ static int deliver_key(const unsigned char * k, int len)
 /* ---- the window stack ---- */
 
 /* popups above their parents, in the order they are in; those of no
-   window above all */
+   window above all. And the windows kept above another (keep_above,
+   mynos-dchy.83) just above it, with their popups, in the order they are
+   in: raising a window raises those kept above it, and raising one of
+   them leaves it above the others kept there */
+static int stack_was[MAXWIN], stack_n;
+static void stack_place(int slot)
+{
+  int j;
+  order[stack_n++] = slot;
+  for (j = 0; j < norder; j++)
+    if (win[stack_was[j]].popup && win[stack_was[j]].parent == slot) order[stack_n++] = stack_was[j];
+  for (j = 0; j < norder; j++)
+    if (!win[stack_was[j]].popup && win[stack_was[j]].above == slot) stack_place(stack_was[j]);
+}
+
 static void popups_up(void)
 {
-  static int was[MAXWIN];
-  int i, j, n = 0, any = 0;
-  for (i = 0; i < norder; i++) any |= win[order[i]].popup;
+  int i, j, any = 0;
+  for (i = 0; i < norder; i++) any |= win[order[i]].popup || win[order[i]].above >= 0;
   if (!any) return;
-  memcpy(was, order, norder * sizeof was[0]);
-  for (i = 0; i < norder; i++) {
-    if (win[was[i]].popup) continue;
-    order[n++] = was[i];
-    for (j = 0; j < norder; j++) if (win[was[j]].popup && win[was[j]].parent == was[i]) order[n++] = was[j];
-  }
-  for (j = 0; j < norder; j++) if (win[was[j]].popup && win[was[j]].parent < 0) order[n++] = was[j];
+  memcpy(stack_was, order, norder * sizeof stack_was[0]);
+  stack_n = 0;
+  for (i = 0; i < norder; i++)
+    if (!win[stack_was[i]].popup && win[stack_was[i]].above < 0) stack_place(stack_was[i]);
+  for (j = 0; j < norder; j++) if (win[stack_was[j]].popup && win[stack_was[j]].parent < 0) order[stack_n++] = stack_was[j];
 }
 
 static void raise_window(int slot)
@@ -5321,6 +5336,7 @@ static void remove_window(int slot)
   int i, j, went = -1;
   if (!w->used) return;
   for (i = 0; i < nwin; i++) if (win[i].used && win[i].popup && win[i].parent == slot) remove_window(i);
+  for (i = 0; i < nwin; i++) if (win[i].used && win[i].above == slot) win[i].above = -1;
   if (w->waiting >= 0) {
     struct event e;
     memset(&e, 0, sizeof e);
@@ -7007,6 +7023,10 @@ static const wire_request_doc requests[] = {
     "The screen's picture size in millimetres, from its EDID (its first detailed timing, else its "
     "size in centimetres); 0 x 0 where not known (no EDID read here, a projector, a TV giving only "
     "its aspect ratio). With the session's size, its pixels' density: what text's size follows." },
+  { 0, "keep_above", "(window:I,over:I)", "U",
+    "Keep a window just above another of the caller's (over; 0: no more): raised with it, never "
+    "under it; still focused, moved and closed as any (a tool window: an effect's controls above "
+    "the program playing)." },
 };
 
 static void describe(int ch)
@@ -7053,6 +7073,7 @@ static struct window * new_window(int ch, int caller, int ww, int hh)
   w->waiting = -1;
   w->grouped = 0;
   w->parent = -1;
+  w->above = -1;
   {
     int k = seat_of(caller);
     w->desk = k >= 0 ? MAXDESKS + k : cur_desk >= MAXDESKS ? home_desk : cur_desk;
@@ -8636,6 +8657,24 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_cstring(&o, edid.name);
     wire_put_int(&o, ow); wire_put_int(&o, oh); wire_put_int(&o, hz);
     send_reply(ch, &o);
+    break;
+  }
+  case 68: {                                       /* keep_above (mynos-dchy.83) */
+    int wid = wire_get_int(&r), oid = wire_get_int(&r), up = -1, k, n;
+    struct window * o;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (oid) {
+      if (!(o = owned(ch, oid, caller))) return;
+      up = (int)(o - win);
+      if (w->popup || o->popup || o == w) { reply_error(ch, "not a window to keep above"); return; }
+      for (k = up, n = 0; k >= 0 && n <= MAXWIN; k = win[k].above, n++)   /* (no loop) */
+        if (k == (int)(w - win)) { reply_error(ch, "kept above itself"); return; }
+    }
+    reply_unit(ch);
+    w->above = up;
+    popups_up();
+    compose_window(w);
     break;
   }
   case 67: {                                       /* physical (mynos-qmih) */
