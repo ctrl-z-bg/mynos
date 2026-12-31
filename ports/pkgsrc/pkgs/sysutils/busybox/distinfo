@@ -1,0 +1,5 @@
+$NetBSD$
+
+BLAKE2s (busybox-1.38.0.tar.bz2) = b656fc41b0453005848542de32dab06bef2a0b3fb0fca65be75d8ef864c0b8a7
+SHA512 (busybox-1.38.0.tar.bz2) = ba3866f0a9ceabafe8c4d43afaf031bc5554742903b3d08e59a8592351dc09c6e091bb0cd2852b3ed1e79e841de871bac4dc48d9bb1cef9309c3f8495aba0d00
+Size (busybox-1.38.0.tar.bz2) = 2695723 bytes

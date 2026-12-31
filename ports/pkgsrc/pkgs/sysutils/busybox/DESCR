@@ -1,0 +1,4 @@
+BusyBox combines small versions of many common Unix commands (ls, cat,
+grep, sed, awk, find, xargs, sort, diff, tar, gzip...) in one program,
+run as "busybox COMMAND". On MyNOS it is the commands of bash's scripts
+and of programs built for Linux (Claude Code's Bash tool).
