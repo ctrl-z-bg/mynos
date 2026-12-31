@@ -51,6 +51,16 @@
  int deleteCS(XExtData *extData)
  {
  	if(extData) delete (util::CriticalSection *)extData->private_data;
+@@ -332,6 +338,9 @@
+ 		{
+ 			dlerror();  // Clear error state
+ 			__dlopen = (_dlopenType)dlsym(RTLD_NEXT, "dlopen");
++			// MyNOS: none after this library when a program took it with
++			// dlopen() (Wine): the program's own, the C library's
++			if(!__dlopen) __dlopen = (_dlopenType)dlsym(RTLD_DEFAULT, "dlopen");
+ 			char *err = dlerror();
+ 			if(!__dlopen)
+ 			{
 --- a/server/faker.h
 +++ b/server/faker.h
 @@ -83,6 +83,45 @@
