@@ -43,6 +43,11 @@
 # ...": QEMU key names pressed 300 ms each, one after the other (a game that
 # reads its keys once a frame misses a press and release between two). SOUND=wav:FILE (tools/run-qemu.sh's):
 # the sound card recorded.
+# GL=1 (with PKGSRC, a Wine with OpenGL: 11.0nb4, mynos-rawl.17): APP is
+# tests/gl.c (OpenGL, then Direct3D 9, each picture read back), for a minute
+# (GL_LOOP); GL=32 its 32-bit build. MyNOS's mesa package (ports/mesa/package,
+# build/mesa-ARCH/stage) goes into the repository: wine needs it. Its lines
+# in shots/np.txt.
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -81,6 +86,10 @@ X
 else
     echo 'export WINESERVER=/usr/local/pkg/wine/bin/wineserver; W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine' > $w/t.sh
 fi
+case ${GL:-} in
+    1) APP=${APP:-'Z:\home\user\gl.exe'}; echo 'export GL_LOOP=60' >> $w/t.sh ;;
+    32) APP=${APP:-'Z:\home\user\gl32.exe'}; echo 'export GL_LOOP=60' >> $w/t.sh ;;
+esac
 printf "APP='%s'\n" "${APP:-notepad}" >> $w/t.sh
 cat >> $w/t.sh <<'X'
 /usr/local/pkg/xserver/bin/Xmynos :0 -ac > /home/user/x.log 2>&1 &
@@ -102,16 +111,28 @@ if [ -n "$pk" ]; then
     # (a spec's path relative to the tree: pkg-build-native.sh reads ./SPEC)
     sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xserver/package > $rel/xserver.package
     tools/pkg-build-native.sh $r/local/repo $rel/xserver.package | tail -1
+    # (OpenGL's, which wine needs from 11.0nb4: and its xlibs, the package)
+    if [ -d build/mesa-$arch/stage ]; then
+        sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xlibs/package > $rel/xlibs.package
+        sed "s/^ARCHS=.*/ARCHS=$arch/" ports/mesa/package > $rel/mesa.package
+        tools/pkg-build-native.sh $r/local/repo $rel/xlibs.package | tail -1
+        tools/pkg-build-native.sh $r/local/repo $rel/mesa.package | tail -1
+    fi
     tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
     cp $r/local/repo/index-*.json $r/local/repo/index.json
 else
     mkdir -p $r/local/pkg/wine
     cp -R build/wine-$arch/stage/usr/local/pkg/wine/. $r/local/pkg/wine/
 fi
-cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
+# (xlibs by hand, unless pkg installs its package: with mesa's, above)
+[ -n "$pk" ] && [ -d build/mesa-$arch/stage ] || cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
 [ -n "$pk" ] || cp -R build/xserver-$arch/stage/bin build/xserver-$arch/stage/xkb $r/local/pkg/xserver/
 cc=build/wine-$arch/llvm-mingw/bin/$arch-w64-mingw32-clang
 [ ! -x $cc ] || $cc -O2 -o $r/home/user/fonts.exe ports/wine/tests/fonts.c -lgdi32
+if [ -n "${GL:-}" ]; then
+    $cc -O2 -o $r/home/user/gl.exe ports/wine/tests/gl.c -lopengl32 -lgdi32 -ld3d9
+    build/wine-$arch/llvm-mingw/bin/i686-w64-mingw32-clang -O2 -o $r/home/user/gl32.exe ports/wine/tests/gl.c -lopengl32 -lgdi32 -ld3d9
+fi
 [ ! -f $w/nd.sh ] || cp $w/nd.sh $r/home/user/
 cp $w/lib/* $r/local/lib/ 2>/dev/null || true
 cp $w/t.sh $r/home/user/
@@ -173,7 +194,7 @@ sleep 20; shot end
 fi
 mon quit; qemu=; sleep 2
 cd "$root"
-for f in boot.txt np.err x.log fonts.txt nd.txt; do
+for f in boot.txt np.txt np.err x.log fonts.txt nd.txt; do
     tools/in-container.sh test tools/ext2-disk.py mcopy -o -i $rel/disk.img ::/home/user/$f $rel/shots/$f >/dev/null 2>&1 || true
 done
 rm -f $w/disk.img
@@ -187,6 +208,7 @@ echo "---- wineboot"; cat $out/boot.txt 2>/dev/null || echo "(none)"
 echo "---- fonts (ports/wine/tests/fonts.c)"
 { grep -a '^families\|^asked' $out/fonts.txt; grep -ac '^family' $out/fonts.txt | sed 's/^/families listed: /'
   grep -a '^family' $out/fonts.txt | grep -ai 'liberation\|dejavu' | head -12; } 2>/dev/null || echo "(none)"
+[ -z "${GL:-}" ] || { echo "---- OpenGL and Direct3D (ports/wine/tests/gl.c)"; grep -a '^[0-9]*-bit\|^gl\|^d3d9\|^done' $out/np.txt 2>/dev/null | head -24 || echo "(none)"; }
 echo "---- notepad's errors"; grep -avE 'menubuilder|:(trace|warn):' $out/np.err 2>/dev/null | head -20
 echo "---- X extensions Wine uses (mynos-m3mx.25)"
 grep -aoE 'Found XRandR [0-9.]+|XRandR support not compiled in|XInput2 [0-9.]+ available|XInput 2.0 not available|XInput2 was not available at compile time|xfixes (succesully initialized|not supported)|Xcursor failed to load' \

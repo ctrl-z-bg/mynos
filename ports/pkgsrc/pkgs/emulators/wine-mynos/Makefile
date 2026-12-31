@@ -20,9 +20,12 @@
 # Wine's tree; patch-configure builds it, patch-dlls_mmdevapi_main.c tries it.
 # 32-bit programs (mynos-m3mx.31): patch-dlls_ntdll_unix_signal__x86__64.c,
 # their segments in the LDT as on macOS; the i386 PE half beside x86_64's.
+# OpenGL, and Direct3D on it (mynos-rawl.17): MyNOS's Mesa (graphics/MesaLib
+# is graphics/mynos-mesa; the package mesa on MyNOS, ports/pkgsrc/needs), by
+# GLX: patch-dlls_winex11.drv_x11drv__main.c.
 
 DISTNAME=	wine-11.0
-PKGREVISION=	3
+PKGREVISION=	4
 CATEGORIES=	emulators
 MASTER_SITES=	https://dl.winehq.org/wine/source/11.0/
 EXTRACT_SUFX=	.tar.xz
@@ -33,7 +36,7 @@ DISTFILES=	${DEFAULT_DISTFILES} ${LLVM_MINGW}.tar.xz
 
 MAINTAINER=	pkgsrc-users@NetBSD.org
 HOMEPAGE=	https://www.winehq.org/
-COMMENT=	Windows programs on MyNOS (Wine 11.0, 64-bit and 32-bit, X11, sound)
+COMMENT=	Windows programs on MyNOS (Wine 11.0, 64-bit and 32-bit, X11, sound, OpenGL)
 LICENSE=	gnu-lgpl-v2.1
 
 ONLY_FOR_PLATFORM=	MyNOS-*-x86_64
@@ -63,7 +66,7 @@ CONFIGURE_ARGS+=	--with-wine-tools=${WINE_TOOLS}
 # 64-bit Unix half; mynos-m3mx.31)
 CONFIGURE_ARGS+=	--enable-archs=i386,x86_64
 CONFIGURE_ARGS+=	--disable-tests --disable-win16
-CONFIGURE_ARGS+=	--with-x --with-freetype
+CONFIGURE_ARGS+=	--with-x --with-freetype --with-opengl
 # X's extensions that Xmynos answers, each its library loaded by name
 # (mynos-m3mx.25): display modes (RandR), raw and relative pointer events
 # (XInput 2; XInput 1 for tablets), Windows' colour cursors (Xcursor, on
@@ -75,7 +78,7 @@ X_EXTS=			xrandr xinput xinput2 xcursor xfixes
 CONFIGURE_ARGS+=	--with-${x}
 .endfor
 .for w in alsa capi coreaudio cups dbus ffmpeg fontconfig gettext gphoto \
-	gnutls gssapi gstreamer inotify krb5 netapi opencl opengl oss pcap \
+	gnutls gssapi gstreamer inotify krb5 netapi opencl oss pcap \
 	pcsclite pulse sane sdl udev unwind usb v4l2 vulkan wayland \
 	xcomposite xinerama xxf86vm
 CONFIGURE_ARGS+=	--without-${w}
@@ -145,6 +148,7 @@ GENERATE_PLIST+=	cd ${DESTDIR}${PREFIX} && \
 			${FIND} * \( -type f -o -type l \) -print | ${SORT};
 
 .include "../../graphics/freetype2/buildlink3.mk"
+.include "../../graphics/MesaLib/buildlink3.mk"
 .include "../../x11/libX11/buildlink3.mk"
 .include "../../x11/libXext/buildlink3.mk"
 .include "../../x11/libXrender/buildlink3.mk"

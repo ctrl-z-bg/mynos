@@ -3,7 +3,7 @@
 # which pkg installs with it, by name, of whatever kind (mynos-m3mx.34).
 # pkgin does not know of them.
 # NAME            NEEDS...
-# Wine's windows are X's: the server, Xmynos
-wine              xserver
+# Wine's windows are X's: the server, Xmynos; its OpenGL MyNOS's Mesa
+wine              mesa xserver
 # Tux Racer: OpenGL (GLX), in a window of X's
 tuxracer          mesa xserver
