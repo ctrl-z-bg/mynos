@@ -7507,3 +7507,15 @@ exactly two. The test does that now, and says it.
 
 **Lesson.** "It does not grow" was said to Cesare from one installation, whose folders are small; the measure at
 twelve sizes said otherwise ten minutes later. And a test for a hazard is tried on the hazard.
+
+## 2026-12-31 — A flood of signals counted against a fixed number fails on a fast i386 (mynos-m3mx.12)
+
+- **Symptom:** the round on fe63072c: "the same with SA_RESTART: no read cut
+  short" FAIL on the i386, on tmpfs, FAT and ext2; its own line said 200000
+  bytes of 200000, no read cut short, 94 handlers.
+- **Cause:** the check also wanted more than 100 handlers run. On one
+  processor the flooding thread gets in about once a millisecond, and
+  super6k under KVM reads the whole stream in 96 to 106 ms: 83 to 94.
+- **Fix:** more than 20: enough to say that there was a flood.
+- **Lesson:** a count that grows with the time a test takes is a measure of the
+  machine; ask of it only that the thing happened.
