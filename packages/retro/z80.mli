@@ -58,6 +58,39 @@ val set_hidden : t -> int -> unit
 val tstates : t -> int
 val set_tstates : t -> int -> unit
 
+val set_contention :
+  t -> mem:(int -> int -> int) -> io_early:(int -> int -> int) -> io_late:(int -> int -> int) -> unit
+(** Contention (mynos-frmu): every cycle of an instruction timed as it
+    happens, as FUSE does. [mem now addr]: the delay before a cycle with
+    [addr] on the bus starts at T-state [now] (as [tstates] counts): a
+    memory read or write (3 T-states), an opcode's fetch (4), or one of
+    an instruction's internal T-states (FUSE's contend_read_no_mreq, at
+    the address its bus holds then: IR, HL, PC...). A port's 4: [io_early
+    now port] gives the T-state after its first, when the port is read or
+    written, [io_late now port] the T-state after the other three. An
+    instruction's T-states are then its constant plus the delays. *)
+
+val set_contention_table :
+  t -> delays:Bytes.t -> pages:int -> io_early:(int -> int -> int) -> io_late:(int -> int -> int) -> unit
+(** The same, faster (no call a cycle): a cycle's delay [delays]'s byte at
+    the T-state into the frame ([now] minus the base: [set_contention_base]),
+    if its address's 16 KB are contended (bit p of [pages]: p * 0x4000);
+    none past the table's end. *)
+
+val set_contended_pages : t -> int -> unit
+(** The pages contended now (a bank paged in or out). *)
+
+val set_contention_base : t -> int -> unit
+(** [tstates] minus the T-state into the frame, before an instruction
+    (or an interrupt) if they no longer differ by it. *)
+
+val clear_contention : t -> unit
+(** No contention again: a cycle's cost back to a test of a flag. *)
+
+val now : t -> int
+(** While an instruction runs (in a bus function), the T-state of its
+    cycle now, if there is contention; else [tstates], its start. *)
+
 type reg =
   | A | F | B | C | D | E | H | L | AF | BC | DE | HL
   | AF' | BC' | DE' | HL' | IX | IY | SP | PC | I | R

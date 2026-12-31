@@ -16,8 +16,14 @@ mynos:/home/user$ zx128 ~/roms/zx/game.z80 a 128K
 second screen (port 0x7FFD), the AY sound chip (ports 0xFFFD and 0xBFFD,
 mixed with the beeper), frames of 70,908 T-states. Its service is
 `zx128<pid>`. A tape loads through the menu's Tape Loader; snapshots of a
-128K (`.z80`) and of a 48K load. No contention, as on the 48K; the +2 and
-+3 are not emulated.
+128K (`.z80`) and of a 48K load. The +2 and +3 are not emulated.
+
+**Contention, as on the machines** (2026-12-31, mynos-frmu): while the ULA
+draws the picture, the CPU waits on 0x4000-0x7FFF (the 128K's banks 1, 3,
+5 and 7 at 0xC000 too) and on the ULA's ports, cycle by cycle as FUSE
+times it: a program running there, or a loader's loop, takes as long as
+on a real Spectrum. `tests/z80/contention.ml` checks it against FUSE's
+own counts.
 
 **Games that come with it** (in `/usr/local/pkg/zxspectrum/games`, named
 without their extension): `glazx`, GLAZX (Eugeny Novikov, 2019, MIT), an
@@ -159,5 +165,5 @@ screen first draws the cells the beam already fetched, so a picture
 changed while the beam passes it tears as on the real machine; the ports
 nobody answers read the floating bus (the byte the ULA fetches then).
 
-Not emulated: memory contention, effects within 8 pixels, turbo
+Not emulated: effects within 8 pixels, turbo
 loaders (a tape's blocks reach the machine only through the ROM's loader).

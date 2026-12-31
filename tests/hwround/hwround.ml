@@ -994,6 +994,39 @@ let cap_fetch what n =
    new. camwatch shows it through mediad for 30 s (no picture kept);
    uvcd's, mediad's and usbd's new log lines say what came: pictures,
    packets, lost ones, a stream run dry *)
+(* the microphone (mynos-y4eq): 3 s recorded through soundd, only their
+   level in the log (each second's peak and RMS, each channel): no sound
+   kept, none written. A working microphone hears the room (its noise, a
+   peak of tens at least); 0 is a path that hears nothing *)
+let microphone () =
+  match Sound.input () with
+  | exception e -> log "microphone: soundd: %s" (Printexc.to_string e)
+  | 0, _, _ -> log "microphone: none (soundd has no input)"
+  | rate, channels, _ ->
+    log "microphone: soundd's input, %d Hz, %d channels" rate channels;
+    match Sound.record 44100 with
+    | exception Ipc.Remote_error (_, m) -> log "microphone: not recorded: %s" m
+    | exception e -> log "microphone: not recorded: %s" (Printexc.to_string e)
+    | st ->
+      (try
+         for second = 1 to 3 do
+           let data, lost = Sound.read st 44100 in
+           let n = String.length data / 4 in
+           let peak = [| 0; 0 |] and sq = [| 0.; 0. |] in
+           for i = 0 to n - 1 do
+             for c = 0 to 1 do
+               let v = String.get_int16_le data (4 * i + 2 * c) in
+               if abs v > peak.(c) then peak.(c) <- abs v;
+               sq.(c) <- sq.(c) +. float (v * v)
+             done
+           done;
+           let rms c = if n = 0 then 0 else int_of_float (sqrt (sq.(c) /. float n)) in
+           log "microphone: second %d: %d frames%s, left peak %d RMS %d, right peak %d RMS %d" second n
+             (if lost > 0 then Printf.sprintf " (%d lost)" lost else "") peak.(0) (rms 0) peak.(1) (rms 1)
+         done
+       with Ipc.Remote_error (_, m) -> log "microphone: the recording ended: %s" m);
+      (try Sound.stop st with _ -> ())
+
 let camera () =
   let logs = [ "uvcd"; "mediad"; "usbd" ] in
   let file s = "/var/log/services/" ^ s ^ ".log" in
@@ -1394,8 +1427,9 @@ let () =
     log "igfxflip: taken away (the next boot without it)"
   end;
   close_viewer ();                  (* (the top bar no more REMOTE) *)
+  step "the microphone" microphone;
   (* soundd's log: its codec's widgets at start (the microphones' paths
-     among them, mynos-y4eq), what it played *)
+     among them, mynos-y4eq), what it played, what it heard *)
   step "soundd's log" (fun () ->
       match machine_name () with
       | None -> log "soundd's log: this machine's name not known"

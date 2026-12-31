@@ -24,6 +24,7 @@
 # Usage: PKGSRC=DIR ports/wine/check-sound.sh [ARCH]   (x86_64, the only one)
 # SOUNDCARD=sb16|virtio|hda (default virtio), as tools/run-qemu.sh's.
 # X=1: under X, in the graphical session (below).
+# LIVE=1 (no PKGSRC): pkg installs the published wine, from GitHub (NET=1).
 # OUT=DIR: the results there instead (several checks at once).
 # TONES='L:R:S ...': the tones the card's recording must have (default the four above).
 set -eu
@@ -31,8 +32,8 @@ cd "$(dirname "$0")/../.."
 root=$(pwd)
 arch=${1:-x86_64}
 tree=build/$arch/tree
-[ -n "${PKGSRC:-}" ] || { echo "check-sound.sh: PKGSRC=DIR (wine's archive and those it needs)" >&2; exit 1; }
-pk=$(cd "$PKGSRC" && pwd)
+[ -n "${PKGSRC:-}${LIVE:-}" ] || { echo "check-sound.sh: PKGSRC=DIR (wine's archive and those it needs), or LIVE=1" >&2; exit 1; }
+pk=${PKGSRC:+$(cd "$PKGSRC" && pwd)}
 cc=build/wine-$arch/llvm-mingw/bin/$arch-w64-mingw32-clang
 for f in $cc $tree/tests/sound/tonemic $tree/tests/sound/ringtest build/xlibs-$arch/stage; do
     [ -e $f ] || { echo "check-sound.sh: no $f (ports/wine/build.sh, ports/xlibs, the tree built)" >&2; exit 1; }
@@ -44,8 +45,11 @@ cat > $w/s.sh <<'X'
 export WINESERVER=/usr/local/bin/wineserver WINEDLLOVERRIDES='mscoree,mshtml='
 W=/usr/local/bin/wine o=/home/user/s.txt
 $W cmd /c echo prefix-made > $o 2>&1
-# (the driver's warnings too: a late timer, a slow answer of soundd's)
-export WINEDEBUG=warn+soundd
+# (a native program beside them, tests/smp/lateness: its late wake-ups)
+[ ! -x /home/user/lateness ] || /home/user/lateness 10 30 300 2 > /home/user/late.txt &
+# (the driver's warnings too: a late timer, a slow answer of soundd's;
+# with the time since boot, as lateness's)
+export WINEDEBUG=+timestamp,warn+soundd
 $W /home/user/sound.exe devices >> $o 2>&1
 echo sound-tones; sleep 2
 $W /home/user/sound.exe waveout 440 2 44100 >> $o 2>&1; sleep 1
@@ -73,13 +77,16 @@ fi
 # program, the microphone as a package's service
 r=$w/root
 mkdir -p $r/local/pkg/xlibs $r/local/pkg/tonemic $r/local/pkg/services $r/home/user
-sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xserver/package > $rel/xserver.package
-tools/pkg-build-native.sh $r/local/repo $rel/xserver.package | tail -1
-tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
-cp $r/local/repo/index-*.json $r/local/repo/index.json
+if [ -n "$pk" ]; then
+    sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xserver/package > $rel/xserver.package
+    tools/pkg-build-native.sh $r/local/repo $rel/xserver.package | tail -1
+    tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
+    cp $r/local/repo/index-*.json $r/local/repo/index.json
+fi
 cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
 cp $tree/tests/sound/tonemic $r/local/pkg/tonemic/
 cp $tree/tests/sound/ringtest $r/home/user/       # (a native stream, for comparison)
+[ ! -x $tree/tests/smp/lateness ] || cp $tree/tests/smp/lateness $r/home/user/
 echo 'start /usr/local/pkg/tonemic/tonemic' > $r/local/pkg/services/tonemic.rc
 $cc -O2 -o $r/home/user/sound.exe ports/wine/tests/sound.c -lole32 -lwinmm -ldsound
 cp $w/s.sh $r/home/user/
@@ -90,7 +97,7 @@ trap '[ -n "$qemu" ] && kill $qemu 2>/dev/null; true' EXIT
 
 cd $tree
 ARCH=$arch KVM=${KVM-1} SMP=4 DISK=$w/disk.img MEM=${MEM:-2048} VIRTIO=1 \
-SOUND=wav:$w/card.wav SOUNDCARD=${SOUNDCARD:-virtio} POINTER=mouse \
+SOUND=wav:$w/card.wav SOUNDCARD=${SOUNDCARD:-virtio} POINTER=mouse NET=${LIVE:+1} \
 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
@@ -113,7 +120,7 @@ to() {
     done
 }
 click() { to "$1" "$2"; mon "mouse_button 1"; mon "mouse_button 0"; }
-keys 'export MYNOS_PKG_URL=/usr/local/repo\n'; sleep 1
+[ -n "$pk" ] && { keys 'export MYNOS_PKG_URL=/usr/local/repo\n'; sleep 1; }
 keys 'pkg install wine > /tmp/pkg.txt 2>&1; echo pkg-ended-$?; tail -3 /tmp/pkg.txt\n'
 i=0; while [ $i -lt 600 ] && ! grep -aq 'pkg-ended-[0-9]' "$w/log"; do sleep 1; i=$((i + 1)); done
 grep -a -A3 'pkg-ended-[0-9]' "$w/log" | tr -d '\r' > $w/pkg.txt || echo "(pkg did not end)" > $w/pkg.txt
@@ -129,7 +136,7 @@ else
 fi
 printf '%s\n' quit | socat - "UNIX-CONNECT:$w/mon" >/dev/null 2>&1 || true; qemu=; sleep 2
 cd "$root"
-for f in s.txt rec.wav; do
+for f in s.txt rec.wav late.txt; do
     tools/in-container.sh test tools/ext2-disk.py mcopy -o -i $rel/disk.img ::/home/user/$f $rel/$f >/dev/null 2>&1 || true
 done
 rm -f $w/disk.img
@@ -140,8 +147,13 @@ grep -a '^sound:' $w/s.txt 2>/dev/null || echo "(none)"
 echo "---- Wine's errors"
 grep -avE '^sound:|^prefix-made|:(trace|warn):|menubuilder' $w/s.txt 2>/dev/null | sort | uniq -c | sort -rn | head -12
 echo "---- the driver's warnings (winesoundd.drv: none when all went in time)"
-grep -a ':warn:soundd:' $w/s.txt 2>/dev/null | sed 's/^[0-9a-f]*:warn:soundd:[a-z_]* //' | head -12
+grep -a ':warn:soundd:' $w/s.txt 2>/dev/null | grep -v 'ms late$' |
+    sed -E 's/^([0-9.]+:)?[0-9a-f]+:warn:soundd:[a-z_]+ /\1 /' | head -12
 n=$(grep -ac ':warn:soundd:' $w/s.txt 2>/dev/null) || true; [ "${n:-0}" -le 12 ] || echo "($n in all)"
+if [ -f $w/late.txt ]; then
+    echo "---- a native program's late wake-ups beside them (tests/smp/lateness, ms since boot)"
+    grep -v 'slept' $w/late.txt; grep 'slept' $w/late.txt | head -12
+fi
 echo "---- the card's output (card.wav): waveOut 440, IAudioClient 660, 5.1's front left 880, DirectSound 990"
 python3 ports/wine/tests/tones.py $w/card.wav ${TONES:-440:440:1.8 660:660:1.8 880:0:1.8 990:990:1.8} || true
 echo "---- the recording (rec.wav): the test microphone's 440"

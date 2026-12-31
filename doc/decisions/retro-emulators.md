@@ -99,7 +99,8 @@ from a thread, off by default and turned off by itself below 50 frames
 a second; Page Up pauses, Page Down the sound, Escape quits: P and M
 are Spectrum keys). Frames of 69,888
 T-states, the interrupt at the start, no memory contention (later, if a
-game needs it). `.tap` loaded through a trap on LD-BYTES (0x0556):
+game needs it; done 2026-12-31, mynos-frmu: every cycle of the Z80 timed
+as FUSE's, the ULA's delays on the 48K and the 128K). `.tap` loaded through a trap on LD-BYTES (0x0556):
 instant. The game, a package of data as `tobutobugirl`: GLAZX (Eugeny
 Novikov, 2019, MIT), two players at one keyboard, which exercises keys
 held together. (Changed afterwards, 2026-11-27: the test games come in
@@ -422,5 +423,5 @@ hand:
 ## Not now
 
 The 128K (its AY is written, with the MSX); memory
-contention; Shift and Ctrl alone in windows; the C64 cycle by cycle, its 1541 drive emulated; a `type`
+contention (done since: 2026-12-31); Shift and Ctrl alone in windows; the C64 cycle by cycle, its 1541 drive emulated; a `type`
 of free text with BASIC's keywords; an assembler.
