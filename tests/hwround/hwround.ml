@@ -842,7 +842,7 @@ let gpud_round () =
    which the blitter's copy does not: gpuscreen is used only where
    displayd copies plainly), igfxvideo given back after. At the end the
    switches taken away, gpud again: the GPU as the firmware left it *)
-let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg" ]
+let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg"; "gpubltslow" ]
 let set_gpud_intel on =
   List.iter (fun s ->
       let f = "/etc/drivers/" ^ s in
@@ -875,6 +875,7 @@ let gpud_intel_round () =
       end)
     [ "the probe", [], false; "the GTT", [ "gpugtt" ], false; "the blitter", b, false;
       "the blitter, waits spun 5 ms (gpubltspin)", b @ [ "gpubltspin" ], false;
+      "the blitter, as before the hold and the clock (gpubltslow)", b @ [ "gpubltslow" ], false;
       "the blitter, forcewake held (gpubltfw)", b @ [ "gpubltfw" ], false;
       "the blitter, RC6 off (gpubltrc6)", b @ [ "gpubltrc6" ], false;
       "the blitter, the power gating off (gpubltpg)", b @ [ "gpubltpg" ], true;

@@ -46,7 +46,8 @@
 #define GEN6_GT_THREAD_STATUS  0x13805C        /* 2:0: the GT's threads not yet awake */
 
 /* ---- the GT's power and clock: read (the probe of a batch's phases);
-   GEN6_RC_CONTROL and GEN9_PG_ENABLE written only by the gpubltrc6 and
+   GEN6_RPNSWREQ (and RP_CONTROL if off) written while there is work,
+   GEN6_RC_CONTROL and GEN9_PG_ENABLE only by the gpubltrc6 and
    gpubltpg switches, journaled, given back at the end ---- */
 #define GEN6_RPNSWREQ          0xA008          /* the frequency asked (Gen9: 31:23; Gen6/7: 31:25) */
 #define GEN6_RPSTAT1           0xA01C          /* CAGF, the actual (Gen9: 31:23 x 50/3 MHz; Gen7: 14:8 x 50 MHz) */

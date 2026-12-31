@@ -421,9 +421,9 @@ igfx_first as igfx.c does).
   the GT sees the processor's caches (a source in the cache only, a
   destination's stale lines; caps' bit 64 if not); 2 MB copied four times,
   the best time, against the processor's memcpy of the same.
-- **The waits** (a fence, the CSB's idle event, a register): spun on the
-  cycle counter for their first 400 us, then the 1 ms clock's sleeps
-  (`ig_pause`).
+- **The waits** (the CSB's idle event, a register): spun on the cycle
+  counter for their first 400 us, then the 1 ms clock's sleeps
+  (`ig_pause`); a batch's fence by its length (`batch_pause`, below).
 - **The probe** (after the ladder, forcewake let go; round 29c's ~7 ms a
   batch on the Y11, against 4 us on the TravelMate): six batches of a 4
   KB fill, 20 ms apart (the GT may sleep between, as between displayd's
@@ -440,6 +440,21 @@ igfx_first as igfx.c does).
   two back to back, three 2 MB copies after 20 ms idle each. The GT's
   power and clock logged before and after (read only: the RC state and
   RC6's residency, the power gating, CAGF and RP_STATE_CAP in MHz).
+- **Awake while there is work** (rounds 31 and 42: a 4 KB job after 20 ms
+  idle in 326 us on the Y11 and 354 on the TravelMate, 6 to 23 with the GT
+  awake; both at their lowest clock, 200 and 350 MHz, as the firmware
+  leaves them): forcewake is let go 25 ms after its last use, not at once
+  (more than a frame at 60 Hz: awake while something moves, asleep on a
+  still screen), and until then the GT's highest clock is asked for
+  (RPNSWREQ, as i915's gen6_rps_set; the hardware's own limits stay), the
+  one found asked for again after. `gpubltslow`: as before, for a round to
+  compare. The logic is checked on a PC over registers in memory
+  (`tests/gpu/intel-hold-check.c`). A batch is waited for by its bytes and
+  the speed the ladder measured: a sleep ends a tick or two of the 1 ms
+  clock late, which hid a 0.4 ms copy behind 3. **On the TravelMate**
+  (2026-12-31), before and after: a 4 KB fill 15 ms after the last 351 us
+  and 5; 2 MB copied in 1239 us and 410 (4.9 GB/s; the processor's memcpy
+  8.3). On the Y11 not yet.
 - **The variants**, each its own switch so one round compares them,
   everything given back at gpud's end: `gpubltspin` (a word: us, 5000 if
   none: every wait spun that long before sleeping), `gpubltfw` (forcewake
