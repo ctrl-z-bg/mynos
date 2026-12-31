@@ -5083,3 +5083,19 @@ user may have left a link. Tried with two users, each writing a file on their C:
   7, 11, 15, 23 again (objects over blocks drawn after them, the compositor the same).
 - **Not yet:** the compiler's push/pop argument pairs (mynos-luds: room in every
   bank); two scrolls in the HUD after one picked up (mynos-hai4).
+
+## 2026-12-31 — Knossos: seals, not scrolls (mynos-4zav.77)
+
+- **Question** (the owner's): did Minoan Crete have scrolls? None found: its writing
+  survives on clay tablets (Linear A and B) and seals; papyrus was Egypt's. The
+  duel's four lessons become sealstones, which really showed fights, hunts and
+  bull-leaping.
+- **Done:** `art/scrolls.py` frames the same figures (pixel for pixel, checked) on
+  a cushion seal: its rim lit, a groove within, broken where a figure reaches it
+  (the owner chose it of three); the floor item a seal seen lying (the owner chose
+  it of four; it was the owner's rolled scroll, redrawn at the owner's word); the
+  message AN ANCIENT SEAL; the two cheats' names; the manual's "The seals", with
+  what the gem-cutters carved, and its quote from a clay tablet.
+- **Cost:** no code changed; the message table one byte shorter, so the audio
+  bank's songs, effects and players sit one byte lower (the owner's go). Knossos's
+  scenarios 191, the Escape Trial's 20, isopalace's 13, both machines.

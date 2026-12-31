@@ -1369,8 +1369,8 @@ cheat "Start in room ... (at the title)": start_room = ask
 # owner's, 2026-12-21): what the labyrinth would have given, held from the
 # start (chamber_in reads the scrolls, the kind and the axes; the escape's
 # start the idol)
-cheat "The duel: all four scrolls": scrolls_got = 15, wisdom = 4
-cheat "The duel: scrolls ... (bits 1, 2, 4, 8)": scrolls_got = ask
+cheat "The duel: all four seals": scrolls_got = 15, wisdom = 4
+cheat "The duel: seals ... (bits 1, 2, 4, 8)": scrolls_got = ask
 cheat "The duel: the Minotaur's kind ... (0-3)": foe = ask
 cheat "The duel: the hero's sword": duel_sword = true
 cheat "Athena's help (the duel, the escape)": counter = true
