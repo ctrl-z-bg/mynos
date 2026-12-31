@@ -787,7 +787,9 @@ static void deniedAccess(vaddr_t addr, uint32_t errcode, unsigned long * frame, 
   printk("kernel page fault at ");
   print_ulong_hex(addr);
   printk(", process ");
-  print_ulong(CURRPID);
+  /* (none yet at boot: CURRPID read through NULL, a fault in this report,
+     the report again, for ever, the first one scrolled away) */
+  print_ulong(processTable[currProcess] ? CURRPID : 0);
   print_char('\n');
   KPANIC(pte ? "page fault" : "page fault (?)");
 }
