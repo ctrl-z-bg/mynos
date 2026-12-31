@@ -59,6 +59,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_virtio.h>
 #include "hda.h"
@@ -499,6 +500,17 @@ static int sdi = -1;
 static unsigned char * ibufs;
 static unsigned long ibufs_phys;
 static int in_running, in_next, in_peak, in_says;
+static int in_taken;                            /* buffers taken in the last 5 s (about 108 at 44.1 kHz) */
+static long in_looked, in_gap;                  /* when the input was last looked at; the longest gap (ms) */
+static int in_total;                            /* buffers taken in this recording */
+static long in_began, in_gap_all;               /* when it began; its longest gap */
+
+static long ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+}
 
 
 /* Intel's controllers from Skylake on (Gemini Lake's 3198 among them):
@@ -710,7 +722,8 @@ static int rec_start(void)
   verb(adc, 0x706, IN_TAG << 4);
   memset(ibufs, 0, NIBUF * BUF_BYTES);
   __sync_synchronize();
-  in_next = 0; in_peak = 0; in_says = 0;
+  in_next = 0; in_peak = 0; in_says = 0; in_taken = 0; in_gap = 0; in_looked = ms();
+  in_total = 0; in_gap_all = 0; in_began = in_looked;
   sd_run(sdi, ibufs_phys + NIBUF * BUF_BYTES, NIBUF, IN_TAG);
   in_running = 1;
   return 0;
@@ -727,6 +740,11 @@ int hda_rec_stop(void)
     w8(sdi, r8(sdi) & ~2u);
     for (i = 0; i < 100 && (r8(sdi) & 2); i++) mynos_sleep(100);
     verb(adc, 0x706, 0);                        /* (the converter on no stream) */
+    {
+      long d = ms() - in_began;
+      mynos_log("soundd: HD Audio: the recording stopped: %d buffers taken in %ld ms (%ld in that time), looked at %ld ms apart at most\n",
+                in_total, d, d * 44100 / 1000 / HDA_FRAMES, in_gap_all);
+    }
   }
   pthread_mutex_unlock(&hlock);
   return 0;
@@ -742,6 +760,12 @@ int hda_recorded(void)
   int h, b, i;
   const short * s;
   if (!in_running) return -1;
+  {
+    long t = ms();
+    if (t - in_looked > in_gap) in_gap = t - in_looked;
+    if (t - in_looked > in_gap_all) in_gap_all = t - in_looked;
+    in_looked = t;
+  }
   pos = r32(sdi + 0x04);
   if (pos >= NIBUF * BUF_BYTES) return -1;
   h = (int)(pos / BUF_BYTES);
@@ -750,6 +774,8 @@ int hda_recorded(void)
   if (h == (in_next + 1) % NIBUF && pos % BUF_BYTES < fifo) return -1;
   b = in_next;
   in_next = (in_next + 1) % NIBUF;
+  in_taken++;
+  in_total++;
   __sync_synchronize();
   s = (const short *)(ibufs + (unsigned long)b * BUF_BYTES);
   for (i = 0; i < HDA_FRAMES * 2; i += 3) { int v = s[i] < 0 ? -s[i] : s[i]; if (v > in_peak) in_peak = v; }
@@ -931,8 +957,9 @@ static void tick(void)
     if (in_running) { in_running = 0; if (rec_start() < 0) mynos_log("soundd: HD Audio: the recording not started again\n"); }
   }
   if (in_running && ticks % 500 == 1 && in_says++ > 0) {   /* (every 5 s while it records: how loud) */
-    mynos_log("soundd: HD Audio: sound in from pin %02x in the last 5 s, peak %d\n", ins[in_now].p.node[ins[in_now].p.n - 1], in_peak);
-    in_peak = 0;
+    mynos_log("soundd: HD Audio: sound in from pin %02x in the last 5 s, peak %d; %d buffers taken, looked at %ld ms apart at most\n",
+              ins[in_now].p.node[ins[in_now].p.n - 1], in_peak, in_taken, in_gap);
+    in_peak = 0; in_taken = 0; in_gap = 0;
   }
   mic_jack();
   if (reports < 2 && (ticks == 1 + 50 * 4 || ticks == 1 + 50 * 60)) {   /* at 2 s and 30 s */
