@@ -455,7 +455,8 @@ their physical address for the device. virtio's queues and buffers live
 there (`vblkd`, appendix E). The pages are found in the physical memory
 bitmap as a run of free ones, marked once each: the driver's mapping is
 their only reference, so they go back to the free pages when the driver
-ends, whatever the way it ends.
+ends, whatever the way it ends, or earlier if it unmaps them (`munmap`):
+the driver sees to it that the device is done with them.
 
 ## B.10 Pointers from processes
 

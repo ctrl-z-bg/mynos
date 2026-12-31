@@ -1180,7 +1180,7 @@ kernel's DMA area (`MYNOS_DMA_AREA_SIZE`, 64 KB below 16 MB, for ISA
 DMA: appendix B) and puts its physical address in `*phys`. `dmaAlloc`
 gives `npages` (1 to 4096: 16 MB) pages of RAM in one physical piece, zeroed,
 for a PCI device, with their physical address in `*phys`; they are freed
-when the process ends. `ramdisk` maps the RAM disk (the boot's
+when the process ends, or by `munmap`. `ramdisk` maps the RAM disk (the boot's
 `.RAMDISK` module: the system's files) read-only into the caller and
 puts its length in `*len`; memrofs asks for it, no other process has it
 (appendix B.2, E.6). `inportb` and

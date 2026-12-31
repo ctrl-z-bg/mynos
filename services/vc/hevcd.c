@@ -40,6 +40,7 @@
 #include <stdint.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <mynos.h>
 #include <mynos_registry.h>
 #include <mynos_wire.h>
@@ -123,16 +124,24 @@ static void watchdog(int on)
 }
 static int guarded;                         /* pictures still decoded under it */
 
-/* ---- memory (given back only when the process ends: kept, and used
-   again when large enough) ---- */
+/* ---- memory: a session's, given back at its end (munmap: the mapping is
+   the pages' only reference), kept from a picture to the next ---- */
 
 struct mem { unsigned char * v; unsigned long phys; size_t bytes; };
+
+/* (never while the block may still write there) */
+static void give_back(struct mem * m)
+{
+  if (m->v && munmap(m->v, m->bytes) < 0) mynos_log("hevcd: %lu KB not given back\n", (unsigned long)(m->bytes / 1024));
+  memset(m, 0, sizeof *m);
+}
 
 static int ram(struct mem * m, size_t bytes)
 {
   int pages = (int)((bytes + 4095) / 4096);
   if (m->v && m->bytes >= bytes) return 0;
   if (pages > 4096) return -1;
+  give_back(m);
   m->v = mynos_dmaAlloc(pages, &m->phys);
   m->bytes = m->v ? (size_t)pages * 4096 : 0;
   if (!m->v) return -1;
@@ -151,6 +160,13 @@ static struct {
   long pictures, skipped;
   long long us1, us2, us_out;
 } D;
+
+static void give_all_back(void)
+{
+  int i;
+  for (i = 0; i < HEVC_SURFACES; i++) { give_back(&D.pic[i]); give_back(&D.mv[i]); D.has_mv[i] = 0; }
+  give_back(&D.bits); give_back(&D.cmds); give_back(&D.pu); give_back(&D.coeff);
+}
 
 /* ---- the clock: the firmware's (HEVC: 11) ---- */
 
@@ -267,6 +283,7 @@ static const char * run(const uint8_t * au, size_t n, const struct hevc_picture 
   pihevc_layout(s, l);
   if (s->width > MAX_DIM || s->height > MAX_DIM || l->bytes > (16u << 20)) return "a picture larger than the decoder takes here";
   if (area < 1920 * 1088) area = 1920 * 1088;
+  D.has_mv[pic->surface] = 0;               /* (until they are written) */
   if (ram(&D.pic[pic->surface], l->bytes) < 0 || ram(&D.mv[pic->surface], mv_bytes) < 0 || ram(&D.bits, n + 128) < 0 ||
       ram(&D.cmds, CMDS * sizeof(struct pihevc_cmd)) < 0 || ram(&D.pu, area / 2) < 0 || ram(&D.coeff, area * 3 / 2) < 0) return "no memory for the decoder's pictures";
   memcpy(D.bits.v, au, n);
@@ -373,7 +390,9 @@ static void give_out(void)
     struct d1_picture p;
     int slot;
     if (!D.waiting && !(D.waiting = hevc_next(&D.p, &D.shown))) return;
-    if (D.shown.w > D.w || D.shown.h > D.h) {   /* (refused at its decoding: not here) */
+    /* (larger than the slots: refused at its decoding, not here; or no
+       memory was found for it) */
+    if (D.shown.w > D.w || D.shown.h > D.h || !D.pic[D.shown.surface].v) {
       hevc_release(&D.p, D.shown.surface);
       D.waiting = 0;
       continue;
@@ -464,6 +483,7 @@ static void h_close(void * c)
   h_reset(c);
   if (D.pictures) mynos_log("hevcd: %ld pictures: %lld + %lld us each, %lld to give it out\n", D.pictures, D.us1 / D.pictures, D.us2 / D.pictures, D.us_out / D.pictures);
   down();
+  if (!D.broken) give_all_back();           /* (hanging: it may write yet) */
 }
 
 static int h_quit(void * c) { (void)c; down(); return 0; }

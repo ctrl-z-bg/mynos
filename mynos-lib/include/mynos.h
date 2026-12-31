@@ -640,7 +640,8 @@ void * mynos_dmaArea(unsigned long * phys);
 /* npages (1 to 4096: 16 MB) of RAM in one physical piece, zeroed, mapped here,
    for a device that reads and writes memory by itself (virtio): its
    address, its physical address in *phys; NULL if there is no such
-   piece. Drivers only. Freed when the process ends. */
+   piece. Drivers only. Freed when the process ends, or by munmap (once
+   the device is done with it). */
 void * mynos_dmaAlloc(int npages, unsigned long * phys);
 /* in npages: the pages mapped uncached, for a device that does not see the
    processor's caches and writes the same structures as the driver (a
