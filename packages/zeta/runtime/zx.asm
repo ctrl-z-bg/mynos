@@ -425,6 +425,39 @@ zt_border:
     out (0xFE),a
     ret
 
+;@@ zt_palette
+;@deps zt_palette_off
+; palette P (ULAplus, mynos-4zav.10): HL = its 64 entries (G3 R3 B2), each
+; written to its register (port 0xBF3B the register, 0xFF3B the value),
+; then the palette on (the mode register's bit 0). A Spectrum without
+; ULAplus ignores both ports: its own colours stay. Clobbers A, BC, E, HL.
+zt_palette:
+    ld e,0
+.l: ld bc,0xBF3B
+    out (c),e
+    ld b,0xFF
+    ld a,(hl)
+    out (c),a
+    inc hl
+    inc e
+    bit 6,e
+    jr z,.l
+    ld a,1
+    jp zt_palette_mode
+
+;@@ zt_palette_off
+; palette off: ULAplus's palette off, the Spectrum's colours again;
+; zt_palette_mode: A = the mode register's value. Clobbers BC, E.
+zt_palette_off:
+    xor a
+zt_palette_mode:
+    ld bc,0xBF3B
+    ld e,0x40               ; (group 01: the mode)
+    out (c),e
+    ld b,0xFF
+    out (c),a
+    ret
+
 ;@@ zt_color
 ;@deps zx_coltab rt_txt_vars
 ; A = ink, B = paper (colours of the game): the attribute text is written

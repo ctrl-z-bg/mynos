@@ -18,6 +18,11 @@ mixed with the beeper), frames of 70,908 T-states. Its service is
 `zx128<pid>`. A tape loads through the menu's Tape Loader; snapshots of a
 128K (`.z80`) and of a 48K load. The +2 and +3 are not emulated.
 
+**ULAplus** (2026-12-31, mynos-4zav.10): a program's 64 colours (ports
+0xBF3B and 0xFF3B, four tables of 8 inks and 8 papers chosen by FLASH and
+BRIGHT, each colour G3 R3 B2) shown when it turns the palette on; a reset
+or a snapshot loaded turns it off. Zeta's `palette` writes them.
+
 **Contention, as on the machines** (2026-12-31, mynos-frmu): while the ULA
 draws the picture, the CPU waits on 0x4000-0x7FFF (the 128K's banks 1, 3,
 5 and 7 at 0xC000 too) and on the ULA's ports, cycle by cycle as FUSE

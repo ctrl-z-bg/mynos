@@ -5,7 +5,7 @@
     to the screen first draws the cells fetched since the last one, so a
     picture changed while the beam passes it tears as on the real machine
     (not effects within 8 pixels; the CPU's contention is Spectrum's,
-    mynos-frmu). *)
+    mynos-frmu). ULAplus's 64 colours too: the plus_ functions. *)
 
 type t
 
@@ -53,6 +53,21 @@ val pixels : t -> int array
 
 val changed : t -> bool array
 (** The rows [render] changed ([height]); the drawer clears them. *)
+
+val plus_select : t -> int -> unit
+val plus_write : t -> int -> unit
+val plus_read : t -> int
+(** ULAplus (mynos-4zav.10): port 0xBF3B's write (the register: bits 7-6
+    its group, 00 a palette entry in bits 5-0, 01 the mode), 0xFF3B's
+    write and read (its value: an entry's colour, G3 R3 B2; the mode's bit
+    0 the palette on). With the palette on, a cell's ink and paper are
+    entries FLASH * 32 + BRIGHT * 16 + ink, + 8 + paper (no flashing),
+    the border entry 8 + its colour. The caller composes the picture up
+    to now first ([catch_up]). *)
+
+val plus_on : t -> bool
+val plus_reset : t -> unit
+(** The palette off, its entries 0 (a reset). *)
 
 val count_tears : t -> Bytes.t -> base:int -> bool -> unit
 val torn : t -> int
