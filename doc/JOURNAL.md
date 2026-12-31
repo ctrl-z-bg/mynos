@@ -5578,3 +5578,31 @@ nothing.
 
 **Lesson.** A path that is empty is not a relative path: check it before
 joining, not after, when it can no longer be told from ".".
+
+## 2026-12-31 — The Spectrum's contention, cycle by cycle (mynos-frmu)
+
+- **Question** (the owner's): Fuse slows the CPU while the ULA draws the
+  picture, ours did not; fix it. (The bead's origin: Knossos's turbo .tzx,
+  its loop in contended memory, loaded here and not in Fuse, 2026-12-16.)
+- **The core** (packages/retro/z80.ml): with contention every cycle of an
+  instruction is timed as it happens (`now`): memory reads and writes,
+  fetches, the internal T-states with the address on the bus (FUSE's
+  contend_read_no_mreq), a port's first T-state and its last three. FUSE's
+  tests.expected lists them all: `CONTENTION=1 fuse.byte` checks each one,
+  1356 tests, every cycle at FUSE's T-state and address. Without contention
+  a cycle costs a test of a flag (the MSX, CP/M).
+- **The Spectrum**: the ULA's delays (6 5 4 3 2 1 0 0 over the picture's
+  128 T-states a line, from 14335 on the 48K, 14361 on the 128K) on
+  0x4000-0x7FFF and a 128K's odd bank at 0xC000; the ports' patterns; the
+  border, the beeper, the AY and the floating bus at their cycle's T-state.
+- **Against Fuse**: tests/z80/contention/*.asm, loops counted for a frame
+  (contended memory and not, the four kinds of port, reads, writes, the
+  stack; the 48K, the 128K with bank 1 and bank 0 at 0xC000), run in Fuse
+  1.6.0 (its screen read back) and here: 54 counts, all the same
+  (tests/z80/contention.ml keeps them).
+- **Cost**: bytecode, GLAZX's bench: 150 frames a second before, 128 with
+  contention (the delays in a table in the core, an uncontended page's
+  cycle inline), 147 off; the MSX unchanged within noise.
+- **Zeta**: the whole suite, 694 ok, 12 Spectrum scenarios timed to the
+  frame no longer meet their marks (Knossos's room drawn 12 frames later on
+  the 128K: its leverjar's DOWN tap made 4 frames). The rest to time again.

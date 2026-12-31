@@ -436,11 +436,12 @@
 # poke: 30:g_start_room:93
 # poke: 366:f_Hero_wx:20
 # poke: 366:f_Hero_wy:62
-# input: 60:SPACE 66: 376:LEFT 400: 404:DOWN 406: 410:SPACE 416:
+# input: 60:SPACE 66: 376:LEFT 400: 404:DOWN 408: 410:SPACE 416:
 # msx frames: 716
 # msx poke: 186:g_maze_seed:246 186:g_maze_seed+1:6 186:g_lair_at:35 186:g_start_room:93 615:f_Hero_wx:20 615:f_Hero_wy:62
 # msx input: 222:SPACE 229: 627:LEFT 656: 661:DOWN 667: 670:SPACE 677:
-# (DOWN 6 frames there: the step after the walk a paced one, 7 frames, the stick read as the next begins)
+# (DOWN 6 frames there: the step after the walk a paced one, 7 frames, the stick read as the next begins;
+# 4 on the 128K: with its contention the room drawn 12 frames later, mynos-frmu, 2 missed the step)
 # expect peek: f_Hero_look 0
 # expect no peek: g_pulled 1
 # scenario: leverlow

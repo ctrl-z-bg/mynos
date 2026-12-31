@@ -103,9 +103,14 @@ type t = {
   ay : Ay8910.t;                        (* a 128K's sound (a 48K's: never written) *)
   mutable rzx : rzx_play option;        (* a recording played (and played out: kept for rzx_report) *)
   mutable recording : rzx_rec option;   (* a recording being made *)
+  mutable contended : bool;             (* memory and I/O contention (mynos-frmu): on by default *)
 }
 
 let peek_b t a = Char.code (Bytes.unsafe_get t.mem a)
+
+(* the T-state into the frame of the bus cycle now: with contention, as
+   the core times it within the instruction; else its start *)
+let at t = t.ft + Z80.now t.z - Z80.tstates t.z
 
 (* the bus: memory at once; the ports through the machine, which is made
    after it ([t_ref] set then) *)
@@ -141,6 +146,10 @@ let snet_rebus t =
   let want = if t.snet_on && Spectranet.live t.snet then t.snet_bus else t.plain in
   if t.direct != want then begin t.direct <- want; !rebus t end
 
+(* the 16 KB pages contended (bit p: p * 0x4000): 0x4000's, and a
+   128K's odd bank at 0xC000 *)
+let cpages t = if t.m128 && t.paged land 1 = 1 then 0b1010 else 0b0010
+
 (* port 0x7FFD: the bank at 0xC000 (the one that was there copied back),
    the screen, the ROM; locked once bit 5 is set *)
 let page t v =
@@ -157,6 +166,7 @@ let page t v =
        | 2 -> Bytes.blit t.mem 0x8000 t.mem 0xC000 16384
        | b -> Bytes.blit t.banks.(b) 0 t.mem 0xC000 16384);
       t.paged <- bank;
+      if t.contended then Z80.set_contended_pages t.z (cpages t);
       t.alias := (match bank with 5 -> 0x4000 | 2 -> 0x8000 | _ -> 0)
     end;
     let rom_changed = (v lxor t.port_7ffd) land 0x10 <> 0 in
@@ -215,18 +225,20 @@ let make_bus t_ref alias mem =
     else if t.divide_on && port land 3 = 3 && port land 0xFF >= 0xA3 && port land 0xFF <= 0xBF then
       (match Divide.port_in t.divide (port land 0xFF) with Some v -> v | None -> 0xFF)
     else
-      (* the floating bus: the IN's read, ~8 T-states into it *)
+      (* the floating bus: the IN's read (with contention, its T-state;
+         else ~8 T-states into it) *)
       let mem, base = shown t in
-      Ula.floating t.ula mem ~base ~tstate:(t.ft + 8) in
+      Ula.floating t.ula mem ~base ~tstate:(if t.contended then at t else t.ft + 8) in
   let output port v =
     match !t_ref with
     | None -> ()
     | Some t ->
     if port land 1 = 0 then begin
       t.last_fe <- v;
-      Ula.set_border t.ula ~tstate:t.ft (v land 7);
+      let ts = at t in
+      Ula.set_border t.ula ~tstate:ts (v land 7);
       t.ear_out <- v land 0x10;
-      Beeper.level t.beeper ~tstate:t.ft (v land 0x10 <> 0)
+      Beeper.level t.beeper ~tstate:ts (v land 0x10 <> 0)
     end
     else if port land 0xFF = 0x2F then Buffer.add_char t.dbg (Char.chr (v land 0xFF))
     else if t.snet_on && port land 0xFF = 0x3B && port land 0xFC00 = 0 then
@@ -240,7 +252,7 @@ let make_bus t_ref alias mem =
       ignore (Divide.port_out t.divide (port land 0xFF) v ~remap:(fun () -> low t))
     else if t.m128 && port land 0x8003 = 0x0001 then page t v
     else if t.m128 && port land 0xC003 = 0xC001 then Ay8910.select t.ay v
-    else if t.m128 && port land 0xC003 = 0x8001 then Ay8910.write t.ay ~tstate:t.ft v in
+    else if t.m128 && port land 0xC003 = 0x8001 then Ay8910.write t.ay ~tstate:(at t) v in
   Z80.{ fetch = rd; read = rd; write = wr; input; output }
 
 (* the ROM's font (0x3D00: characters 32 to 127, 8 bytes each), as the
@@ -257,6 +269,59 @@ let font_of rom =
   done;
   Hashtbl.replace h (String.make 8 '\000') " ";
   h
+
+(* ---- contention (mynos-frmu) ----
+
+   The ULA reads the screen from 0x4000-0x7FFF (a 128K's banks 1, 3, 5
+   and 7: those at 0xC000 too) while it draws the picture's 192 lines:
+   a CPU cycle there, or with such an address on the bus, waits. Its
+   delay by the T-state into the frame: from the first line's first
+   (14335 on the 48K, 14361 on the 128K), each line's 128 of the picture
+   in eights, 6 5 4 3 2 1 0 0; none in the border and the retrace. A
+   port: its first T-state delayed if its high byte is such an address;
+   then the ULA's (an even port) its last three as one, another its three
+   one by one if its high byte is such, else none (FUSE's, as its
+   tests.expected marks them) *)
+let delays m128 =
+  let flen = if m128 then 70908 else frame_t in
+  let first = if m128 then 14361 else 14335 and line = if m128 then 228 else 224 in
+  let d = Bytes.make (flen + 256) '\000' in             (* (an instruction past the frame's end: none) *)
+  let pat = [| 6; 5; 4; 3; 2; 1; 0; 0 |] in
+  for y = 0 to 191 do
+    for x = 0 to 127 do Bytes.set d (first + y * line + x) (Char.chr pat.(x land 7)) done
+  done;
+  d
+
+let delays48 = lazy (delays false) and delays128 = lazy (delays true)
+
+(* the core's T-states against the frame's, wherever they part (the
+   frame's end, the tape's trap, a load, a reset) *)
+let rebase t = if t.contended then Z80.set_contention_base t.z (Z80.tstates t.z - t.ft)
+
+let set_contention t on =
+  t.contended <- on;
+  if not on then Z80.clear_contention t.z
+  else begin
+    let d = Lazy.force (if t.m128 then delays128 else delays48) in
+    let n = Bytes.length d in
+    let z = t.z in
+    let dl now =
+      let p = t.ft + now - Z80.tstates z in
+      if p >= 0 && p < n then Char.code (Bytes.unsafe_get d p) else 0 in
+    let cont a = (cpages t lsr ((a lsr 14) land 3)) land 1 <> 0 in
+    Z80.set_contention_table z ~delays:d ~pages:(cpages t)
+      ~io_early:(fun now p -> (if cont p then now + dl now else now) + 1)
+      ~io_late:(fun now p ->
+          if p land 1 = 0 then now + dl now + 3
+          else if cont p then begin
+            let n1 = now + dl now + 1 in
+            let n2 = n1 + dl n1 + 1 in
+            n2 + dl n2 + 1
+          end else now + 3);
+    rebase t
+  end
+
+let contention t = t.contended
 
 let create ?if1 ?(divide = fun () -> "") ?(spectranet = ((fun () -> ""), (fun _ -> ()))) ~rom () =
   let m128 = String.length rom = 32768 in
@@ -277,9 +342,10 @@ let create ?if1 ?(divide = fun () -> "") ?(spectranet = ((fun () -> ""), (fun _ 
             divide = Divide.create ""; divide_fw = divide; divide_on = false; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
-            port_7ffd = 0; paged = 0; alias; rzx = None; recording = None;
+            port_7ffd = 0; paged = 0; alias; rzx = None; recording = None; contended = false;
             ay = Ay8910.create ~clock:(if m128 then 1773400 else 1789772) ~cpu_clock:(if m128 then 3546900 else 3500000) } in
   t_ref := Some t;
+  set_contention t true;
   t
 
 (* the Interface 1's ROM in (its 8 KB twice over 0x0000-0x3FFF) or out
@@ -301,7 +367,7 @@ let reset t =
   t.recording <- None;
   Z80.set_bus t.z t.direct;
   Z80.reset t.z;
-  t.ft <- 0; t.int_taken <- false; t.tape <- None;
+  t.ft <- 0; t.int_taken <- false; t.tape <- None; rebase t;
   Option.iter (fun i -> i.If1.active <- false) t.if1;
   t.divide.Divide.auto <- false; t.divide.Divide.control <- 0;
   if t.snet_on then Spectranet.reset t.snet;
@@ -435,9 +501,9 @@ let end_frame t =
         the live machine carries it (the interrupt's window shorter by it:
         after an EI it may be missed); a frame shorter here (a recording of
         a machine with contention): 0 *)
-     t.ft <- (if t.ft >= t.flen then t.ft - t.flen else 0);
+     t.ft <- (if t.ft >= t.flen then t.ft - t.flen else 0); rebase t;
      if p.fi >= Array.length p.rec_frames then rzx_stop t p
-   | _ -> t.ft <- t.ft - t.flen);
+   | _ -> t.ft <- t.ft - t.flen; rebase t);
   (match t.recording with Some r -> rec_frame r | None -> ());
   t.frame <- t.frame + 1;
   t.int_taken <- false;
@@ -492,7 +558,7 @@ let one t =
      | Some tape when pc = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) && not if1_in
                       && not (t.divide_on && Divide.mapped t.divide) ->
        if Tape.trap ~instant:t.instant tape z t.direct.Z80.write
-       then t.ft <- t.ft + 10
+       then begin t.ft <- t.ft + 10; rebase t end
        else t.ft <- t.ft + Z80.step z
      | _ -> t.ft <- t.ft + Z80.step z);
     if pc = 0x0700 && (match t.if1 with Some i -> i.If1.active | None -> false) then if1_page t false;
@@ -654,7 +720,7 @@ let put_image t im =
     (* a 48K's on a 128K: its ROM, the paging locked *)
     if t.m128 then begin t.paged <- 0; t.port_7ffd <- 0; t.alias := 0; page t 0x30 end
   end;
-  Ula.set_border t.ula ~tstate:0 im.border; t.ft <- 0; t.int_taken <- true;
+  Ula.set_border t.ula ~tstate:0 im.border; t.ft <- 0; rebase t; t.int_taken <- true;
   Ula.invalidate t.ula
 
 let rec load_data t name ext data =
@@ -676,7 +742,7 @@ let rec load_data t name ext data =
     let p = { rec_frames = r.frames; creator = r.creator; fi = 0; fetched = 0; inp = 0; misses = 0; unread = 0; first_off = -1;
               active = Array.length r.frames > 0 } in
     t.rzx <- Some p;
-    if r.tstates < t.flen then t.ft <- r.tstates;
+    if r.tstates < t.flen then begin t.ft <- r.tstates; rebase t end;
     if p.active then Z80.set_bus t.z (rzx_bus t p);
     Printf.sprintf "recording %s (%s): %d frames from its %s" name r.creator (Array.length r.frames) what
   | _ -> load_file_data t name ext data
@@ -685,7 +751,7 @@ and load_file_data t name ext data =
   match ext with
   | ".sna" ->
     let border = Snapshot.load_sna data t.z t.mem in
-    Ula.set_border t.ula ~tstate:0 border; t.ft <- 0; t.int_taken <- true;
+    Ula.set_border t.ula ~tstate:0 border; t.ft <- 0; rebase t; t.int_taken <- true;
     Ula.invalidate t.ula;
     Printf.sprintf "snapshot %s (.sna)" (name)
   | ".z80" ->
@@ -866,8 +932,8 @@ let load_state t file =
      as if it had never stopped *)
   (try
      match String.split_on_char ' ' (String.trim (read_file (file ^ ".ft"))) with
-     | [ ft; h ] -> t.ft <- int_of_string ft; Z80.set_halted t.z (h = "1")
-     | [ ft ] -> t.ft <- int_of_string ft
+     | [ ft; h ] -> t.ft <- int_of_string ft; rebase t; Z80.set_halted t.z (h = "1")
+     | [ ft ] -> t.ft <- int_of_string ft; rebase t
      | _ -> ()
    with _ -> ());
   (* this frame's picture: the cells the beam passed, from the state *)
