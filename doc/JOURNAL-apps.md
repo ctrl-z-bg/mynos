@@ -5099,3 +5099,27 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Cost:** no code changed; the message table one byte shorter, so the audio
   bank's songs, effects and players sit one byte lower (the owner's go). Knossos's
   scenarios 191, the Escape Trial's 20, isopalace's 13, both machines.
+## 2026-12-30 — DOSBox-X fell at the full screen, then stayed small in it (mynos-7wqy.63)
+
+- **Symptom:** `dosbox-x -fullscreen`, or F12+F in its window: killed, invalid
+  memory access at 0x50AC9AFC. In a window it works; Doom, VICE and ScummVM go
+  to the full screen well with the same SDL.
+- **Diagnosis:** the instruction's low 12 bits, 0x328, looked for in the
+  program's disassembly near where the loader puts it: the only one that fits
+  a picture is the write of the scaler `Normal1x`. So the output's address was
+  wrong. The log says `Screen report: Method 'None' (-1.000 x -1.000
+  pixels)`: -1 in a `uint16_t` is 65535, and (65535 - 640) / 2 pixels of 4
+  bytes end in 0xAFC, the address of the fault; with 720, the second fault's,
+  0xA5C.
+- **Cause:** DOSBox-X reads the screen's size from X11, which our build has not:
+  it stays -1 x -1, and two places ask whether it is `!= 0`, not `> 0`. SDL's
+  own size, read before, was overwritten.
+- **Fix:** `> 0` in both. Then the picture was right but small, in the middle
+  of the screen: DOSBox-X leaves enlarging to OpenGL. Its surface output now
+  enlarges it, in its proportions, only the lines that changed, at the full
+  screen and in a window made larger by hand (`ports/pkgsrc/local/`).
+- **Checked:** the published program beside the new one, in MyNOX (the first
+  falls, the second not); F12+F back and forth, text and 320x200, a full
+  screen resolution larger than the screen, MyNOS's desktop.
+- **Lesson:** an address says more than where: its low bits, which paging and
+  loading do not move, can be checked against a guess with a pencil.

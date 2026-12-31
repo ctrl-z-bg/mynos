@@ -6167,3 +6167,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 and i386): its tabs, address bar and suggestions at the GUI scale of Settings, the page untouched (mynos-pl2x); private
   windows, Ctrl-Shift-N, the window's menu or `ariadne --private`: no cookies nor history kept (mynos-v4g7). Installed and tried on
   the three. The bytecode needs a runtime of 2.1 with the users' and floats' primitives (as the Pis' next 2de78d5d).
+- **2026-12-30** — DOSBox-X goes to the full screen (mynos-7wqy.63): `dosbox-x` 0.84.3nb17 took a screen's size that it did not know, -1, for
+  65535 and drew past its surface; and its picture is now enlarged, there and in a window made larger. Published for the three
+  processors (Cesare's yes; mynos-packages 49c2f52). No change to the system or to SDL.
