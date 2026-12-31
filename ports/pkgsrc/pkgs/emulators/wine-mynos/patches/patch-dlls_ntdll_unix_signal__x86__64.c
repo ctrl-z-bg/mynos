@@ -2,7 +2,8 @@ $NetBSD$
 
 MyNOS: 32-bit programs (WoW64) with their 32-bit code segment and each
 thread's 32-bit TEB in the LDT, as on macOS (WINE_MYNOS), through the
-kernel's 64-bit modify_ldt; no int 0x80, no set_thread_area (mynos-m3mx.31).
+kernel's 64-bit modify_ldt; no int 0x80, no set_thread_area; a WoW64 thread's
+own FS recorded (pthread_teb) for the dispatcher to put back (mynos-m3mx.31).
 
 --- dlls/ntdll/unix/signal_x86_64.c.orig
 +++ dlls/ntdll/unix/signal_x86_64.c
@@ -46,3 +47,15 @@ kernel's 64-bit modify_ldt; no int 0x80, no set_thread_area (mynos-m3mx.31).
          cs32_sel = ldt_alloc_entry( ldt_make_cs32_entry() );
  #endif
      }
+@@ -2911,6 +2924,11 @@
+         arch_prctl( ARCH_GET_FS, &thread_data->pthread_teb );
+         alloc_fs_sel( fs32_sel >> 3, get_wow_teb( teb ));
+     }
++#ifdef WINE_MYNOS
++    /* (MyNOS: the 32-bit FS in the LDT, fs32_sel 0: its own FS, put back by
++       the syscall dispatcher, recorded all the same) */
++    else if (get_wow_teb( teb )) arch_prctl( ARCH_GET_FS, &thread_data->pthread_teb );
++#endif
+ #elif defined (__FreeBSD__) || defined (__FreeBSD_kernel__)
+     amd64_set_gsbase( teb );
+ #elif defined(__NetBSD__)
