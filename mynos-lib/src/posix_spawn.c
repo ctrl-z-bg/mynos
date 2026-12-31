@@ -181,7 +181,11 @@ static int spawn_forked(pid_t * res, const char * path, const posix_spawn_file_a
 int __mynos_command(char * path, int size, char ** argv, const char * given, int depth)
 {
   char line[256], * p, * arg;
+  const char * own;
   int fd, n, k, i;
+  /* /proc/self/exe: the program's own file, as Linux's link (BusyBox's
+     tar -z runs its gzip so, Go's and Chromium's programs themselves) */
+  if ((own = __mynos_own_exe(path)) && snprintf(path, size, "%s", own) >= size) return ENAMETOOLONG;
   if (!strcmp(path, "/bin/sh") && access(path, F_OK) < 0) {
     for (n = 0; argv[n]; n++) ;
     memmove(argv + 2, argv + 1, n * sizeof *argv);
