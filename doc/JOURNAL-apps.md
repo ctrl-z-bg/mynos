@@ -1913,6 +1913,7 @@ scene's `vblank:` kept in the home; POKES=symbol+N in the runner.
   the sparks at once): openMSX's input timing; not chased.
 
 **Size.** base.py: 709 lines of code; base.zt: 638.
+
 ## 2026-12-01 — sshd forwards local ports (nettools 1.1, mynos-c9g3.1)
 
 **What.** `sshd` accepts OpenSSH's `direct-tcpip` channels (`ssh -L`,
@@ -3281,6 +3282,7 @@ to publish again.
 **Why it had been in doc/.** It followed `doc/manual`, MyNOS's manual,
 which the package `manual` takes from there; but that is the system's
 documentation, and BASIC is an application.
+
 ## 2026-12-03 — Zeta: the SPEC audit's five bugs (mynos-3rsx.47)
 
 **Symptom.** The audit (mynos-3rsx.46) found five places where zt gave
@@ -3523,6 +3525,7 @@ tree, its help, q.
 **Lesson.** Two programs that show the same numbers should share the
 code that takes them: the formula fixed in one (sysmonitor, at SMP)
 stayed wrong in the other for two weeks.
+
 ## 2026-12-03 — Zeta: the racer kit in the vocabulary (mynos-3rsx.51.3)
 
 **What.** msxdsl's racer kit (a Road Fighter-like race) ported as forms
@@ -5099,6 +5102,7 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Cost:** no code changed; the message table one byte shorter, so the audio
   bank's songs, effects and players sit one byte lower (the owner's go). Knossos's
   scenarios 191, the Escape Trial's 20, isopalace's 13, both machines.
+
 ## 2026-12-30 — DOSBox-X fell at the full screen, then stayed small in it (mynos-7wqy.63)
 
 - **Symptom:** `dosbox-x -fullscreen`, or F12+F in its window: killed, invalid
@@ -5123,6 +5127,7 @@ user may have left a link. Tried with two users, each writing a file on their C:
   screen resolution larger than the screen, MyNOS's desktop.
 - **Lesson:** an address says more than where: its low bits, which paging and
   loading do not move, can be checked against a guess with a pencil.
+
 ## 2026-12-30 — Emacs for the i386 did not start on a clean machine (mynos-7wqy.67)
 
 - **Symptom:** `emacs30`, built inside MyNOX i386, installed by pkg on a clean
