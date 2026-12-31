@@ -127,6 +127,12 @@ int setregid(gid_t r, gid_t e) { return all_of_group(r, e, e); }
 int setresuid(uid_t r, uid_t e, uid_t s) { return all_of(r, e, s); }
 int setresgid(gid_t r, gid_t e, gid_t s) { return all_of_group(r, e, s); }
 
+/* and one's own, all three alike (no setuid programs: the real, effective
+   and saved are one): musl's own make Linux's calls 118 and 120, which the
+   kernel has not (mynos-tu7x: bash said so at each start) */
+int getresuid(uid_t * r, uid_t * e, uid_t * s) { *r = *e = *s = getuid(); return 0; }
+int getresgid(gid_t * r, gid_t * e, gid_t * s) { *r = *e = *s = getgid(); return 0; }
+
 /* the groups of the process: its user's own, which has the user's number,
    and those the kernel keeps */
 int getgroups(int size, gid_t list[])
