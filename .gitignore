@@ -224,6 +224,8 @@ tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd
 system/vchiqd
+services/vc/hevcd
+system/hevcd
 
 # the dynamic loader and what is linked to its libc
 loader/ld-mynos

@@ -73,7 +73,7 @@ static const char * hint(const char * name)
   static const char * types[][2] = {
     { ".mp3", "audio/mpeg" }, { ".ogg", "audio/ogg" }, { ".oga", "audio/ogg" }, { ".opus", "audio/ogg" },
     { ".flac", "audio/flac" }, { ".m4a", "audio/mp4" }, { ".mp4", "video/mp4" }, { ".aac", "audio/aac" },
-    { ".webm", "video/webm" }, { ".mka", "audio/x-matroska" }, { ".wav", "audio/wav" },
+    { ".webm", "video/webm" }, { ".mka", "audio/x-matroska" }, { ".mkv", "video/x-matroska" }, { ".wav", "audio/wav" },
   };
   const char * dot = strrchr(name, '.');
   size_t i;
@@ -154,7 +154,8 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
   long long hw_us = 0, sw_us = 0, t0, hw_n = 0, sw_n = 0, same = 0, differ = 0, unmatched = 0, packets = 0;
   int worst = 0;
   long long worst_pts = -1;
-  char hw_name[64];
+  long long off[2] = { 0, 0 }, far[2] = { 0, 0 }, all[2] = { 0, 0 };   /* luma, chroma: the samples that differ, by more than 1, all */
+  char hw_name[64], where[48] = "";
   if (m->vcodec != VCODEC_H264) { printf("check: %s: not H.264\n", vcodec_name(m->vcodec)); return 1; }
   vcodec_hw(2);
   hw = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, 1, &err);
@@ -205,14 +206,26 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
       hw_n++;
       b = plain(&pic);
       for (i = 0; i < qn && q[i].pts != pic.pts; i++) ;
-      if (!b || i == qn) { free(b); unmatched++; continue; }
+      if (!b || i == qn) {
+        printf("check: the hardware's picture %lld, at %lld us: none of openh264's then%s%lld us\n", hw_n - 1, pic.pts, qn ? ", its next at " : ": ", qn ? q[0].pts : -1LL);
+        free(b); unmatched++; continue;
+      }
       if (q[i].w != pic.width || q[i].h != pic.height) differ++;
       else {
         size_t k, n = (size_t)pic.width * pic.height + 2 * (size_t)((pic.width + 1) / 2) * ((pic.height + 1) / 2);
+        size_t luma = (size_t)pic.width * pic.height, at = 0;
         int most = 0;
         for (k = 0; k < n; k++) {
           int dd = b[k] > q[i].yuv[k] ? b[k] - q[i].yuv[k] : q[i].yuv[k] - b[k];
-          if (dd > most) most = dd;
+          if (dd) { off[k >= luma]++; if (dd > 1) far[k >= luma]++; }
+          if (dd > most) { most = dd; at = k; }
+        }
+        all[0] += (long long)luma; all[1] += (long long)(n - luma);
+        if (most > worst) {
+          int cw = (pic.width + 1) / 2;
+          size_t c = at < luma ? at : (at - luma) % ((size_t)cw * ((pic.height + 1) / 2));
+          snprintf(where, sizeof where, "%s at %d,%d", at < luma ? "luma" : "chroma",
+                   (int)(c % (size_t)(at < luma ? pic.width : cw)), (int)(c / (size_t)(at < luma ? pic.width : cw)));
         }
         if (most == 0) same++;
         else {
@@ -230,7 +243,10 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
   printf("check: h264 %dx%d: %lld packets; %s: %lld pictures, openh264: %lld; %lld the same, %lld differ%s",
          m->vwidth, m->vheight, packets, hw_name, hw_n, sw_n, same, differ, unmatched ? "" : "\n");
   if (unmatched) printf(", %lld without the other's\n", unmatched);
-  if (worst) printf("check: the largest difference %d, at %lld ms\n", worst, worst_pts / 1000);
+  if (worst) printf("check: the largest difference %d, at %lld ms, %s\n", worst, worst_pts / 1000, where);
+  for (i = 0; i < 2 && all[i]; i++)
+    printf("check: %s: %.3f%% of the samples differ, %.4f%% by more than 1\n", i ? "chroma" : "luma",
+           100.0 * (double)off[i] / (double)all[i], 100.0 * (double)far[i] / (double)all[i]);
   printf("check: time a picture: %s %.2f ms, openh264 %.2f ms (by the end: %s)\n", hw_name,
          hw_n ? hw_us / 1000.0 / (double)hw_n : 0.0, sw_n ? sw_us / 1000.0 / (double)sw_n : 0.0, vdec_name(hw));
   if (same == hw_n && hw_n == sw_n && hw_n > 0) printf("check: all %lld pictures the same as openh264's\n", hw_n);

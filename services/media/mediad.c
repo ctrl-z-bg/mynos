@@ -1244,10 +1244,14 @@ static void * video_thread(void * arg)
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
     /* (a stream's new configuration, MSE's: a decoder for it) */
     if (r == MEDIA_OK && p.reconfig) {
-      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err);
+      struct vdec * d;
+      /* (the old one first: a driver's decoder has one session, and the
+         new one would find it busy) */
+      vdec_close(s->vdec);
+      s->vdec = NULL;
+      d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err);
       vdec_set_cookie(d, s);
       if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
-      vdec_close(s->vdec);
       s->vdec = d;
       waitkey = 0;
     }

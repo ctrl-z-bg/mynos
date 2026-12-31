@@ -21,6 +21,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include "media.h"
+#include "vcodec.h"
 
 /* ---- the bytes (choice 13: a few stretches, the readers' window) ---- */
 
@@ -568,7 +569,7 @@ const struct format * media_sniff(const struct source * s, const char * hint, in
 
 /* a video codec (RFC 6381's strings, the codecs' own: WebM's and ISO
    BMFF's) vcodec.c decodes: VP8, VP9 (profiles 0 and 1, 8-bit), AV1
-   (Main, 8-bit), H.264 in MP4 (MEDIA_PATENTED) */
+   (Main, 8-bit), H.264 in MP4 (MEDIA_PATENTED), HEVC where a driver does */
 static int video_known(const char * c, int mp4)
 {
   int prof = -1, level = 0, depth = 8, n;
@@ -585,6 +586,10 @@ static int video_known(const char * c, int mp4)
   }
 #if MEDIA_PATENTED
   if (mp4 && (!strncmp(c, "avc1.", 5) || !strncmp(c, "avc3.", 5) || !strcmp(c, "avc1") || !strcmp(c, "avc3"))) return 1;
+  /* (HEVC, Main and Main 10 (and the still pictures' profile), where a
+     driver decodes it) */
+  if (mp4 && (!strncmp(c, "hvc1.", 5) || !strncmp(c, "hev1.", 5)))
+    return c[5] >= '1' && c[5] <= '3' && c[6] == '.' && vcodec_hevc();
 #endif
   (void)mp4;
   return 0;

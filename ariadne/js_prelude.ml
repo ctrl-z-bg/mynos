@@ -8094,10 +8094,10 @@ let source = {js|
     const list = (c[1] !== undefined ? c[1] : c[2]).split(",").map(x => x.trim());
     if (!list.length || list.some(x => x === "")) return false;
     const webm = m[2].toLowerCase() === "webm", audio = m[1].toLowerCase() === "audio";
-    const video = x => /^(vp8|vp8\.0|vp9|vp9\.0|vp0[89]\..+|av01\..+|avc[13]\..+)$/.test(x);
+    const video = x => /^(vp8|vp8\.0|vp9|vp9\.0|vp0[89]\..+|av01\..+|avc[13]\..+|hvc1\..+|hev1\..+)$/.test(x);
     const ok = x => raw ? (m[2].toLowerCase() === "mpeg" ? /^(mp3|mp4a\.6[9B]|mp4a\.40\.34)$/.test(x) : /^mp4a\.40\.(2|5|29)$/.test(x))
       : webm ? /^(opus|vorbis|vp8|vp8\.0|vp9|vp9\.0|vp09\..+|av01\..+)$/.test(x)
-      : /^(mp4a\.40\.(2|5|29)|mp4a\.6[6-9]|mp4a\.6B|mp3|opus|Opus|avc[13]\..+|vp0[89]\..+|av01\..+)$/.test(x);
+      : /^(mp4a\.40\.(2|5|29)|mp4a\.6[6-9]|mp4a\.6B|mp3|opus|Opus|avc[13]\..+|hvc1\..+|hev1\..+|vp0[89]\..+|av01\..+)$/.test(x);
     if (list.some(x => !ok(x) || (audio && video(x)))) return false;
     try { return D("mediaCanPlay", type)[0] === "probably"; } catch (e) { return false; }
   };

@@ -56,11 +56,14 @@ void vdec_close(struct vdec * d);
 /* H.264's packets already in Annex B (start codes), not length-prefixed
    as avcC's (a decoder of decode/1's: vdectest) */
 void vdec_annexb(struct vdec * d);
-/* a driver's hardware decoder (decode/1) for H.264, for the decoders
+/* a driver's hardware decoder (decode/1) for H.264 and HEVC, for the decoders
    opened from now on: 0 never, 1 if one takes the stream (the default;
    MEDIA_HW=0 in the environment: never), 2 only (vdec_open fails
    without one: vdeccheck) */
 void vcodec_hw(int mode);
+/* 1 if a driver decodes HEVC here (decode-hevc/1): there is no decoder of
+   ours for it */
+int vcodec_hevc(void);
 
 /* the decoders' frame buffers from the caller (mynos-lm9z.11.5: a display
    layer's memory, the pictures shown where they are decoded): VP9's

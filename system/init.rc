@@ -112,6 +112,9 @@ start mediad
 # the handshake, logged; mynos-rjgz): last, so that the other programs keep
 # their pids; elsewhere it ends at once
 driver vchiqd
+# a Raspberry Pi 4's and 5's HEVC decoder (mynos-gyzz.25), used by mediad;
+# nothing of it touched before a video. "off" in /etc/drivers/hevc: none
+driver hevcd
 # confirmations (approvalsd: what agents ask before they change things,
 # answered with approve, the Approvals window, from another machine;
 # doc/decisions/agents.md): last, so that the other programs keep their pids
