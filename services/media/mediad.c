@@ -1550,6 +1550,11 @@ static const wire_request_doc requests[] = {
     "The session's sound on another sound service than this machine's (sound/1: an X screen's, "
     "another machine's), before it plays, with a pass its program asked it (sound/1's pass). That "
     "service lost, the media goes on silently." },
+  { 1, "hw_video", "U", "L<(codec:S,((max_width:I,max_height:I),(profiles:I,rate:I)))>",
+    "The videos this machine decodes in hardware (its drivers' decode/1 and decode-hevc/1), each: "
+    "its codec (h264, hevc), the largest picture, its profiles (H.264's: 1 baseline, 2 main, 4 high; "
+    "0 not said) and the pixels a second it keeps up with (0 not said). None: in software only "
+    "(MEDIA_HW=0 too)." },
 };
 
 static void describe(int ch)
@@ -2031,6 +2036,25 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (s->ring_open || s->far) { reply_error(ch, "the session's sound has begun"); return; }
     if (!(s->far = far_new(name, n, pass, pn))) { reply_error(ch, "no such sound service"); return; }
     reply_unit(ch);
+    return;
+  }
+  case 29: {                                       /* hw_video */
+    struct vcodec_hwcaps c[8];
+    wire_writer w;
+    int i, k;
+    END();
+    k = vcodec_hw_video(c, 8);
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, k);
+    for (i = 0; i < k; i++) {
+      wire_put_cstring(&w, c[i].codec);
+      wire_put_int(&w, c[i].width);
+      wire_put_int(&w, c[i].height);
+      wire_put_int(&w, c[i].profiles);
+      wire_put_int(&w, c[i].rate);
+    }
+    send_reply(ch, &w);
     return;
   }
   case 12: {                                       /* live */

@@ -1134,6 +1134,7 @@ for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):
 | 26 | `encode_end` | `encoding:I` | `(bytes:S,(offset:I,again:S))`: the last bytes, and those to write again at an offset |
 | 27 | `encode_close` | `encoding:I` | `U`: given up |
 | 28 | `play_on` | `(session:I,(service:S,pass:S))` | `U`: the session's sound on another sound service than this machine's (`MYNOS_SOUND`'s), with a pass its program had from it; before it plays |
+| 29 | `hw_video` | `U` | `L<(codec:S,((max_width:I,max_height:I),(profiles:I,rate:I)))>`: the videos decoded in hardware here (`h264`, `hevc`), the largest picture, H.264's profiles (1 baseline, 2 main, 4 high), the pixels a second; none: software only |
 
 (12 to 23 are Ariadne's and Orpheus's: `Ipc.describe "media"` says them.)
 

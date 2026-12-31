@@ -31,6 +31,7 @@ type _ request =
   | Encode_end : int -> (string * (int * string)) request
   | Encode_close : int -> unit request
   | Play_on : int * (string * string) -> unit request
+  | Hw_video : unit -> (string * ((int * int) * (int * int))) list request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -51,6 +52,10 @@ let vring_args =
   Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
 
 let play_on_args = Wire.(pair session_f (pair (field "service" string) (field "pass" string)))
+let hw_video_codec =
+  Wire.(list (pair (field "codec" string)
+                (pair (pair (field "max_width" int) (field "max_height" int))
+                   (pair (field "profiles" int) (field "rate" int)))))
 
 let encoding_f = Wire.(field "encoding" int)
 let encode_open_args =
@@ -176,7 +181,13 @@ module Protocol = struct
         "The session's sound on another sound service than this machine's (sound/1: an X screen's, \
          another machine's), before it plays, with a pass its program asked it (sound/1's pass). That \
          service lost, the media goes on silently."
-        play_on_args Wire.unit ]
+        play_on_args Wire.unit;
+      request ~safe:true 29 "hw_video"
+        "The videos this machine decodes in hardware (its drivers' decode/1 and decode-hevc/1), each: \
+         its codec (h264, hevc), the largest picture, its profiles (H.264's: 1 baseline, 2 main, 4 high; \
+         0 not said) and the pixels a second it keeps up with (0 not said). None: in software only \
+         (MEDIA_HW=0 too)."
+        Wire.unit hw_video_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -213,6 +224,7 @@ module Protocol = struct
     | Encode_end e -> case 26; Wire.write w encoding_f e
     | Encode_close e -> case 27; Wire.write w encoding_f e
     | Play_on (s, on) -> case 28; Wire.write w play_on_args (s, on)
+    | Hw_video () -> case 29
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -245,6 +257,7 @@ module Protocol = struct
     | 26 -> Request (Encode_end (Wire.read r encoding_f))
     | 27 -> Request (Encode_close (Wire.read r encoding_f))
     | 28 -> let s, on = Wire.read r play_on_args in Request (Play_on (s, on))
+    | 29 -> Request (Hw_video ())
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -277,6 +290,7 @@ module Protocol = struct
     | Encode_end _ -> encode_end_codec
     | Encode_close _ -> Wire.unit
     | Play_on _ -> Wire.unit
+    | Hw_video _ -> hw_video_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -289,6 +303,9 @@ let call = I.call
 let get = function Some m -> m | None -> connect ()
 
 let can_play ?media t = call (get media) (Can_play t)
+
+let hw_video ?media () =
+  List.map (fun (c, ((w, h), (p, r))) -> c, w, h, p, r) (call (get media) (Hw_video ()))
 
 let types = [
   ".mp3", "audio/mpeg"; ".ogg", "audio/ogg"; ".oga", "audio/ogg"; ".opus", "audio/ogg";

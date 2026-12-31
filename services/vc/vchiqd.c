@@ -628,6 +628,9 @@ static int give(unsigned int component, unsigned int port, unsigned int context,
 #define FIFO      256
 #define FIFO_FULL 16                    /* packets waiting: a client's send waits */
 #define SERVICE   "decode/1"
+/* caps' rate: 1920x1088 at 60, the decoder's own (on a Pi 400 it decoded
+   360 pictures of 1080p in 4.1 to 4.3 s, about 85 a second) */
+#define RATE      (1920LL * 1088 * 60)
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -974,6 +977,9 @@ static const wire_request_doc docs[] = {
   { 0, "flush", "U", "U", "The stream's end: the pictures held back come out (receive with wait, until none)." },
   { 0, "reset", "U", "U", "Everything queued and decoded forgotten (a seek): the next packet a key frame, its SPS and PPS before it." },
   { 0, "close", "U", "U", "The session's end." },
+  { 1, "caps", "U", "(name:S,codecs:S,max_width:I,max_height:I,profiles:I,layouts:I,rate:I)",
+    "What it decodes, without a session: h264 up to 1920x1088, baseline, main and high profiles (a bit each), "
+    "I420, and the pixels a second it keeps up with." },
 };
 
 static void describe(int ch)
@@ -1133,7 +1139,7 @@ static void * session(void * arg)
   return NULL;
 }
 
-/* the service: each connection's first request open (or describe) */
+/* the service: each connection's first request open or caps (or describe) */
 /* ---- 5: the HDMI's sound, the firmware's AUDS service, as vcaudio/1
    (mynos-b66o.8: a Zero 2 W's only output; soundd sends its mix here) ---- */
 
@@ -1263,6 +1269,7 @@ static void serve(void)
     wire_reader r;
     unsigned int n;
     const char * id;
+    long long kind;
     int ch = mynos_listenPort(port);
     if (ch < 0) continue;
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
@@ -1270,7 +1277,19 @@ static void serve(void)
     id = wire_get_string(&r, &n);
     if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n)) describe(ch);
     else if (r.error || n != strlen(SERVICE) || memcmp(id, SERVICE, n)) reply_error(ch, "decode/1: not its protocol");
-    else if (wire_get_int(&r) != 0) reply_error(ch, "decode/1: open first");
+    else if ((kind = wire_get_int(&r)) == 7) {          /* caps (decode1.h's D1_CAPS) */
+      wire_writer wr;
+      wire_writer_init(&wr);
+      wire_reply_ok(&wr);
+      wire_put_cstring(&wr, "the VideoCore");
+      wire_put_cstring(&wr, "h264");
+      wire_put_int(&wr, MAX_W);
+      wire_put_int(&wr, MAX_H);
+      wire_put_int(&wr, 1 | 2 | 4);                   /* baseline, main, high (D1_PROFILE_*) */
+      wire_put_int(&wr, 1);                           /* I420 (1 << D1_I420) */
+      wire_put_int(&wr, RATE);
+      reply(ch, &wr);
+    } else if (kind != 0) reply_error(ch, "decode/1: open first");
     else {
       int w = (int)wire_get_int(&r), h = (int)wire_get_int(&r);
       const char * err;

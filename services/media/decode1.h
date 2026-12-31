@@ -48,8 +48,11 @@
  *        key frame.
  *   6 close -> U: the session's end.
  *   7 caps -> (name:C, codecs:C, max_width:I, max_height:I, profiles:I,
- *        layouts:I): what the service decodes (profiles: a bit each,
- *        D1_PROFILE_*); a connection's first request, no session.
+ *        layouts:I [, rate:I]): what the service decodes (profiles: a bit
+ *        each, D1_PROFILE_*; 0 not said), and the pixels a second it keeps
+ *        up with, one stream after another (0 not said: mediad's media/1
+ *        hw_video tells programs, mynos-gyzz.30); a connection's first
+ *        request, no session.
  *   8 quit -> U: the service ends (its hardware given back), if no session
  *        is open; else an error.
  *
@@ -121,6 +124,7 @@ struct d1_backend {
      reorder, the stream's end) */
   void (*more)(void * cookie);
   const char * service;            /* the name it is registered under (NULL: D1_SERVICE) */
+  long long rate;                  /* caps: pixels a second it keeps up with (0: not said) */
 };
 
 /* a picture in a slot, for the client */

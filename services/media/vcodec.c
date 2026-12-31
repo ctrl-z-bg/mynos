@@ -416,6 +416,7 @@ static int hw_mode = 1;                        /* vcodec_hw: 0 never, 1 if offer
 void vcodec_hw(int mode) { hw_mode = mode; }
 #if !MEDIA_HW
 int vcodec_hevc(void) { return 0; }
+int vcodec_hw_video(struct vcodec_hwcaps * out, int max) { (void)out; (void)max; return 0; }
 #endif
 
 #if MEDIA_HW
@@ -423,6 +424,62 @@ int vcodec_hevc(void)
 {
   const char * e = getenv("MEDIA_HW");
   return hw_mode != 0 && !(e && !strcmp(e, "0")) && mynos_registryLookUp(D1_SERVICE_HEVC) >= 0;
+}
+
+/* a driver's caps (decode/1's caps, at its port): its codecs into out,
+   up to max; their number (a driver without caps, or silent: none) */
+static int hw_ask_caps(int port, struct vcodec_hwcaps * out, int max)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m = NULL;
+  char name[64], codecs[64], * p, * save = NULL;
+  long long mw, mh, prof, rate = 0;
+  int ch, n = 0;
+  if ((ch = mynos_connectToPort(port)) < 0) return 0;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, D1_SERVICE);
+  wire_put_int(&w, D1_CAPS);
+  if (w.error || mynos_send(ch, w.buf, w.len, 0) < 0 || mynos_recv(ch, &m, 0, 1000) < 0) {
+    wire_writer_free(&w);
+    mynos_freeChannel(ch);
+    return 0;
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(ch);
+  wire_reader_init(&r, m->start, m->size);
+  if (wire_get_int(&r) != 0) { mynos_freeMsg(&m); return 0; }
+  wire_get_cstring(&r, name, sizeof name);
+  wire_get_cstring(&r, codecs, sizeof codecs);
+  mw = wire_get_int(&r);
+  mh = wire_get_int(&r);
+  prof = wire_get_int(&r);
+  (void)wire_get_int(&r);                       /* (its layouts) */
+  if (!r.error && !wire_at_end(&r)) rate = wire_get_int(&r);      /* (a driver older than the rate: none) */
+  mynos_freeMsg(&m);
+  if (r.error) return 0;
+  for (p = strtok_r(codecs, ", ", &save); p && n < max; p = strtok_r(NULL, ", ", &save)) {
+    struct vcodec_hwcaps * c = &out[n++];
+    snprintf(c->codec, sizeof c->codec, "%s", p);
+    c->width = (int)mw;
+    c->height = (int)mh;
+    c->profiles = (int)prof;
+    c->rate = rate < 0 ? 0 : rate;
+  }
+  return n;
+}
+
+int vcodec_hw_video(struct vcodec_hwcaps * out, int max)
+{
+  static const char * const names[2] = { D1_SERVICE, D1_SERVICE_HEVC };
+  const char * e = getenv("MEDIA_HW");
+  int i, n = 0;
+  if (hw_mode == 0 || (e && !strcmp(e, "0"))) return 0;
+  for (i = 0; i < 2 && n < max; i++) {
+    int port = mynos_registryLookUp(names[i]);
+    if (port >= 0) n += hw_ask_caps(port, out + n, max - n);
+  }
+  return n;
 }
 
 /* ---- H.264 and HEVC on a driver's decoder: decode/1 (decode1.h) ---- */

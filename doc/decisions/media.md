@@ -661,7 +661,22 @@ exists, as of 2026-12-02:
      key frame; MEDIA_HW=0: openh264 always. mediatool decodes through it
      too (on a Pi: the hardware's speed); mediad's log says whose decoder
      it was;
-  5. Ariadne offering YouTube H.264 on a Pi with the decoder.
+  5. Ariadne offering YouTube H.264 on a Pi with the decoder
+     (mynos-gyzz.30): sites are told what is decoded in hardware, as
+     the Media Capabilities API says it. mediad's media/1 `hw_video`
+     (request 29) lists it, hardware-neutral: each registered driver's
+     caps (decode/1's request 7, on `decode/1` and `decode-hevc/1`): its
+     codec, largest picture, H.264's profiles, and the pixels a second it
+     keeps up with (caps' `rate`, at its end: vchiqd 1920x1088 at 60,
+     hevcd 3840x2160 at 30); none under MEDIA_HW=0. Ariadne asks it once
+     a page (again after a minute) and `mediaCapabilities.decodingInfo`
+     answers from it: a video whose codec, profile and size a driver
+     takes is `powerEfficient`, and `smooth` up to that rate (the size by
+     30 when not said); others keep software's answer (smooth up to
+     854x480 at 30, never powerEfficient). `canPlayType` and
+     `isTypeSupported` do not change: H.264 always plays (openh264
+     behind), HEVC only where its driver is (mediad's can_play). A PC
+     without a driver answers as before.
   The slots and the page lists are DMA memory mapped uncached
   (`MYNOS_DMA_UNCACHED`, dmaAlloc's option; AArch64's only, x86's DMA
   being coherent): both sides write the same cache lines, and a cached
