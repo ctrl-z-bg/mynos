@@ -94,6 +94,7 @@ struct h264_ref {
   int frame_idx;                           /* FrameNum, or LongTermFrameIdx when long */
   int long_term, non_existing;
   int poc_top, poc_bottom;
+  unsigned long long id;                   /* its picture's id (a frame that does not exist: its own, no picture's) */
 };
 
 /* an access unit parsed: its picture */
@@ -102,6 +103,7 @@ struct h264_picture {
   const struct h264_pps * pps;
   struct h264_slice first;                 /* its first slice's header */
   int slices, slice_types;                 /* how many; a bit per slice_type % 5 */
+  unsigned long long id;                   /* never the same twice: which picture a later one's refs mean */
   int idr, reference, mmco5;               /* (mmco5: the POCs start again after it) */
   int poc_top, poc_bottom, poc;            /* its picture order count (before an mmco5's reset) */
   int num_ref_idx_l0_active_minus1, num_ref_idx_l1_active_minus1;   /* the first slice's */
@@ -112,6 +114,23 @@ struct h264_picture {
   struct h264_ref refs[H264_MAX_REFS];
   uint8_t sl4[6][16], sl8[2][64];          /* the scaling lists in use (raster; 8x8: intra Y, inter Y) */
   int gap_frames;                          /* frames of a frame_num gap put in before it */
+};
+
+/* A slice as an engine needs it that decodes macroblocks only (Intel's
+   MFX; the UVD reads the slice headers itself): the reference lists
+   (8.2.4), the explicit weights, where the macroblocks begin. */
+#define H264_MODS_MAX 66
+struct h264_slice_data {
+  struct h264_slice h;
+  int n[2];                                /* the lists' active entries (0: the slice has not that list) */
+  signed char list[2][32];                 /* indices in the picture's refs; -1: none (past n, or a frame lost) */
+  int luma_log2_denom, chroma_log2_denom;
+  short w[2][32][6];                       /* luma's weight, offset, Cb's, Cr's (the inferred ones where not sent) */
+  int qp;                                  /* SliceQPY */
+  int data_bits;                           /* slice_data's first bit from the NAL unit's first byte (its header
+                                              counted), the emulation prevention bytes not counted */
+  int nmods[2];                            /* (the modifications as sent) */
+  struct { unsigned char idc; int v; } mods[2][H264_MODS_MAX];
 };
 
 /* the decoder's state across access units */
@@ -137,6 +156,7 @@ struct h264_parser {
   unsigned long long counter;
   /* the slice header dump (h264parse-test): each syntax element as
      "name = value", trace_headers' names */
+  struct h264_slice_data * want;           /* (h264_slice_lists': what the header's parse fills) */
   void (*trace)(void * cookie, const char * name, long long value);
   void * trace_cookie;
   char error[160];
@@ -158,9 +178,17 @@ int h264_parse_nal(struct h264_parser * p, const uint8_t * nal, size_t n);
    state */
 int h264_parse_au(struct h264_parser * p, const uint8_t * au, size_t n, struct h264_picture * pic);
 
+/* a slice of the picture h264_parse_au has just given (nal: its unit,
+   without a start code), with its reference lists: 0, or -1 (p->error) */
+int h264_slice_lists(struct h264_parser * p, const struct h264_picture * pic, const uint8_t * nal, size_t n,
+                     struct h264_slice_data * d);
+
 /* the frames marked "used for reference" now (after the last access
    unit's marking), as h264_picture's refs: how many */
 int h264_references(const struct h264_parser * p, struct h264_ref * refs);
+
+/* how many pictures may have to wait for a later one shown before them */
+int h264_reorder(const struct h264_sps * s);
 
 /* the NAL units of an Annex B buffer, one by one: from *at, the next
    one's start (after its start code) and length: 1, or 0 at the end */

@@ -7575,3 +7575,22 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
 - **A PC's trial from its disk, once:** the files in `/boot/trial`, a menu
   entry with `--id trial`, and GRUB's environment block (`load_env`,
   `save_env`) with trial=1, which GRUB sets to 0 before it starts it.
+
+## 2026-12-31 — H.264 by Intel's media engine (mynos-rawl.6)
+
+- **What:** gpud decodes H.264 for mediad on Intel (`gpumfx`): 1080p in
+  3.9 ms a picture on the TravelMate, openh264's 20.7. doc/decisions/gpu.md,
+  "The media engine".
+- **First on a PC:** the code that makes the commands knows nothing of the
+  system, so it ran on a PC's GPU under Linux against FFmpeg first: right
+  there on 100 streams, then right on Ivy Bridge at its first try.
+- **Symptom:** 343 of 360 pictures differed from openh264's. **Cause:**
+  openh264's were the wrong ones (mynos-dfgr): FFmpeg's checksums say so. The
+  same small differences on a Pi 400 had been taken for its rounding.
+  **Lesson:** H.264 is exact: a difference is somebody's error, and two
+  decoders do not say whose.
+- **Symptom:** "the ring not taken", every register 0, at one `gpud again`
+  in several. **Cause:** the GT asleep between the blitter's end and the
+  engine's start. **Fix:** kept awake over an engine's start and stop.
+- **Trap:** three test programs at once, their files in /tmp (memory, on
+  that PC): it ran out and restarted.

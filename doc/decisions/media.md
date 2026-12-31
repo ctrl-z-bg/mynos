@@ -732,6 +732,9 @@ CG_VCLK_CNTL and CG_DCLK_CNTL); MyNOS keeps the firmware's, or takes
 (`tests/hwround/uvd-linux-dump.sh`). MEDIA_PATENTED=0 builds leave it
 out.
 
+**Intel's media engine (2026-12-31, mynos-rawl.6):** Ivy Bridge's and
+Gen9's, in gpud too, `/etc/drivers/gpumfx`: gpu.md, "The media engine".
+
 **The Raspberry Pi 4's and 5's HEVC block (2026-12-31, mynos-gyzz.25):**
 `hevcd` (services/vc), a driver of its own: the block is not the
 VideoCore's, the firmware only gives its clock. Programs talk to mediad

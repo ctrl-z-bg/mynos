@@ -118,6 +118,15 @@
 #define RING_CONTEXT_STATUS_PTR(b) ((b) + 0x3A0)
 #define RING_CTX_TIMESTAMP(b)  ((b) + 0x3A8)
 #define BLT_HWS_PGA_GEN7       0x4280
+/* the video engine's: at 0x12000 */
+#define BSD_RING_BASE          0x12000
+#define BSD_HWS_PGA_GEN7       0x4180
+#define GEN6_GRDOM_MEDIA       (1u << 2)
+#define GEN6_RING_FAULT_VCS    0x4194
+#define GEN6_BSD_SLEEP_PSMI_CONTROL 0x12050
+#define GEN6_BSD_SLEEP_MSG_DISABLE  (1u << 0)
+#define GEN6_BSD_SLEEP_INDICATOR    (1u << 3)
+#define GEN6_BSD_RNCID         0x12198
 
 #define RING_VALID             1u
 #define RING_NR_PAGES          0x001FF000u
@@ -182,6 +191,14 @@
 #define MI_FLUSH_DW            MI_INSTR(0x26, 1)        /* Gen6/7: 3 dwords; Gen8+: + 1 (4) */
 #define MI_FLUSH_DW_STORE_INDEX (1u << 21)
 #define MI_INVALIDATE_TLB      (1u << 18)
+#define GEN9_MFX0_MOCS(i)      (0xC900 + (i) * 4)
+#define TILECTL                0x101000        /* (Gen6/7) the tiles' bit 6 swizzled by the memory's channels, */
+#define TILECTL_SWZCTL         (1u << 0)
+#define ARB_MODE               0x4030          /* and the GT told so */
+#define ARB_MODE_SWIZZLE_IVB   (1u << 5)
+#define MI_INVALIDATE_BSD      (1u << 7)
+#define MI_BATCH_BUFFER_START  MI_INSTR(0x31, 0)        /* Gen7: 2 dwords, the global GTT; Gen8+ + 1 (3) */
+#define MI_BATCH_PPGTT         (1u << 8)
 #define MI_FLUSH_DW_OP_STOREDW (1u << 14)
 #define MI_FLUSH_DW_USE_GTT    (1u << 2)
 #define MI_STORE_DWORD_IMM_GEN4 MI_INSTR(0x20, 2)       /* 4 dwords: Gen4-7 (0, address), Gen8+ (address lo, hi) */
