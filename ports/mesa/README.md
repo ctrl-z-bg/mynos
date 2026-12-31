@@ -15,8 +15,11 @@ processor does, slowly (Mesa's softpipe).
 
 **X is a layer on top**, never needed: only `libGL` knows it. It gives a
 program the GLX that Xmynos has not, draws through Mesa, and puts each
-picture in the X window as an image. VirtualGL is changed in one line (it
-opens the GPU by EGL without being told), and has no JPEG (its own network
+picture in the X window as an image. VirtualGL is changed
+(`patches/virtualgl.patch`): it opens the GPU by EGL without being told;
+it says that GLX is there though Xmynos has none; and it takes a display
+that the program opened without it, as SDL does (libX11 by `dlopen`: an X
+program of SDL's needs nothing special). It has no JPEG (its own network
 client's). Programs of other machines, by `ssh -X`, ask the X server for
 GLX: not there yet (mynos-rawl.16).
 

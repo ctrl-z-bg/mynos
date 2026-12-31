@@ -90,7 +90,9 @@ F="-O2 -fPIC -w -include $o/include/ver.h $DEF -DLIBX11_18 -D__BITS=64 -DFCONFIG
   for f in common/Frame.cpp common/Profiler.cpp util/GenericQ.cpp util/Log.cpp util/Mutex.cpp util/Thread.cpp util/Socket.cpp util/bmp.c util/pf.c util/fbx.c; do echo $V/$f; done
   echo $top/ports/mesa/nojpeg.c; } > $o/list
 F="$F" t=$t o=$o xargs -P $jobs -I@ sh -c 'c=$t-gcc; case @ in *.cpp) c=$t-g++ ;; esac; $c $F -c -o $o/$(basename @).o @' < $o/list
-$t-g++ -shared -static-libstdc++ -static-libgcc $SO $RL -Wl,-soname,libGL.so.1 -Wl,--version-script,$o/map -Wl,-z,defs -o $o/lib/libGL.so.1 \
+# (-Bsymbolic-functions: its own X functions are its own to it, in a program
+# that has libX11 before it too)
+$t-g++ -shared -Wl,-Bsymbolic-functions -static-libstdc++ -static-libgcc $SO $RL -Wl,-soname,libGL.so.1 -Wl,--version-script,$o/map -Wl,-z,defs -o $o/lib/libGL.so.1 \
     $o/*.cpp.o $o/*.c.o $o/lib/libOpenGL.so.0 $I/lib/libEGL.so $X/lib/libXext.so $X/lib/libX11.so
 
 # 5. the stage: each library under its soname, stripped

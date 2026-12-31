@@ -7608,3 +7608,28 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
 - **A check that can fail:** that the registers are cleared is not taken
   from the clearing having run: the self-test leaves a pattern, finds it
   with a shader that looks at registers it never wrote, clears, looks again.
+
+## 2026-12-31 — Tux Racer from pkgsrc, drawn by the TravelMate's GPU (mynos-ysxl, mynos-d743)
+
+- **What:** pkgsrc's `games/tuxracer` 0.61, unchanged, on Xmynos: SDL 1.2
+  by sdl12-compat, over MyNOS's SDL2 and SDL3 (now with OpenGL, for X),
+  OpenGL from `ports/mesa`. A race at 800x600, watched through vncd: 57 to
+  101 frames a second, the median 85 (VirtualGL's own count, one second at a
+  time; the game's figure jumps between 100 and 500). Its music plays.
+- **Symptom:** "VirtualGL extensions not found on X display". **Cause:**
+  SDL loads libX11 with `dlopen`, so VirtualGL never sees the display opened.
+  **Fix:** our `libGL` makes such a display ready at the first GLX call on
+  it, and hears of its windows' sizes by a connection of its own.
+- **Symptom:** then out of the 8 MB of stack. **Cause:** VirtualGL keeps
+  its tables in the display's list under the numbers 3 and 4, sure that its
+  extensions are the first there; SDL's display had others, the table was
+  never found again, and making it asks for it. **Fix:** the numbers it looks
+  them up by. **Lesson:** a function with a 137 KB frame jumps over the
+  stack's last pages: the first words above the fault say nothing, those
+  above that frame do.
+- **Symptom:** no music, no window's title. **Cause:** SDL_mixer's configure
+  looks for `libmikmod-config` in PATH; without libX11's
+  `share/X11/locale` (left out of a copy by hand) SDL sets no title.
+- **Trap:** glxgears at 105 frames a second after the change, 245 before:
+  not the change, the game still running beside it. (Tux Racer does not
+  listen to its window's close button; Esc, then Quit.)

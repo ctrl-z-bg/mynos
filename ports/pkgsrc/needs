@@ -5,3 +5,5 @@
 # NAME            NEEDS...
 # Wine's windows are X's: the server, Xmynos
 wine              xserver
+# Tux Racer: OpenGL (GLX), in a window of X's
+tuxracer          mesa xserver

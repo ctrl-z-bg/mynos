@@ -768,6 +768,10 @@ after 2.1 s, glxgears going on), a 1080p film on the media engine, equal to
 FFmpeg's to the bit. The first start of a program after the machine's reads
 Mesa's 30 MB from the disk: 3.5 s there; the next, 0.1.
 
+Tux Racer, from pkgsrc, by the same way: a race at 800x600 on the
+TravelMate, 85 frames a second (the median; `doc/JOURNAL-next.md`,
+2026-12-31, mynos-d743).
+
 ## Licences
 
 The V3D backend: the registers and the order of things from Linux's v3d
