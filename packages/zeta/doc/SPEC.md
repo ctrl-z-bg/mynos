@@ -547,6 +547,12 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:   # not
   `World`, from the first checkpoint of a scroller, §C6). Its interrupt
   halves are installed (L0, D2). **Not yet** (**zt today:** the scene's
   `enter` calls `W.start` itself).
+- **`proc entering()`**, if the game has one (without parameters): called
+  as each scene or screen begins, before anything of it, the scene's
+  number in `zt_scene` (`zt_scene_NAME` in assembly): what all the scenes
+  share at their start, such as each one's palette (Knossos: ULAplus's
+  sandstone for the labyrinth's scenes, the Spectrum's colours for the
+  others; mynos-4zav.10).
 - **`music M`** starts it (it repeats, §B3); **`music keep`** leaves the
   one that is playing; **without `music`** the scene stops it.
 - **`fade N [every k]`:** N steps, one every k frames (1). **Not yet.**

@@ -7392,9 +7392,17 @@ let check (decls : Syntax.decl list) : game =
             let c = mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool in
             match acc with None -> Some c | Some a -> Some (mk (Log ("or", a, c)) Bool)) None xs |> Option.get in
         [ SIf (c, List.map (fun s -> SExpr (mk (Rt (spre s "zh_leave", [])) Void)) hws, []) ] in
-    zenter.body <- offs @ leaves @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
+    (* the game's proc entering(), if it has one: called as each scene
+       begins, before anything of it (zt_scene its number: zt_scene_NAME
+       in assembly); a palette for each, mynos-4zav.10 *)
+    let hook = match Hashtbl.find_opt globals "entering" with
+      | Some (GProc p, _) when p.params = [] -> Some p
+      | Some _ -> err 0 "entering: a proc without parameters (called as each scene begins)"
+      | None -> None in
+    zenter.body <- (match hook with Some p -> [ SExpr (mk (Callp (p, [])) Void) ] | None -> [])
+                   @ offs @ leaves @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
                    @ dispatch (fun x -> x.sc_enter) @ hud_enter;
-    zenter.calls <- zenter.calls @ calls_of (fun x -> x.sc_enter);
+    zenter.calls <- zenter.calls @ (match hook with Some p -> [ p.pname ] | None -> []) @ calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
         match List.assoc_opt "update" a.amethods with
         | Some { decl = Some d; _ } when d.body <> [] && List.for_all (fun (st : Syntax.stmt) -> st.s = Pass) d.body ->
