@@ -840,15 +840,23 @@ static void rec_take(const short * in, int frames)
 }
 
 /* HD Audio's input buffers filled (every 10 ms, while it records): taken,
-   the first thrown away (it may hold the bias's settling) */
+   the first thrown away (it may hold the bias's settling). An input that
+   fills none for 2 s ends the recording, with an error: its program does
+   not wait for ever */
+static long hda_heard;                             /* when the last one came (ms) */
 static void hda_input(void)
 {
   int b;
   while ((b = hda_recorded()) >= 0) {
+    hda_heard = now_ms();
     if (!rec.used || rec.src) continue;
     if (rec.skip > 0) rec.skip--;
     else rec_take(hda_rec_buffer(b), HDA_FRAMES);
     if (++rec_blocks % 22 == 0) recording();       /* (every second: its program ended?) */
+  }
+  if (rec.used && !rec.src && now_ms() - hda_heard > 2000) {
+    mynos_log("soundd: HD Audio's input filled nothing in 2 s: the recording ended\n");
+    rec_end_for("the microphone gives nothing");
   }
 }
 
@@ -1842,6 +1850,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     if (!vsnd) {                                   /* a PC's HD Audio: its input stream runs meanwhile */
       if (hda_rec_start() < 0) { rec_end(); reply_error(ch, "the microphone does not start"); return; }
+      hda_heard = now_ms();
       reply_int(ch, rec.id);
       break;
     }
