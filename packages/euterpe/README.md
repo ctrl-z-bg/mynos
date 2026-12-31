@@ -254,7 +254,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
 
 ## Keys
 
-Space plays and stops; Home goes to the start; Ctrl+Z, Ctrl+Y undo and
+Space plays and stops; Home goes to the start, End to the end, Ctrl+Left
+and Ctrl+Right a bar back and on (these in an effects window too, which
+stays above the main one: adjust while listening); Ctrl+Z, Ctrl+Y undo and
 redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
 S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
 the selection; L measures its loudness; M adds a marker, PgUp and PgDn

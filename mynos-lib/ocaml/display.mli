@@ -124,6 +124,8 @@ type _ request =
       (** [(windows, timeout_ms)]: next_event over several windows: whose event, and it *)
   | Physical : (int * int) request
       (** the screen's picture size in millimetres, from its EDID; (0, 0) not known *)
+  | Keep_above : int * int -> unit request
+      (** [(window, over)]: kept just above another of the caller's windows (0: no more) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -220,6 +222,12 @@ val place : window -> int * int
 (** Where its content is on the screen; {!Moved} from now on when that
     changes. The window is told of the pointer over it without the focus
     too, and of all it does while a button pressed in it is held. *)
+
+val keep_above : window -> window option -> unit
+(** [keep_above w (Some o)]: [w] kept just above [o], another of the
+    caller's windows: raised with it, never under it (a tool window);
+    [None]: no more. A displayd without it: Ipc.Remote_error
+    (mynos-dchy.83). *)
 
 val raise_window : ?focus:bool -> window -> unit
 (** Above the others and, [focus] (the default), with the keys: if the
