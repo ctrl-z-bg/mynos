@@ -5049,6 +5049,7 @@ processors' loads, in cycles, no longer the idle process's ticks.
 **Lesson.** A bytecode package cannot ask whether a primitive exists. A
 new primitive therefore goes in a module of its own, and every package
 that links that module needs `MIN_MYNOS`.
+
 ## 2026-12-10 — Two exceptions with nowhere to go
 
 **Symptom.** None seen in use. Writing the kernel tutorial's step on

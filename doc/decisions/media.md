@@ -513,9 +513,10 @@ them.
     to fragmented MP4.
 - **openh264's assembly code** (x86 and AArch64) follows the same rule
   as the others' (choice 2): plain C first.
-- HEVC (H.265) is not in: few browsers play it on the web, and its
-  free decoders (libde265, LGPL) and patent pools are a decision of
-  their own. It matters for hardware decoding (choice 11).
+- HEVC (H.265) has no decoder of ours: few browsers play it on the web,
+  and its free decoders (libde265, LGPL) and patent pools are a decision
+  of their own. It is played where a driver decodes it (choice 11), and
+  there only do `canPlayType()` and `isTypeSupported()` say so.
 
 ### 10. DRM: Clear Key only
 
@@ -639,7 +640,9 @@ exists, as of 2026-12-02:
      buffers (one, as recommended, stalled the decoder on B-frames). On a
      Pi 400: a 1280x720 High-profile stream with B-frames, all 60
      pictures. They match ffmpeg's within 1 (the chroma rounds by 1 in
-     about 0.1% of its bytes): a test compares within 1, not checksums;
+     about 0.1% of its bytes): a test compares within 1, not checksums
+     (measured again on 360 pictures of 480p and 720p, 2026-12-31: 4% of
+     the chroma off by 1, five samples in a million by more, up to 14);
   4. a decoder service (`decode/1`) mediad uses for H.264 when there is
      one (done: on a Pi 400, mediatool and
      Orpheus decode H.264 through it, 2026-12-05): vchiqd's, one session at a
@@ -713,6 +716,44 @@ CG_VCLK_CNTL and CG_DCLK_CNTL); MyNOS keeps the firmware's, or takes
 `/etc/drivers/uvdclk`'s, read off a Linux on the same machine
 (`tests/hwround/uvd-linux-dump.sh`). MEDIA_PATENTED=0 builds leave it
 out.
+
+**The Raspberry Pi 4's and 5's HEVC block (2026-12-31, mynos-gyzz.25):**
+`hevcd` (services/vc), a driver of its own: the block is not the
+VideoCore's, the firmware only gives its clock. Programs talk to mediad
+alone, as for H.264; mediad to hevcd through decode/1.
+- **A name of its own**, `decode-hevc/1`: a Pi 4 has two decoders, in two
+  drivers, and a service one name. The protocol is the same, the codec
+  `hevc`. mediad reads HEVC from MP4 (`hvc1`, `hev1`), Matroska and MSE,
+  and only offers it while that name is registered. There is no software
+  behind it: a driver that fails ends the video.
+- **Stateless, as the UVD:** `services/media/hevcparse.c` parses the
+  VPS, SPS, PPS and slice headers and keeps the reference pictures and
+  the output order. Checked against FFmpeg on 184 conformance streams,
+  its output decoded by a PC's GPU through VA-API
+  (`tests/media/hevcparse-va.c`), and on damaged ones
+  (`tests/media/hevc-fuzz.c`).
+- **The command list** (`services/vc/pihevc.c`) follows the Linux
+  driver's, the block's only documentation; `tests/media/pihevc-check.py`
+  compares them word for word on a PC. No register is touched there.
+- **The pictures** come in columns 128 bytes wide; hevcd makes I420 of
+  them, 10 bits brought to 8. Up to 4096x4096 (at 10 bits, pictures of at
+  most 16 MB: 3840x2160), 4:2:0; tiles and wavefronts, not both together.
+- **Not there:** HDR's colours (a BT.2020 picture is shown as BT.709),
+  the block's two phases overlapped, and its columns shown as they are by
+  displayd.
+- **On a Pi 400 (2026-12-31):** every conformance stream within its limits
+  (170: 8 and 10 bits, tiles, wavefronts, weighted prediction, scaling
+  lists), each picture the same as FFmpeg's or as the stream's own
+  checksum. 1080p in 7 ms a picture, 3840x2160 in 25 ms, one after the
+  other.
+- **On a Pi 500 (2026-12-31):** the same 170 right; the block is the same
+  version (00000202), its clock 910 MHz for 500. 1080p in under 5 ms a
+  picture, 3840x2160 in 18 ms. Its memory accesses pass an address
+  translator (the IOMMU 2), found off: the driver reads its control
+  register at the first session and decodes nothing if it is on.
+- `hevcd --test FILE` sends a raw stream through the service;
+  `tests/media/hevcd-check.py` compares its checksums with FFmpeg's.
+  `/etc/drivers/hevc` with `off`: not offered.
 
 ### 12. Orpheus: the media player (the owner's, 2026-12-03)
 
@@ -937,8 +978,16 @@ Programs that write media files (Euterpe's exports, `record`, a page's
   OpusHead, OpusTags, the last granule trimming the padding). Checked by
   `enctest` (host: FLAC back bit for bit through dr_flac, Opus through
   libopus by length and likeness) and by ffmpeg reading Euterpe's renders.
-- Next: Ogg Vorbis (libvorbis' encoder is not in `third_party`: only its
-  decoder).
+- **Ogg Vorbis** (mynos-dchy.66, 2026-12-31): `format` "vorbis", by
+  libvorbis 1.3.7's own encoder (its vorbisenc.c and mode and book
+  tables imported beside the decoder, the same commit, unchanged;
+  `oggvorbis.c`): `Variable q` its quality (q 0, the best, Vorbis's q10;
+  9, q1), `Constant` kbit/s an average bit rate (vorbis_encode_init, up
+  to 500); 8000 to 192000 Hz; the three header packets flushed to pages
+  of their own, then the audio as libvorbis gives its packets; the tags as
+  Vorbis comments. Checked by `enctest` (decoded by libvorbis out of its
+  pages: as many frames, the comment, the tone's likeness) and by ffmpeg
+  reading a render of Euterpe's.
 
 The command `encode` makes an MP3 file of a WAV file.
 

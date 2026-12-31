@@ -1,0 +1,34 @@
+--- a/Xtransutil.c
++++ b/Xtransutil.c
+@@ -478,6 +478,9 @@
+ 	 * certain security implications. If effective user ID
+ 	 * is != 0: fail as we may not be able to meet them.
+ 	 */
++#ifndef __MYNOS__
++	/* (MyNOS: /tmp is empty at each boot and nothing makes this
++	   directory, so whose server is the first makes it: no error) */
+ 	if (geteuid() != 0) {
+ 	    if (mode & 01000) {
+ 		prmsg(1, "mkdir: ERROR: euid != 0,"
+@@ -492,6 +495,7 @@
+ 	    }
+ 	}
+ #endif
++#endif
+ 
+ #ifndef WIN32
+ 	if (mkdir(path, mode) == 0) {
+@@ -521,7 +525,13 @@
+ 	    int updatedMode = 0;
+ 	    int status = 0;
+ 	    /* Check if the directory's ownership is OK. */
++#ifdef __MYNOS__
++	    /* (made by this user's earlier server: right too; another
++	       ordinary user's is said, as elsewhere) */
++	    if (buf.st_uid != 0 && buf.st_uid != geteuid())
++#else
+ 	    if (buf.st_uid != 0)
++#endif
+ 		updateOwner = 1;
+ 
+ 	    /*

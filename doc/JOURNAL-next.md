@@ -7479,3 +7479,86 @@ in 12 minutes; 28 files with failures and two that never ended.
   package folder must not be symbolic links (pkg-build-pkgsrc.sh takes the
   link's size); pkg-build-native.sh reads a spec by a path relative to the
   tree.
+
+## 2026-12-31 — ext2 too read the whole folder for each name (mynos-h57l)
+
+**Symptom.** Installing ncurses on MyNOX AArch64 (emulated, ext2) took two and a half minutes, and Cesare asked whether
+that had not been corrected. It had been for FAT (mynos-kn86). Measured with KVM, x86-64, ms each, at 1000, 6000 and
+12000 names in the folder: a file made 1.4, 3.4, 5.5; a name not there 0.13, 1.2, 2.3; a symbolic link 1.1, 3.3, 5.2.
+
+**Cause.** ext2fs remembered the names it had found (`names`), not those that are not there: each new name was
+all the folder read twice, once to know that it is new and once to find room for it.
+
+**Repair.** `index_of`: for a folder of two blocks or more, each name's block and inode, and for each block a bound of its
+largest room. A name is looked for there; a change reads and writes its block only. The order in which room is
+found is as before (the first that is enough), and so is the disk. An index is dropped by any error in the middle of a
+change, by the folder's end (its inode's number is another's then), and is not made of a folder with something wrong in it, which
+is read as before. All together have 40000 names at most, about 100 bytes each on 64 bits, 63 on 32 (computed: 1.2 MB and
+0.7 at 12000 names), the one asked for longest ago goes first. After: a file made 1.2 to 1.4 ms, a name not
+there 0.02, a link 0.8 to 0.9, at any size. A folder of one block has no index, and costs what it did (0.73 to 0.77 ms, 0.77 to 0.90 with
+the old ext2fs in the same system).
+
+**How it is held.** `EXT2FS_CHECK=1` (all of tests/ext2/ops.ml) compares the index with the folder after each change.
+The new part `many`: 1500 names made, removed, renamed in the folder, out of it and over others, linked, folders made and removed in it,
+one moved (its `..`), a full disk; then e2fsck, and the names as debugfs reads them. Three errors put in on purpose: a name left
+after its removal and a block's room not given back were said at once. The third, the index left to a folder's successor in the same inode, was
+not, twice: a new folder's index is made as soon as it has two blocks, so an old one is believed only if it was of a folder of
+exactly two. The test does that now, and says it.
+
+**Lesson.** "It does not grow" was said to Cesare from one installation, whose folders are small; the measure at
+twelve sizes said otherwise ten minutes later. And a test for a hazard is tried on the hazard.
+
+## 2026-12-31 — A flood of signals counted against a fixed number fails on a fast i386 (mynos-m3mx.12)
+
+- **Symptom:** the round on fe63072c: "the same with SA_RESTART: no read cut
+  short" FAIL on the i386, on tmpfs, FAT and ext2; its own line said 200000
+  bytes of 200000, no read cut short, 94 handlers.
+- **Cause:** the check also wanted more than 100 handlers run. On one
+  processor the flooding thread gets in about once a millisecond, and
+  super6k under KVM reads the whole stream in 96 to 106 ms: 83 to 94.
+- **Fix:** more than 20: enough to say that there was a flood.
+- **Lesson:** a count that grows with the time a test takes is a measure of the
+  machine; ask of it only that the thing happened.
+
+## 2026-12-31 — HEVC on the Pi 4's hardware, and its H.264 decoder reliable (mynos-gyzz.25, mynos-rjgz)
+
+- **HEVC:** `hevcd` (services/vc), the driver of the Pi 4's and 5's HEVC
+  block, for mediad through decode/1 as `decode-hevc/1`; the parser
+  `services/media/hevcparse.c`; HEVC read from MP4, Matroska and MSE,
+  offered only where the driver is. doc/decisions/media.md, choice 11.
+- **H.264, three faults** found by feeding vchiqd at full speed:
+  mediad gave the decoder up after 48 packets without a picture, a fifth
+  of a second at that speed (now 1.5 s too, and the sends wait); at a
+  session's end vchiqd waited for the firmware's answer without serving
+  its transfers; the stream's end, an empty buffer, has an 8-byte bulk
+  transfer behind it (Linux: "dummy receive"), which was never asked: the
+  port was then never disabled and the decoder refused until a restart.
+- **mediad** closes a stream's decoder before it opens the next one's (a
+  quality change in MSE): a driver has one session, and the new one found
+  it busy: software from then on.
+- **Checks:** on a PC, before any board: the parser through the PC's own
+  GPU (`tests/media/hevcparse-check.sh`), the command lists against the
+  Linux driver's own code (`pihevc-check.py`), damaged streams
+  (`hevc-fuzz.c`). It then decoded right on the Pi 400 at the first try:
+  170 conformance streams (`hevcd-check.py`); the same on a Pi 500.
+- **Traps:** FFmpeg leaves pictures out of four conformance streams
+  (NUT_A, RPS_D): their own checksums say who is right. scp to the Pi 400
+  is cut now and then (mynos-bpot): compare the sums.
+
+## 2026-12-31 — Wine 11.0nb2: sound, winesoundd.drv on soundd (mynos-m3mx.35)
+
+- **What:** Wine's audio driver of MyNOS's own, `winesoundd.drv`
+  (`ports/pkgsrc/pkgs/emulators/wine-mynos/files`), on soundd's shared ring
+  and recordings; mmdevapi tries only it. waveOut, DirectSound, WASAPI,
+  waveIn. doc/decisions/wine.md, "11.0nb2". Not published.
+- **Checks, failing first on 11.0nb1:** `ports/wine/check-sound.sh`
+  (PKGSRC; SOUNDCARD, X=1, OUT, SCRIPT, TONES), the card recorded to a WAV
+  file, `tests/sound/tonemic` as the microphone; `tests/tones.py` finds the
+  tones and any dropout over 3 ms.
+- **Traps:** a test that waits for the event after its last buffer came
+  back waits forever (the "stall" was the test's); QEMU's virtio card takes
+  ~116 ms at its first start; the position asked of soundd while holding
+  the lock the timer needs couples the feed to soundd's answers; `head`
+  after `uniq -c | sort -rn` hides warnings that differ by their numbers.
+  Still open: Wine threads not run for up to 1.7 s now and then
+  (mynos-m3mx.36).

@@ -4,8 +4,8 @@ Wine runs Windows programs by turning their calls into the host's
 (doc/decisions/wine.md). On MyNOS x86-64 it runs 64-bit Windows programs:
 console ones (`wine cmd /c echo hello`), and windowed ones through Wine's
 X11 driver on Xmynos, each Windows window a MyNOS window (`notepad`, typed
-into: mynos-m3mx.23). Not yet: 32-bit programs (mynos-m3mx.10), sound,
-OpenGL and Direct3D.
+into: mynos-m3mx.23), with sound on soundd (since 11.0nb2). Not yet:
+32-bit programs (mynos-m3mx.31), MIDI, OpenGL and Direct3D.
 
 **Wine's package is pkgsrc's** (mynos-m3mx.8): MyNOS's own package in
 pkgsrc's tree, `ports/pkgsrc/pkgs/emulators/wine-mynos`, the same Wine,
@@ -82,6 +82,16 @@ Fonts: Windows programs find MyNOS's own, `/share/fonts` (Liberation,
 DejaVu), besides Wine's; Liberation Sans, Serif and Mono stand for Arial,
 Times New Roman and Courier New (the same widths). No fontconfig.
 
+Sound (since 11.0nb2, mynos-m3mx.35): Wine's audio driver is MyNOS's own,
+`winesoundd.drv` (`ports/pkgsrc/pkgs/emulators/wine-mynos/files`): each
+Windows stream a stream of soundd's through a ring shared with it, as
+SDL's and QEMU's sound; waveOut, DirectSound and WASAPI play, through one
+device, "MyNOS sound"; waveIn and WASAPI record from the microphone,
+"MyNOS microphone" (one program records at a time, as soundd allows).
+Any rate from 8000 to 96000 Hz (soundd converts it), 8 to 32-bit and float
+samples, up to eight channels mixed down to two; a program's volumes
+apply. No MIDI devices (no synthesizer). No X needed for it.
+
 `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
 the X server, X's libraries and FreeType on an ext2 disk of its own, starts
 the graphical session, Xmynos, `wineboot` and `notepad` (the prefix in
@@ -91,7 +101,13 @@ archives: `wine-11.0nb1.tgz` and what it needs) Wine is installed by
 `pkg install wine` from a repository on that disk instead, the X server
 with it (its package); `tests/fonts.c` then lists the fonts a Windows
 program finds; with `NODISPLAY=1` too, no graphical session: `wine cmd`
-and `wine notepad` at the console, without X. By hand, on a MyNOS whose `/home` is ext2,
+and `wine notepad` at the console, without X. `ports/wine/check-sound.sh`
+(`PKGSRC=DIR` the same way) installs Wine from such a repository and runs
+`tests/sound.c` at the console, QEMU's sound card recorded into a WAV file
+and a test microphone (`tests/sound/tonemic`) as a service: the devices
+found; tones through waveOut, WASAPI, 5.1 and DirectSound, which
+`tests/tones.py` finds in the card's recording, in order and without a
+break; a recording through waveIn (`SOUNDCARD=sb16|virtio|hda`). By hand, on a MyNOS whose `/home` is ext2,
 with the stage in /usr/local/pkg/wine, the packages xlibs and xserver, and
 pkgsrc's freetype2:
 

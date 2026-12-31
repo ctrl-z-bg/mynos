@@ -34,7 +34,9 @@
  * since the last IDR are kept (up to 300, 16 MB) and decoded again by
  * openh264, the pictures already shown left out: the video goes on where
  * it was; past the bound, from the next key frame (MEDIA_HW=0, or
- * vcodec_hw(0): openh264 always). MEDIA_PATENTED=0 leaves it all out
+ * vcodec_hw(0): openh264 always). HEVC the same way under its own name
+ * (decode-hevc/1: a Raspberry Pi 4's and 5's block, through hevcd), but
+ * without a decoder of ours after it: not played where no driver is. MEDIA_PATENTED=0 leaves it all out
  * (choice 9).
  */
 
@@ -44,6 +46,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <time.h>
 #include <pthread.h>
 #include "media.h"
 #include "vcodec.h"
@@ -103,6 +106,7 @@ struct vdec {
   int hw_layout, hw_slots;      /* its pictures' layout (D1_I420, D1_NV12), the ring's slots */
   long long hw_pts, hw_step;    /* the last picture's time, the step between two */
   int hw_quiet;                 /* packets sent since its last picture */
+  long long hw_since;           /* the first of them sent (ms) */
   unsigned char * hw_uv;        /* (NV12: the chroma as two planes) */
   size_t hw_uv_cap;
   char hw_name[48];             /* its name (the open's reply; vchiqd's: the VideoCore) */
@@ -123,6 +127,7 @@ const char * vcodec_name(int codec)
   case VCODEC_VP9: return "vp9";
   case VCODEC_AV1: return "av1";
   case VCODEC_H264: return "h264";
+  case VCODEC_HEVC: return "hevc";
   case VCODEC_RAW: return "raw";
   default: return "none";
   }
@@ -276,6 +281,33 @@ static int avcc(struct vdec * d, const unsigned char * c, size_t n)
   return 0;
 }
 
+/* hvcC (ISO/IEC 14496-15, 8.3.3.1): the length fields' size, the VPS, SPS
+   and PPS as Annex B: 0, -1 with *err */
+static int hvcc(struct vdec * d, const unsigned char * c, size_t n, const char ** err)
+{
+  size_t at = 23, cap = n * 2 + 16;
+  int i, k, arrays;
+  d->nal_len = 4;
+  if (!c || n < 23) return 0;                   /* (none: they are in its packets) */
+  if ((c[16] & 3) != 1 || (c[17] & 7) > 2 || (c[18] & 7) > 2) { *err = "HEVC other than 4:2:0 at 8 or 10 bits"; return -1; }
+  d->nal_len = (c[21] & 3) + 1;
+  if (!(d->ps = malloc(cap))) { *err = "mediad: out of memory"; return -1; }
+  for (arrays = c[22], k = 0; k < arrays && at + 3 <= n; k++) {
+    int count = c[at + 1] << 8 | c[at + 2];
+    at += 3;
+    for (i = 0; i < count && at + 2 <= n; i++) {
+      size_t l = (size_t)c[at] << 8 | c[at + 1];
+      at += 2;
+      if (l > n - at || d->ps_len + 4 + l > cap) return 0;
+      memcpy(d->ps + d->ps_len, "\0\0\0\1", 4);
+      memcpy(d->ps + d->ps_len + 4, c + at, l);
+      d->ps_len += 4 + l;
+      at += l;
+    }
+  }
+  return 0;
+}
+
 static int h264_start(struct vdec * d, const char ** err)
 {
   SDecodingParam p;
@@ -325,7 +357,7 @@ static long h264_annexb(struct vdec * d, const unsigned char * p, size_t n, cons
     int i;
     for (i = 0; i < d->nal_len; i++) l = l << 8 | p[at + i];
     at += (size_t)d->nal_len;
-    if (l > n - at) { *err = "an H.264 packet's NAL unit cut short"; return -1; }
+    if (l > n - at) { *err = "a packet's NAL unit cut short"; return -1; }
     memcpy(d->annexb + out, "\0\0\0\1", 4);
     memcpy(d->annexb + out + 4, p + at, l);
     out += 4 + l;
@@ -382,14 +414,31 @@ static int h264_receive(struct vdec * d, struct vpicture * pic)
 
 static int hw_mode = 1;                        /* vcodec_hw: 0 never, 1 if offered, 2 only */
 void vcodec_hw(int mode) { hw_mode = mode; }
+#if !MEDIA_HW
+int vcodec_hevc(void) { return 0; }
+#endif
 
 #if MEDIA_HW
-/* ---- H.264 on a driver's decoder: decode/1 (decode1.h) ---- */
+int vcodec_hevc(void)
+{
+  const char * e = getenv("MEDIA_HW");
+  return hw_mode != 0 && !(e && !strcmp(e, "0")) && mynos_registryLookUp(D1_SERVICE_HEVC) >= 0;
+}
+
+/* ---- H.264 and HEVC on a driver's decoder: decode/1 (decode1.h) ---- */
 
 #define HW_WAIT_MS   2000                       /* a request's answer, at most */
-#define HW_QUIET_MAX 48                         /* packets without a picture: it failed */
+#define HW_QUIET_MAX 48                         /* packets without a picture, */
+#define HW_QUIET_MS  1500                       /* and this long: it failed */
 #define GOP_MAX      300                        /* packets kept since the last IDR */
 #define GOP_BYTES    (16u << 20)
+
+static long long hw_now(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
 
 /* a request (its kind, then a's arguments), its reply read into r (*m:
    the caller frees it): 0; -1 with *err (its error); -2 (no answer: the
@@ -468,10 +517,13 @@ static void hw_close(struct vdec * d)
 }
 
 /* a driver's decoder for this stream, if one is registered and takes it:
-   0, or -1 (openh264 then) */
-static int hw_open(struct vdec * d, int w, int h, const unsigned char * config, size_t len)
+   0, or -1 (H.264: openh264 then; HEVC: not played, *why) */
+static int hw_open(struct vdec * d, int w, int h, const unsigned char * config, size_t len, const char ** why)
 {
   const char * e = getenv("MEDIA_HW"), * err;
+  const int hevc = d->codec == VCODEC_HEVC;
+  const char * name = hevc ? "HEVC" : "H.264", * without = hevc ? "not played" : "in software";
+  static char said[240];
   wire_writer a;
   wire_reader r;
   mynos_msg_t * m;
@@ -479,22 +531,25 @@ static int hw_open(struct vdec * d, int w, int h, const unsigned char * config, 
   size_t ring_len;
   int port, rc, profile = 0, level = 0;
   if (hw_mode == 0 || (e && !strcmp(e, "0")) || w <= 0 || h <= 0) return -1;
-  if ((port = mynos_registryLookUp(D1_SERVICE)) < 0) return -1;     /* (no driver offers one) */
+  if ((port = mynos_registryLookUp(hevc ? D1_SERVICE_HEVC : D1_SERVICE)) < 0) return -1;     /* (no driver offers one) */
   if ((d->hw_ch = mynos_connectToPort(port)) < 0) return -1;
   d->hw = 1;
   snprintf(d->hw_name, sizeof d->hw_name, "the hardware decoder");
-  if (config && len >= 4 && config[0] == 1) { profile = config[1]; level = config[3]; }
+  if (hevc) { if (config && len >= 23) { profile = config[1] & 31; level = config[12]; } }
+  else if (config && len >= 4 && config[0] == 1) { profile = config[1]; level = config[3]; }
   wire_writer_init(&a);
   wire_put_int(&a, w);
   wire_put_int(&a, h);
-  wire_put_cstring(&a, "h264");
+  wire_put_cstring(&a, hevc ? "hevc" : "h264");
   wire_put_int(&a, profile);
   wire_put_int(&a, level);
   wire_put_int(&a, 1 << D1_I420 | 1 << D1_NV12);
   rc = hw_call(d, D1_OPEN, &a, &r, &m, NULL, 0, 5000, &err);
   wire_writer_free(&a);
   if (rc < 0) {
-    mynos_log("mediad: H.264 %dx%d in software: %s\n", w, h, err);
+    mynos_log("mediad: %s %dx%d %s: %s\n", name, w, h, without, err);
+    snprintf(said, sizeof said, "%s: %s", name, err);
+    *why = said;
     mynos_freeChannel(d->hw_ch);
     d->hw = 0;
     return -1;
@@ -525,13 +580,13 @@ static int hw_open(struct vdec * d, int w, int h, const unsigned char * config, 
   wire_put_int(&a, d->hw_slots);
   rc = hw_call(d, D1_RING, &a, &r, &m, d->hw_ring, ring_len, HW_WAIT_MS, &err);
   wire_writer_free(&a);
-  if (rc < 0) { mynos_log("mediad: H.264 in software: %s\n", err); hw_close(d); return -1; }
+  if (rc < 0) { mynos_log("mediad: %s %s: %s\n", name, without, err); hw_close(d); return -1; }
   mynos_freeMsg(&m);
   d->hw_pts = -1;
   d->hw_step = 33333;
   d->hw_quiet = 0;
   d->gop_lost = 1;                              /* (until the first IDR) */
-  mynos_log("mediad: H.264 %dx%d on %s (%s pictures, %d slots)\n", w, h, d->hw_name,
+  mynos_log("mediad: %s %dx%d on %s (%s pictures, %d slots)\n", name, w, h, d->hw_name,
             d->hw_layout == D1_NV12 ? "NV12" : "I420", d->hw_slots);
   return 0;
 }
@@ -606,7 +661,13 @@ static void stash(struct vdec * d, const struct vpicture * pic)
 static int hw_fail(struct vdec * d, const char * why, int answered)
 {
   const char * err;
-  int i, n = d->gop_n, kept = !d->gop_lost;
+  int i, n = d->gop_n, kept = !d->gop_lost, flushing = d->flushing;
+  if (d->codec == VCODEC_HEVC) {                /* (nothing of ours decodes it) */
+    mynos_log("mediad: %s failed (%s): HEVC no longer played\n", d->hw_name, why);
+    hw_drop(d, answered);
+    d->flushing = 0;
+    return -1;
+  }
   mynos_log("mediad: %s failed (%s): H.264 in software from here%s\n", d->hw_name, why,
             kept ? ", the packets since the key frame again" : ", from the next key frame");
   hw_drop(d, answered);
@@ -624,6 +685,7 @@ static int hw_fail(struct vdec * d, const char * why, int answered)
     if (i + 1 < n && h264_receive(d, &pic) && pic.pts > d->skip_upto) stash(d, &pic);
   }
   gop_clear(d);
+  d->flushing = flushing;                       /* (the stream's end: openh264's last ones too) */
   return 0;
 }
 
@@ -634,7 +696,7 @@ static int hw_send(struct vdec * d, const unsigned char * p, size_t n, long long
   wire_reader r;
   mynos_msg_t * m;
   int rc;
-  gop_keep(d, p, n, pts);
+  if (d->codec == VCODEC_H264) gop_keep(d, p, n, pts);
   if ((out = h264_annexb(d, p, n, err)) < 0) return -1;
   wire_writer_init(&a);
   wire_put_int(&a, pts);
@@ -643,13 +705,18 @@ static int hw_send(struct vdec * d, const unsigned char * p, size_t n, long long
   wire_writer_free(&a);
   if (rc == 0) {
     mynos_freeMsg(&m);
-    if (++d->hw_quiet <= HW_QUIET_MAX) return 0;
+    if (d->codec == VCODEC_HEVC) return 0;
+    /* (a client may send faster than any decoder decodes: the packets
+       count only once time has passed too, and the sends slow down) */
+    if (d->hw_quiet++ == 0) d->hw_since = hw_now();
+    if (d->hw_quiet <= HW_QUIET_MAX) return 0;
+    if (hw_now() - d->hw_since < HW_QUIET_MS) { mynos_sleep(50000); return 0; }
     *err = "no picture for 48 packets";
     rc = -1;
   }
   /* (the packet failed is the last one kept: decoded again with the others) */
   if (hw_fail(d, *err, rc == -1) == 0) return 0;
-  *err = "the hardware decoder failed: from the next key frame in software";
+  *err = d->codec == VCODEC_HEVC ? "the hardware decoder failed" : "the hardware decoder failed: from the next key frame in software";
   return -1;
 }
 
@@ -698,6 +765,9 @@ static int hw_receive(struct vdec * d, struct vpicture * pic)
   }
   if (!wire_get_bool(&r)) {
     mynos_freeMsg(&m);
+    /* (the end, and still none for all those packets: it failed) */
+    if (d->flushing && d->hw_quiet > HW_QUIET_MAX && hw_fail(d, "no picture for 48 packets", 1) == 0)
+      return h264_receive_after(d, pic);
     d->flushing = 0;                            /* (flushing: all out) */
     return 0;
   }
@@ -771,6 +841,7 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
                         const char ** err)
 {
   struct vdec * d;
+  const char * why = NULL;                      /* (why no driver's decoder) */
   int r;
   /* (VP8, VP9: no configuration; AV1's sequence header comes again in
      its key frames) */
@@ -780,7 +851,8 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
     d->codec = codec; d->rw = width; d->rh = height; d->threads = 1;
     return d;
   }
-  if (codec != VCODEC_VP8 && codec != VCODEC_VP9 && codec != VCODEC_AV1 && (codec != VCODEC_H264 || !MEDIA_PATENTED)) {
+  if (codec != VCODEC_VP8 && codec != VCODEC_VP9 && codec != VCODEC_AV1 &&
+      ((codec != VCODEC_H264 && codec != VCODEC_HEVC) || !MEDIA_PATENTED)) {
     *err = codec == VCODEC_H264 ? "H.264 is left out of this mediad (MEDIA_PATENTED=0)" : "a video codec mediad does not decode";
     return NULL;
   }
@@ -792,14 +864,24 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
   else if (codec == VCODEC_H264) {
     if (avcc(d, config, len) < 0) { *err = "mediad: out of memory"; r = -1; }
 #if MEDIA_HW
-    else if (hw_open(d, width, height, config, len) == 0) r = 0;
+    else if (hw_open(d, width, height, config, len, &why) == 0) r = 0;
 #endif
     else if (hw_mode == 2) { *err = "no hardware decoder takes this stream (vcodec_hw(2))"; r = -1; }
     else r = h264_start(d, err);
   }
+  else if (codec == VCODEC_HEVC) {
+    why = "HEVC: no decoder for it on this machine";
+    r = hvcc(d, config, len, err);
+#if MEDIA_HW
+    if (r == 0 && hw_open(d, width, height, config, len, &why) < 0) { *err = why; r = -1; }
+#else
+    if (r == 0) { *err = why; r = -1; }
+#endif
+  }
 #endif
   else r = vpx_start(d, err);
   (void)config; (void)len; (void)width; (void)height;
+  (void)why;
   if (r < 0) { vdec_close(d); return NULL; }
   return d;
 }
@@ -834,6 +916,7 @@ static int av1_send(struct vdec * d, const unsigned char * p, size_t n, long lon
 
 int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
 {
+  if (!d) { *err = "no decoder"; return -1; }
   if (d->codec == VCODEC_RAW) {
     if (n < (size_t)d->rw * d->rh * 3 / 2) { *err = "raw video: a short picture"; return -1; }
     d->raw = p;
@@ -843,8 +926,9 @@ int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts,
   if (d->codec == VCODEC_AV1) return av1_send(d, p, n, pts, err);
 #if MEDIA_PATENTED
 #if MEDIA_HW
-  if (d->codec == VCODEC_H264 && d->hw) return hw_send(d, p, n, pts, err);
+  if (d->hw) return hw_send(d, p, n, pts, err);
 #endif
+  if (d->codec == VCODEC_HEVC) { *err = "the hardware decoder failed"; return -1; }
   if (d->codec == VCODEC_H264) return h264_send(d, p, n, pts, err);
 #endif
   d->iter = NULL;
@@ -895,6 +979,7 @@ static int av1_receive(struct vdec * d, struct vpicture * pic)
 int vdec_receive(struct vdec * d, struct vpicture * pic)
 {
   vpx_image_t * img;
+  if (!d) return 0;
   if (d->codec == VCODEC_RAW) {
     if (!d->raw) return 0;
     pic->plane[0] = d->raw;
@@ -913,9 +998,10 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
   }
   if (d->codec == VCODEC_AV1) return av1_receive(d, pic);
 #if MEDIA_HW
-  if (d->codec == VCODEC_H264 && d->hw) return hw_receive(d, pic);
+  if (d->hw) return hw_receive(d, pic);
 #endif
 #if MEDIA_PATENTED
+  if (d->codec == VCODEC_HEVC) return 0;
   if (d->codec == VCODEC_H264) return h264_receive_after(d, pic);
 #endif
   img = vpx_codec_get_frame(&d->vpx, &d->iter);
@@ -939,8 +1025,9 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
 
 void vdec_flush(struct vdec * d)
 {
+  if (!d) return;
 #if MEDIA_HW
-  if (d->codec == VCODEC_H264 && d->hw) { hw_simple(d, D1_FLUSH); d->flushing = 1; return; }
+  if (d->hw) { hw_simple(d, D1_FLUSH); d->flushing = 1; return; }
 #endif
 #if MEDIA_PATENTED
   if (d->codec == VCODEC_H264 && d->h264) d->flushing = 1;
@@ -951,10 +1038,11 @@ void vdec_flush(struct vdec * d)
 void vdec_reset(struct vdec * d)
 {
   const char * err;
+  if (!d) return;
   if (d->codec == VCODEC_RAW) { d->raw = NULL; return; }
   if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); dav1d_flush(d->dav1d); return; }
 #if MEDIA_HW
-  if (d->codec == VCODEC_H264 && d->hw) {
+  if (d->hw) {
     d->flushing = 0; d->ps_sent = 0; d->hw_pts = -1; d->hw_quiet = 0;
     gop_clear(d);
     d->gop_lost = 1;
@@ -963,6 +1051,7 @@ void vdec_reset(struct vdec * d)
   }
 #endif
 #if MEDIA_PATENTED
+  if (d->codec == VCODEC_HEVC) return;
   d->skipping = 0;
   if (d->codec == VCODEC_H264) stash_clear(d);
 #endif
@@ -985,9 +1074,9 @@ void vdec_annexb(struct vdec * d)
 const char * vdec_name(const struct vdec * d)
 {
 #if MEDIA_HW
-  if (d && d->codec == VCODEC_H264 && d->hw) {
+  if (d && d->hw) {
     static char n[64];                          /* (one at a time is said: the logs') */
-    snprintf(n, sizeof n, "h264 (%s)", d->hw_name);
+    snprintf(n, sizeof n, "%s (%s)", vcodec_name(d->codec), d->hw_name);
     return n;
   }
 #endif
@@ -1000,7 +1089,7 @@ void vdec_close(struct vdec * d)
   if (d->codec == VCODEC_RAW) ;
   else if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); if (d->dav1d) dav1d_close(&d->dav1d); }
 #if MEDIA_PATENTED
-  else if (d->codec == VCODEC_H264) {
+  else if (d->codec == VCODEC_H264 || d->codec == VCODEC_HEVC) {
 #if MEDIA_HW
     hw_close(d);
 #endif

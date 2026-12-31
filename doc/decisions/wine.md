@@ -143,7 +143,8 @@ until it does.
 FreeType goes in `third_party` (plain C), so that `win32u` can draw
 TrueType text. Liberation and DejaVu are already there for Wine's font
 substitutes. Then a `winemynos` audio driver on soundd's ring, after
-QEMU's.
+QEMU's (done as `winesoundd.drv`, 11.0nb2, below: `winemynos.drv` stays
+the name of choice 6's display driver).
 
 ### 8. 32-bit Windows programs: a question for the owner
 
@@ -405,6 +406,46 @@ meets first.
   `NODISPLAY=1`: `wine cmd` prints, `wine notepad` gives the new error
   (the first explorer of a new prefix still says "The explorer process
   failed to start.", before it has written the error).
+
+**11.0nb2** (2026-12-31, mynos-m3mx.35): sound. Wine was silent (built
+without ALSA, PulseAudio, OSS: mmdevapi found no driver; waveOut 0
+devices). Now a driver of MyNOS's own, `winesoundd.drv`
+(`ports/pkgsrc/pkgs/emulators/wine-mynos/files/winesoundd.drv/mynos.c`,
+copied into Wine's tree by the Makefile; `patch-configure` builds it,
+`patch-dlls_mmdevapi_main.c` makes it mmdevapi's only one). A Unix half
+only, as winepulse's, on libc.mynos.2.so's soundd client (`mynos_sound.h`'s
+ring, declared in the file: pkgsrc's tree has no MyNOS headers; the
+structure is the library's ABI, as SDL's and QEMU's binaries have it). No
+change to soundd or sound/1.
+- *Playing:* wineoss's model (the program's buffer, a timer each 10 ms),
+  the timer moving frames into soundd's ring, converted to its format
+  (stereo, 16-bit, the stream's own rate: soundd resamples; 8/16/24/32-bit
+  and float, up to 8 channels mixed down by their speakers, normalized; the
+  program's volumes applied), keeping 100 ms there (soundd takes up to 46
+  ms at a time). From an empty ring 200 ms first, then the call that wakes
+  soundd's card: QEMU's virtio card, starting, takes five periods of 23 ms
+  at once (with 100 ms there: 16 ms of silence, the first sound after boot
+  only). The position is soundd's (the frames played), asked without the
+  stream's lock, as wineserver's event is set: the timer feeds the ring
+  whatever those answers wait for. Stop pauses the stream, Reset opens a
+  new one. Mix format: float stereo, 48000 Hz.
+- *Recording:* a recording of soundd's, begun at Start, read by a thread of
+  the driver's (its signals blocked: not a Wine thread), one program at a
+  time.
+- *Not there:* MIDI (no synthesizer: no devices, mmdevapi's MIDI load
+  refused so no thread waits on it), the aux mixer, WoW64's thunks (with
+  32-bit programs, mynos-m3mx.31).
+- *Checks* (`ports/wine/check-sound.sh`, PKGSRC; `tests/sound.c`,
+  `tests/tones.py`): with 11.0nb1 no device, nothing on the card; with
+  11.0nb2 "MyNOS sound" and "MyNOS microphone", waveOut 440 Hz, WASAPI 660
+  (its position 2.000 s for 2.000 s written), 5.1 880 on the front left
+  (heard left only), DirectSound 990, in order on the card's recording,
+  and the test microphone's 440 Hz recorded through waveIn, on virtio, HDA
+  and SB16 cards; at the console and under X (`X=1`).
+- *Left open* (mynos-m3mx.36): now and then a Wine program's thread is not
+  run for 0.2 to 1.7 s (a 9 ms sleep, a wineserver call, even work in
+  memory), while soundd goes on: a gap in its sound. Not the driver's (its
+  warnings, `WINEDEBUG=warn+soundd`, say which step waited).
 
 ## X's extensions (2026-12-30, mynos-m3mx.25)
 

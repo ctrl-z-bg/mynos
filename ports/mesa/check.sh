@@ -36,7 +36,7 @@ ARCH=x86_64 KVM=${KVM-1} DISK=$w/disk.img MEM=1024 POINTER=mouse tools/run-qemu.
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/log" -monitor "unix:$w/mon,server,nowait" > $w/qemu.out 2>&1 &
 q=$!
-trap 'kill $q 2>/dev/null; true' EXIT
+trap 'kill $q 2>/dev/null || true' EXIT
 mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$w/mon" >/dev/null; sleep 0.12; }
 keys() { tools/type-keys.py $w/mon "$1"; }
 i=0; while [ $i -lt 60 ] && ! grep -aq 'mynos:/' $w/log 2>/dev/null; do sleep 1; i=$((i + 1)); done

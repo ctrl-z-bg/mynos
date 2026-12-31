@@ -710,6 +710,21 @@ long syscall(long n, ...)
   a = va_arg(ap, long); b = va_arg(ap, long); c = va_arg(ap, long);
   d = va_arg(ap, long); e = va_arg(ap, long); f = va_arg(ap, long);
   va_end(ap);
+#if defined(__x86_64__)
+  /* a program built for Linux (foreign.c's emulator on): the same answers
+     as its own syscall instructions get (Bun calls close_range so). A
+     MyNOS program's stay as they were: its raw calls are the kernel's to
+     judge (an old program's mmap ends it, a bad pointer is refused) */
+  {
+    int __mynos_foreign_is_on(void);
+    long __mynos_foreign_call(long, long, long, long, long, long, long);
+    if (__mynos_foreign_is_on()) {
+      r = __mynos_foreign_call(n, a, b, c, d, e, f);
+      if (r < 0 && r > -4096) { errno = (int)-r; return -1; }
+      return r;
+    }
+  }
+#endif
   switch (n) {
   case SYS_close: return close((int)a);
   case SYS_read: return read((int)a, (void *)b, (size_t)c);

@@ -146,6 +146,7 @@ type export = {
   mutable fmt : int;                 (* render_formats': 0 WAV, 1 MP3, 2 FLAC, 3 Opus *)
   mutable fdepth : int;              (* a FLAC's: render_fdepths' *)
   mutable opusq : int;               (* an Opus's: render_opusq's *)
+  mutable vorbq : int;               (* an Ogg Vorbis's: render_vorbq's (mynos-dchy.66) *)
   mutable depth : int;               (* a WAV's: render_depths' *)
   mutable mp3q : int;                (* an MP3's: render_mp3q's *)
   mutable rate_i : int;              (* render_rates': 0 the project's *)
@@ -159,7 +160,9 @@ type export = {
 }
 
 (* the render box's choices (the owner's, 2026-12-29, mynos-dchy.64) *)
-let render_formats = [| ("WAV", "wav"); ("MP3", "mp3"); ("FLAC", "flac"); ("Opus", "opus") |]
+let render_formats = [| ("WAV", "wav"); ("MP3", "mp3"); ("FLAC", "flac"); ("Opus", "opus"); ("Ogg Vorbis", "ogg") |]
+(* (Vorbis's own quality scale; mediad's quality 0, the best, is its q10) *)
+let render_vorbq = [| ("q3, ~112 kbps", 7); ("q5, ~160 kbps", 5); ("q6, ~192 kbps", 4); ("q8, ~256 kbps", 2); ("q10, ~500 kbps", 0) |]
 let render_fdepths = [| ("24 bits", Wav.Float32); ("16 bits, dithered", Wav.Pcm16) |]
 let render_opusq = [| ("64 kbps", 64); ("96 kbps", 96); ("128 kbps", 128); ("160 kbps", 160); ("192 kbps", 192); ("256 kbps", 256) |]
 let render_depths = [| ("24 bits", Wav.Pcm24); ("16 bits, dithered", Wav.Pcm16); ("32-bit float", Wav.Float32) |]
@@ -312,6 +315,18 @@ let load_splash () =
       | data -> (try Some (Images.decode data).Images.image with _ -> None)
       | exception Sys_error _ -> None) places
 
+(* Euterpe's version: the one pkg installed (its record's first line,
+   /usr/local/pkg/euterpe/installed, or beside the program's folder);
+   none: run from a tree (mynos-dchy.82) *)
+let version = lazy (
+  let places = [ "/usr/local/pkg/euterpe/installed";
+                 Filename.concat (Filename.dirname (Filename.dirname Sys.executable_name)) "installed" ] in
+  List.find_map (fun f ->
+      match In_channel.with_open_bin f In_channel.input_line with
+      | Some v when String.trim v <> "" -> Some (String.trim v)
+      | _ -> None
+      | exception Sys_error _ -> None) places)
+
 let project st = st.hist.now
 
 (* the sources as the mix reads them (the player's thread too: under
@@ -462,8 +477,15 @@ let record_loop st (rc : recording) d =
    few tens of ms, no one clock to measure them by) *)
 let mic_loop st (rc : recording) s ~start_play =
   let per = rc.rrate / 100 in
+  (* (the microphone's first 20 ms written as silence: a USB microphone's
+     first packets, as it starts, may hold a click (the owner's K38: -1.6
+     dBFS in its first 3 ms, the voice at -38 dB), and normalizing to the
+     peak then left the take quiet, mynos-dchy.80) *)
+  let mute = ref (rc.rrate / 50) in
   (* (each take its input: a channel of the stereo frames read, or both) *)
   let write_pcm data n =
+    let muted = min n !mute in
+    mute := !mute - muted;
     List.iter (fun tk ->
         let tch = take_channels tk in
         let b = Bytes.create (4 * tch * n) in
@@ -471,7 +493,7 @@ let mic_loop st (rc : recording) s ~start_play =
         for k = 0 to n - 1 do
           for c = 0 to tch - 1 do
             let src = if tk.tin < 0 then c else tk.tin in
-            let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * (2 * k + src)) in
+            let v = if k < muted then 0 else Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * (2 * k + src)) in
             if abs v > !m then m := abs v;
             Bytes.set_int32_le b (4 * (k * tch + c)) (Int32.bits_of_float (float v /. 32768.))
           done
@@ -896,8 +918,10 @@ let draw_transport ui st =
   Gfx.fill g 0 (y + transport_h - 1) w 1 c_line;
   let by = y + 7 and bh = 30 in
   if button ui 10 by 40 bh "|<" then (if Play.playing st.player then (stop_play st; st.playhead <- 0; toggle_play st) else st.playhead <- 0);
-  let playing = Play.playing st.player in
-  if button ~on:playing ~on_colour:c_solo ui 54 by 64 bh (if playing then "Stop" else "Play") then toggle_play st;
+  (* (recording: Stop ends it, mynos-dchy.79) *)
+  let playing = Play.playing st.player || st.recording <> None in
+  if button ~on:playing ~on_colour:c_solo ui 54 by 64 bh (if playing then "Stop" else "Play") then
+    (if st.recording <> None then record_stop st else toggle_play st);
   Gfx.fill g 128 by 150 bh c_bg;
   Gfx.rect g 128 by 150 bh c_line;
   text ~bold:true ~c:c_play g 140 (by + 7) (time_text p.rate st.playhead);
@@ -973,8 +997,11 @@ let vmeter (g : Gfx.t) x y h v =
     Gfx.fill g x (y + h - 1 - i) 5 2 (colour (-60. +. 60. *. float i /. float h))
   end
 
-(* a fader: dB from -60 to +12 along [h] pixels (0 dB marked); dragged, or
-   a double click: 0 dB. The new value *)
+(* a fader: dB from -60 to +12 along [h] pixels (0 dB marked). Its knob
+   alone takes the pointer (a press on its track no jump: the owner's,
+   mynos-dchy.81): dragged, it moves as far as the pointer, a tenth as far
+   with Shift held; a double click on it, 0 dB. The new value *)
+let fader_drag : (int * int * int) option ref = ref None      (* the fader dragged (x, y), the pointer's y last *)
 let fader (ui : Gui.ui) x y h d =
   let g = ui.Gui.g in
   let pos d = y + h - 1 - int_of_float ((Float.max (-60.) d +. 60.) /. 72. *. float (h - 1)) in
@@ -985,12 +1012,22 @@ let fader (ui : Gui.ui) x y h d =
   Gfx.rect g x (ky - 6) 26 12 c_text;
   Gfx.fill g (x + 3) ky 20 1 c_text;
   let px, py = ui.Gui.press in
-  if px >= x - 6 && px < x + 32 && py >= y - 8 && py < y + h + 8 then begin
-    if ui.Gui.clicks = 2 && ui.Gui.clicked then 0.
-    else if ui.Gui.buttons land 1 <> 0 then
-      -60. +. 72. *. Float.max 0. (Float.min 1. (float (y + h - 1 - ui.Gui.my) /. float (h - 1)))
-    else d
-  end else d
+  let on_knob = px >= x - 2 && px < x + 28 && py >= ky - 8 && py <= ky + 8 in
+  let shift, _ = Gui.modifiers ui in
+  match !fader_drag with
+  | Some (fx, fy, last) when fx = x && fy = y ->
+    if ui.Gui.buttons land 1 = 0 then (fader_drag := None; d)
+    else begin
+      fader_drag := Some (x, y, ui.Gui.my);
+      let per_px = 72. /. float (max 1 (h - 1)) *. (if shift then 0.1 else 1.) in
+      Float.max (-60.) (Float.min 12. (Float.max (-60.) d +. float (last - ui.Gui.my) *. per_px))
+    end
+  | _ ->
+    if on_knob && ui.Gui.clicks = 2 && ui.Gui.clicked then 0.
+    else begin
+      if on_knob && ui.Gui.buttons land 1 <> 0 && !fader_drag = None then fader_drag := Some (x, y, ui.Gui.my);
+      d
+    end
 
 let edit st f = st.hist <- apply st.hist (f (project st))
 
@@ -3713,6 +3750,7 @@ let import_order : string list ref = ref []
 (* the sources whose waveform is still being made: once made, two channels
    found the same make the source mono (mynos-dchy.74) *)
 let waves_pending : (int * Source.t) list ref = ref []
+let waves_done = ref 0                   (* (of those pending since the last time none were) *)
 let import_ready : (string * (Source.t, string) result) list ref = ref []
 
 (* the files being opened (their waveforms made: a gig's 14 tracks of 2 h
@@ -3860,12 +3898,34 @@ let with_clips st f =
   | [] -> st.sel_clips <- []; st.status <- "Choose a clip first: click its header (Shift or Ctrl: several)"
   | cs -> f cs
 
+(* a clip's loudest sample, exactly over its frames: the waveform's blocks
+   wholly inside it, the samples themselves at its two edges (a block
+   reaching before its start counted a take's click there, and normalizing
+   left a quiet voice quiet: the owner's, mynos-dchy.80) *)
+let clip_peak (src : source) a b =
+  let blk = Peaks.block in
+  let a1 = min b ((a + blk - 1) / blk * blk) and b1 = max a (b / blk * blk) in
+  let b1 = max a1 b1 in
+  let m = ref 0. in
+  let samples x y =
+    if y > x then begin
+      let s, ch = src.read x (y - x) in
+      for i = 0 to (y - x) * ch - 1 do let v = Float.abs s.(i) in if v > !m then m := v done
+    end in
+  samples a a1;
+  samples b1 b;
+  for c = 0 to src.peaks.Peaks.channels - 1 do
+    let lo, hi = Peaks.range_exact src.peaks c a1 b1 in
+    m := Float.max !m (Float.max (Float.abs lo) (Float.abs hi))
+  done;
+  !m
+
 let normalize_clip st =
   with_clips st (fun cs ->
       let target = 10. ** (-1. /. 20.) in
       edit st (fun p -> List.fold_left (fun p c ->
           match Hashtbl.find_opt st.sources c.source with
-          | Some src -> normalize p c.cid ~peak:(Peaks.peak src.peaks c.src_start (c.src_start + c.len)) ~target
+          | Some src -> normalize p c.cid ~peak:(clip_peak src c.src_start (c.src_start + c.len)) ~target
           | None -> p) p cs);
       st.status <- Printf.sprintf "Normalized: %d clip%s, peaks to -1 dBFS" (List.length cs) (if List.length cs = 1 then "" else "s"))
 
@@ -3927,6 +3987,7 @@ let render_to ?(gain = 1.) ?(fmt = 0) ?(depth = Wav.Pcm24) ?(mp3q = Media.Variab
         | 1 -> Some (Media.encoder ~format:"mp3" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
         | 2 -> Some (Media.encoder ~format:"flac" ~tags ~sample:(if depth = Wav.Pcm16 then Media.S16 else Media.F32) ~rate ~channels:2 oc)
         | 3 -> Some (Media.encoder ~format:"opus" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
+        | 4 -> Some (Media.encoder ~format:"vorbis" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
         | _ -> None in
       if enc = None then output_string oc (Wav.header ~depth ~channels:2 ~rate ~frames:total ());
       let dither () = Random.float 1. in
@@ -4336,7 +4397,8 @@ let export_with st =
                   gain_of_db d
                 end in
             let depth = if ex.fmt = 2 then snd render_fdepths.(ex.fdepth) else snd render_depths.(ex.depth) in
-            let mp3q = if ex.fmt = 3 then Media.Constant (snd render_opusq.(ex.opusq)) else snd render_mp3q.(ex.mp3q) in
+            let mp3q = if ex.fmt = 3 then Media.Constant (snd render_opusq.(ex.opusq))
+              else if ex.fmt = 4 then Media.Variable (snd render_vorbq.(ex.vorbq)) else snd render_mp3q.(ex.mp3q) in
             (try render_to ~gain ~fmt:ex.fmt ~depth ~mp3q ~rate ~title st ~name a b k
              with Ipc.Remote_error (_, why) ->
                (try Sys.remove name with Sys_error _ -> ());
@@ -5104,6 +5166,7 @@ let draw_export_box ui st =
      | 0 -> row 2 "Depth"; choices 2 (Array.map fst render_depths) ex.depth (fun i -> ex.depth <- i)
      | 2 -> row 2 "Depth"; choices 2 (Array.map fst render_fdepths) ex.fdepth (fun i -> ex.fdepth <- i)
      | 3 -> row 2 "Bit rate"; choices 2 (Array.map fst render_opusq) ex.opusq (fun i -> ex.opusq <- i)
+     | 4 -> row 2 "Quality"; choices 2 (Array.map fst render_vorbq) ex.vorbq (fun i -> ex.vorbq <- i)
      | _ -> row 2 "Quality"; choices 2 (Array.map fst render_mp3q) ex.mp3q (fun i -> ex.mp3q <- i));
     row 3 "Rate";
     (* (a rate the project's already: not twice; Opus: 48 kHz alone) *)
@@ -5741,7 +5804,7 @@ let () =
              rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; saving = None; stretching = None; riding = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
-             ex = { fmt = 0; fdepth = 0; opusq = 2; depth = 0; mp3q = 0; rate_i = 0; what = 0; fname = ""; dir = Source.home; numbered = true; loud = 0;
+             ex = { fmt = 0; fdepth = 0; opusq = 2; vorbq = 2; depth = 0; mp3q = 0; rate_i = 0; what = 0; fname = ""; dir = Source.home; numbered = true; loud = 0;
                     chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -5824,7 +5887,13 @@ let () =
            behind it) *)
         take_imports st;
         let w = Gui.width ui and h = Gui.height ui in
-        Picture.draw ui.g ((w - img.Gfx.image_width) / 2) ((h - img.Gfx.image_height) / 2) img;
+        let x0 = (w - img.Gfx.image_width) / 2 and y0 = (h - img.Gfx.image_height) / 2 in
+        Picture.draw ui.g x0 y0 img;
+        (* (its version, under the picture: the owner's, mynos-dchy.82) *)
+        (* (in the picture's column of words, under "mixing · mastering ·
+           regions": splash.jpg's own place for it) *)
+        let v = match Lazy.force version with Some v -> "version " ^ v | None -> "a development build" in
+        text ~c:c_dim ui.g (x0 + img.Gfx.image_width * 469 / 840) (y0 + img.Gfx.image_height * 76 / 100) v;
         st
       | None ->
       take_imports st;
@@ -5880,7 +5949,7 @@ let () =
       if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && not (Gui.menu_open 12) && not (Gui.menu_open 13) && not (Gui.menu_open 14) && not (Gui.menu_open 15) && not (Gui.menu_open 16) && !track_renaming = None && !tempo_dialog = None && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
-            | " " -> toggle_play st
+            | " " -> if st.recording <> None then record_stop st else toggle_play st
             | "\026" -> st.hist <- undo st.hist
             | "\025" -> st.hist <- redo st.hist
             | "\024" -> cut st ~copy_only:false
@@ -5938,6 +6007,10 @@ let () =
          same, the source mono from now) *)
       let made, left = List.partition (fun (_, s) -> Peaks.whole s.Source.peaks) !waves_pending in
       waves_pending := left;
+      (* (the last done: said so, not its last count left on the line) *)
+      if made <> [] && left = [] then
+        st.status <- Printf.sprintf "Waveforms done (%d): kept beside the recordings" (List.length made + !waves_done);
+      waves_done := (if left = [] then 0 else !waves_done + List.length made);
       List.iter (fun (id, s) -> if s.Source.same then
                     Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id (of_source s))) made;
       (match busy, st.job with

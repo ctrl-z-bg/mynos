@@ -30,12 +30,14 @@ grep -v '^#' ports/xserver/sources | sed "s|XORG|$x|" | while read -r dir url sh
     f=$src/${url##*/}
     [ -f "$f" ] || { curl -fsSL -o "$f.$$" "$url" && mv "$f.$$" "$f"; }
     echo "$sha  $f" | sha256sum -c --quiet
-    [ -f $w/$dir/.unpacked ] || {
+    # (.unpacked: the patch it was unpacked with; another one now: again)
+    p=ports/xserver/patches/$dir-mynos.patch; [ -f $p ] || p=/dev/null
+    cmp -s $p $w/$dir/.unpacked || {
         rm -rf "${w:?}/$dir.new"; mkdir $w/$dir.new
         tar xf "$f" -C $w/$dir.new --strip-components=1
-        [ ! -f ports/xserver/patches/$dir-mynos.patch ] ||
-            patch -s -p1 -d $w/$dir.new < ports/xserver/patches/$dir-mynos.patch
-        : > $w/$dir.new/.unpacked
+        [ $p = /dev/null ] || patch -s -p1 -d $w/$dir.new < $p
+        cat $p > $w/$dir.new/.unpacked
+        rm -rf "${w:?}/$dir"
         mv $w/$dir.new $w/$dir
     }
 done

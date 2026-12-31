@@ -26,15 +26,15 @@
  *   0 open (width:I, height:I [, codec:C, profile:I, level:I, layouts:I])
  *          -> (slot_bytes:I [, layout:I, slots:I, name:C])
  *        a session for a stream of that size (the container's: 0 if not
- *        known), codec "h264" (the only one now), its profile_idc and
- *        level_idc (avcC's), the picture layouts the client takes (a bit
+ *        known), codec "h264" or "hevc", its profile_idc and
+ *        level_idc (avcC's; hvcC's), the picture layouts the client takes (a bit
  *        each: 1 << D1_I420, 1 << D1_NV12). The reply: a slot's bytes,
  *        the layout of its pictures, the slots it wants (2 to 8), its name
  *        for the logs. An error: the service cannot take it (busy, too
  *        large, a profile it has not), the client decodes in software.
  *   1 ring (slots:I) -> U, then the ring itself, slots * slot_bytes, the
  *        next message on the channel, shared (MYNOS_IPC_SHARED).
- *   2 send (pts:I, packet:S) -> U: an access unit (H.264 in Annex B, the
+ *   2 send (pts:I, packet:S) -> U: an access unit (in Annex B, the
  *        parameter sets before a key frame's), its time in microseconds.
  *   3 receive (wait:B) -> O(slot:I, pts:I, width:I, height:I, y:I, u:I,
  *        v:I, y_pitch:I, u_pitch:I, v_pitch:I): the next picture in
@@ -64,7 +64,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define D1_SERVICE "decode/1"
+#define D1_SERVICE "decode/1"               /* the protocol, and H.264's decoder */
+#define D1_SERVICE_HEVC "decode-hevc/1"     /* HEVC's, the same protocol: a Pi 4 has one of each */
 
 #define D1_OPEN    0
 #define D1_RING    1
@@ -119,6 +120,7 @@ struct d1_backend {
      more if it holds some (more held than the ring has slots: a deep
      reorder, the stream's end) */
   void (*more)(void * cookie);
+  const char * service;            /* the name it is registered under (NULL: D1_SERVICE) */
 };
 
 /* a picture in a slot, for the client */

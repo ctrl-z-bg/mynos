@@ -78,6 +78,10 @@ PY
     # before the package's own sources, in its src/ (each the others'
     # interfaces from there), and taken out of it after
     NATIVE_LINKS=$(NATIVE_LINKS=; . "./packages/$name/spec"; printf '%s' "$NATIVE_LINKS")
+    # ocamlopt's own flags for it (NATIVE_FLAGS: e.g. -inline 200, its
+    # inner loops' helpers inlined, their floats not boxed; Euterpe's,
+    # mynos-dchy.33)
+    NATIVE_FLAGS=$(NATIVE_FLAGS=; . "./packages/$name/spec"; printf '%s' "$NATIVE_FLAGS")
     nlinks=
     for m in $NATIVE_LINKS; do
         [ -f "mynos-lib/ocaml/$m.ml" ] || { echo "pkg-build-ocaml-native: $name: NATIVE_LINKS: no mynos-lib/ocaml/$m.ml" >&2; exit 1; }
@@ -106,7 +110,7 @@ PY
     for ps in $PROGS; do
         p=${ps%%:*} srcs=$(echo "${ps#*:}" | tr , ' ')
         prog=${p%.byte}
-        (cd "$st/src" && "$root/tools/ocamlopt-mynos.sh" $incs mynos.cmxa $cmxas $nlinks $srcs -o "../bin/$prog" &&
+        (cd "$st/src" && "$root/tools/ocamlopt-mynos.sh" $NATIVE_FLAGS $incs mynos.cmxa $cmxas $nlinks $srcs -o "../bin/$prog" &&
          rm -f ./*.cm[iox] ./*.o)
         rm -f "$st/$p"
         first=${first:-$prog}
