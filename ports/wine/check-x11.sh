@@ -39,7 +39,9 @@
 # EXTRA=DIR: DIR's files on the disk too, in /home/user/extra (a program and
 # its data for APP: Z:\\home\\user\\extra\\...). KEYS: what is typed into
 # the window instead of "Hello from MyNOS"; CLICK="X Y": a click there first
-# (a window that has not the keys by itself: a game's, borderless). SOUND=wav:FILE (tools/run-qemu.sh's):
+# (a window that has not the keys by itself: a game's, borderless). HOLD="K
+# ...": QEMU key names pressed 300 ms each, one after the other (a game that
+# reads its keys once a frame misses a press and release between two). SOUND=wav:FILE (tools/run-qemu.sh's):
 # the sound card recorded.
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
@@ -164,7 +166,8 @@ keys 'sh /home/user/t.sh\n'
 sleep 90; shot boot                             # wineboot's window
 sleep $((${FIRST:-300} - 90))
 [ -z "${CLICK:-}" ] || { click $CLICK; sleep 2; }
-keys "${KEYS:-Hello from MyNOS}"; sleep 3       # into notepad (APP), which has the keys
+if [ -n "${HOLD:-}" ]; then for k in $HOLD; do mon "sendkey $k 300"; sleep 1; done
+else keys "${KEYS:-Hello from MyNOS}"; fi; sleep 3       # into notepad (APP), which has the keys
 shot typed
 sleep 20; shot end
 fi
