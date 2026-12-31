@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ---
 
@@ -6167,3 +6167,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 and i386): its tabs, address bar and suggestions at the GUI scale of Settings, the page untouched (mynos-pl2x); private
   windows, Ctrl-Shift-N, the window's menu or `ariadne --private`: no cookies nor history kept (mynos-v4g7). Installed and tried on
   the three. The bytecode needs a runtime of 2.1 with the users' and floats' primitives (as the Pis' next 2de78d5d).
+- **2026-12-31** — (branch `ext2-index`) ext2fs keeps the names of a folder of two blocks or more in memory, and the room of each
+  of its blocks (mynos-h57l): a file made costs the same in any folder, 1.2 to 1.4 ms at 1000 as at 12000 names (x86-64, KVM; 5.5 at
+  12000 before), a name not there 0.02 (2.3). Nothing changes on the disk. tests/ext2: the part `many`, a folder of 1500 names
+  changed in every way; `EXT2FS_CHECK=1` compares each index with its folder.
