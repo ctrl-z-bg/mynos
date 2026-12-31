@@ -22,7 +22,7 @@
 # their segments in the LDT as on macOS; the i386 PE half beside x86_64's.
 # OpenGL, and Direct3D on it (mynos-rawl.17): MyNOS's Mesa (graphics/MesaLib
 # is graphics/mynos-mesa; the package mesa on MyNOS, ports/pkgsrc/needs), by
-# GLX: patch-dlls_winex11.drv_x11drv__main.c.
+# GLX: patch-dlls_winex11.drv_x11drv__main.c, patch-dlls_winex11.drv_opengl.c.
 
 DISTNAME=	wine-11.0
 PKGREVISION=	4

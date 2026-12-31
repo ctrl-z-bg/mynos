@@ -44,10 +44,10 @@
 # reads its keys once a frame misses a press and release between two). SOUND=wav:FILE (tools/run-qemu.sh's):
 # the sound card recorded.
 # GL=1 (with PKGSRC, a Wine with OpenGL: 11.0nb4, mynos-rawl.17): APP is
-# tests/gl.c (OpenGL, then Direct3D 9, each picture read back), for a minute
+# tests/gl.c (OpenGL, then Direct3D 9, each picture read back), for three minutes
 # (GL_LOOP); GL=32 its 32-bit build. MyNOS's mesa package (ports/mesa/package,
 # build/mesa-ARCH/stage) goes into the repository: wine needs it. Its lines
-# in shots/np.txt.
+# in shots/np.txt; screens gl1-gl3 while it runs.
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -87,8 +87,8 @@ else
     echo 'export WINESERVER=/usr/local/pkg/wine/bin/wineserver; W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine' > $w/t.sh
 fi
 case ${GL:-} in
-    1) APP=${APP:-'Z:\home\user\gl.exe'}; echo 'export GL_LOOP=60' >> $w/t.sh ;;
-    32) APP=${APP:-'Z:\home\user\gl32.exe'}; echo 'export GL_LOOP=60' >> $w/t.sh ;;
+    1) APP=${APP:-'Z:\home\user\gl.exe'}; echo 'export GL_LOOP=180' >> $w/t.sh ;;
+    32) APP=${APP:-'Z:\home\user\gl32.exe'}; echo 'export GL_LOOP=180' >> $w/t.sh ;;
 esac
 printf "APP='%s'\n" "${APP:-notepad}" >> $w/t.sh
 cat >> $w/t.sh <<'X'
@@ -194,6 +194,8 @@ if [ -n "${HOLD:-}" ]; then for k in $HOLD; do mon "sendkey $k 300"; sleep 1; do
 else keys "${KEYS:-Hello from MyNOS}"; fi; sleep 3       # into notepad (APP), which has the keys
 shot typed
 sleep 20; shot end
+# (GL: the program comes after wineboot, minutes in: its windows then)
+[ -z "${GL:-}" ] || { sleep 40; shot gl1; sleep 3; shot gl2; sleep 30; shot gl3; }
 fi
 mon quit; qemu=; sleep 2
 cd "$root"
