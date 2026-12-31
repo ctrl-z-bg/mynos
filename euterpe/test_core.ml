@@ -335,6 +335,33 @@ let () =
   let ps = set_send ~pre:true ps ts bs 0.5 in
   check "send: turned up, still pre" (match send ps with Some sd -> sd.pre && sd.level = 0.5 | None -> false);
   check "send: off and post, none kept" (send (set_send ~pre:false ps ts bs 0.) = None);
+  (* a clip's peak exactly over its frames (mynos-dchy.80): a click in a
+     take's first frames, the clip after it; range takes the overlapping
+     blocks (the click in), range_exact the blocks inside (it out); and on
+     noise, range_exact over any stretch of whole blocks is a scan's *)
+  (let frames = 300000 in
+   let b = Peaks.builder ~channels:1 ~frames in
+   let a = Array.init frames (fun f -> if f < 144 then 0.84 else 0.012 *. sin (float f *. 0.05)) in
+   Peaks.feed b a 0 frames;
+   let p = Peaks.finish b in
+   let _, hi_r = Peaks.range p 0 256 250000 and _, hi_x = Peaks.range_exact p 0 256 250000 in
+   check (Printf.sprintf "peaks: the click before the clip: range %.3f, range_exact %.3f" hi_r hi_x) (hi_r > 0.8 && hi_x < 0.02);
+   Random.init 3;
+   let n = 200000 in
+   let b2 = Peaks.builder ~channels:1 ~frames:n in
+   let x = Array.init n (fun _ -> Random.float 2. -. 1.) in
+   Peaks.feed b2 x 0 n;
+   let p2 = Peaks.finish b2 in
+   let ok = ref true in
+   for _ = 1 to 200 do
+     let a0 = Random.int (n / 256) * 256 in
+     let b0 = min n (a0 + 256 * (1 + Random.int 600)) in
+     let lo, hi = Peaks.range_exact p2 0 a0 b0 in
+     let l = ref infinity and h = ref neg_infinity in
+     for f = a0 to b0 - 1 do if x.(f) < !l then l := x.(f); if x.(f) > !h then h := x.(f) done;
+     if Float.abs (lo -. !l) > 1e-6 || Float.abs (hi -. !h) > 1e-6 then ok := false
+   done;
+   check "peaks: range_exact, a scan's min and max over 200 stretches" !ok);
   (* a split removed: the clip as it was (the owner's, 2026-12-29) *)
   let p0, tj = add_track (empty 1000) in
   let p0, cj = add_clip p0 tj ~source:1 ~src_start:0 ~len:100 ~at:10 in

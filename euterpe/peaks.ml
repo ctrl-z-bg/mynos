@@ -138,6 +138,36 @@ let range p c a b =
     if !lo = infinity then (0., 0.) else (!lo, !hi)
   end
 
+(* channel [c]'s min and max over exactly the blocks of [a, b) (a and b
+   multiples of [block]): each level's blocks that lie wholly inside, the
+   finer ones at the edges (range takes a level's blocks that overlap, a
+   good enough picture for a pixel; a clip's peak must not count what
+   lies before its start: a take's click there, mynos-dchy.80) *)
+let range_exact p c a b =
+  let b = min b (min (Atomic.get p.built) p.frames) in
+  let lo = ref infinity and hi = ref neg_infinity in
+  let take k j =
+    let l = p.data.(k) in
+    let i = (j * p.channels + c) * 2 in
+    if i + 1 < Bigarray.Array1.dim l then begin
+      if l.{i} < !lo then lo := l.{i};
+      if l.{i + 1} > !hi then hi := l.{i + 1}
+    end in
+  let rec go k a b =
+    if b > a then begin
+      let s = size_of k in
+      if k = 0 then for j = a / s to (b - 1) / s do take 0 j done
+      else begin
+        let ia = (a + s - 1) / s and ib = b / s in
+        if ia < ib then begin
+          for j = ia to ib - 1 do take k j done;
+          go (k - 1) a (ia * s); go (k - 1) (ib * s) b
+        end else go (k - 1) a b
+      end
+    end in
+  go (levels - 1) a b;
+  if !lo = infinity then (0., 0.) else (!lo, !hi)
+
 (* the loudest sample over [a, b), every channel *)
 let peak p a b =
   let m = ref 0. in
