@@ -214,7 +214,7 @@ static void on_ill(int s, siginfo_t * si, void * uc_)
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs64));
     uc->uc_mcontext.gregs[REG_RIP] = (greg_t)back_to_64;
     uc->uc_mcontext.gregs[REG_RSP] = (greg_t)(((unsigned long)&stack32[0][1024]) & ~15UL) - 8;
-    uc->uc_mcontext.gregs[REG_CSGSFS] = (greg_t)((w & ~0xFFFFFFFF0000FFFFUL) | cs64);
+    uc->uc_mcontext.gregs[REG_CSGSFS] = (greg_t)((w & ~0x0000FFFF0000FFFFUL) | cs64);
   }
 }
 static volatile int landed;
@@ -238,7 +238,7 @@ static void on_segv(int s, siginfo_t * si, void * uc_)
   __asm__ volatile ("movw %%cs, %0" : "=r"(cs64));
   uc->uc_mcontext.gregs[REG_RIP] = (greg_t)back_to_64;
   uc->uc_mcontext.gregs[REG_RSP] = (greg_t)(((unsigned long)&stack32[THREADS + 1][1024]) & ~15UL) - 8;
-  uc->uc_mcontext.gregs[REG_CSGSFS] = (greg_t)(((unsigned long)uc->uc_mcontext.gregs[REG_CSGSFS] & ~0xFFFFFFFF0000FFFFUL) | cs64);
+  uc->uc_mcontext.gregs[REG_CSGSFS] = (greg_t)(((unsigned long)uc->uc_mcontext.gregs[REG_CSGSFS] & ~0x0000FFFF0000FFFFUL) | cs64);
 }
 static ucontext_t victim_uc;
 static void * victim(void * a)
