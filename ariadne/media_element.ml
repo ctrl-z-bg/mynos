@@ -308,11 +308,25 @@ let with_session r later now =
       | Some s -> (try now s with _ -> ())
       | None -> later ())
 
+(* the videos decoded in hardware here (mediad's hw_video: the drivers'
+   caps), asked again after a minute (a driver started since); an older
+   mediad, or none: software only *)
+let hw_video = ref (neg_infinity, [])
+let hw_video_now () =
+  let t = Unix.gettimeofday () in
+  if t -. fst !hw_video > 60. then
+    hw_video := t, (try List.concat_map (fun (c, w, h, p, r) -> [ c; string_of_int w; string_of_int h; string_of_int p; string_of_int r ])
+                            (Media.hw_video ()) with _ -> []);
+  snd !hw_video
+
 (* the prelude's operations: [owner] the page's *)
 let call ~owner ~page op args =
   match op, args with
   (* canPlayType's answer: mediad's (none: "") *)
   | "mediaCanPlay", [ ty ] -> [ (try Media.can_play ty with _ -> "") ]
+  (* mediaCapabilities' smooth and powerEfficient: codec, width, height,
+     profiles, rate, for each video decoded in hardware *)
+  | "mediaHwVideo", [] -> hw_video_now ()
   (* a resource: its id (its session once its head is in; no media
      service: a network error, then) *)
   | "mediaOpen", [ url; hint; credentials; video ] ->

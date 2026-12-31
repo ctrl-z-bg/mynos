@@ -348,6 +348,7 @@ int d1_serve(const struct d1_backend * be, void * cookie)
       wire_put_int(&w, be->max_height);
       wire_put_int(&w, be->profiles);
       wire_put_int(&w, be->layouts);
+      wire_put_int(&w, be->rate);
       reply(ch, &w);
     } else if (kind == D1_QUIT) {
       if (S.on || be->quit(cookie) < 0) reply_error(ch, "quit: a session is open");

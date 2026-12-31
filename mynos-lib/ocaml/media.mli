@@ -64,6 +64,8 @@ type _ request =
   | Play_on : int * (string * string) -> unit request
       (** [(session, (service, pass))]: its sound on that sound service
           ({!Sound.Pass}); {!open_session} asks it, with [MYNOS_SOUND] *)
+  | Hw_video : unit -> (string * ((int * int) * (int * int))) list request
+      (** the videos decoded in hardware: {!hw_video} *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -76,6 +78,13 @@ val call : t -> 'a request -> 'a
 
 val can_play : ?media:t -> string -> string
 (** [can_play "audio/ogg; codecs=opus"]: canPlayType's answer. *)
+
+val hw_video : ?media:t -> unit -> (string * int * int * int * int) list
+(** The videos this machine decodes in hardware: each its codec ("h264",
+    "hevc"), the largest width and height, its profiles (H.264's: 1
+    baseline, 2 main, 4 high; 0 not said) and the pixels a second it keeps
+    up with (0 not said). [] in software only. (media/1's hw_video; an
+    older mediad has none: [Ipc] raises its error.) *)
 
 val type_of_name : string -> string
 (** The MIME type a file name's extension says (["audio/mpeg"] for

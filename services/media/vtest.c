@@ -22,6 +22,10 @@
  * its time (polled each 5 ms), the media ending; with LEAD, that many ms
  * before it (the ring's word 10: a display far away). Lane g (tools/
  * run-tests.sh), in MyNOS; doc/decisions/media.md, V1.
+ *   vtest --hw
+ * prints mediad's hw_video (the videos decoded in hardware): a line
+ * "vtest: hw CODEC WxH profiles P rate R" each, or "vtest: hw none"
+ * (mynos-gyzz.30).
  */
 
 #include <stdio.h>
@@ -122,6 +126,27 @@ static const char * colour(unsigned int c)
   return bd < 40 * 40 * 3 ? k[best].name : "other";
 }
 
+static int hw(void)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m;
+  long long n, i;
+  start(&w, 29);
+  if (call(&w, &r, &m, -1, NULL, 0) < 0) return 1;
+  n = wire_get_int(&r);
+  for (i = 0; i < n && !r.error; i++) {
+    char codec[16];
+    long long wd, ht, p, rate;
+    wire_get_cstring(&r, codec, sizeof codec);
+    wd = wire_get_int(&r); ht = wire_get_int(&r); p = wire_get_int(&r); rate = wire_get_int(&r);
+    if (!r.error) printf("vtest: hw %s %lldx%lld profiles %lld rate %lld\n", codec, wd, ht, p, rate);
+  }
+  if (n == 0 && !r.error) printf("vtest: hw none\n");
+  mynos_freeMsg(&m);
+  return r.error ? 1 : 0;
+}
+
 int main(int argc, char ** argv)
 {
   static const char * order[] = { "red", "green", "blue", "white" };
@@ -136,8 +161,9 @@ int main(int argc, char ** argv)
   long long t0, looked, oldest = 0, oldest_since = 0;
   int sid, st = 0, runs = 0, bad = 0, ch, lead = argc > 2 ? atoi(argv[2]) : 0;
   char codec[16];
-  if (argc < 2) { fprintf(stderr, "usage: vtest FILE.webm\n"); return 2; }
+  if (argc < 2) { fprintf(stderr, "usage: vtest FILE.webm | vtest --hw\n"); return 2; }
   if ((port = mynos_registryLookUp("media")) < 0) { printf("vtest: no mediad\n"); return 1; }
+  if (!strcmp(argv[1], "--hw")) return hw();
   if (!(f = fopen(argv[1], "rb"))) { perror(argv[1]); return 1; }
   fseek(f, 0, SEEK_END);
   size = ftell(f);

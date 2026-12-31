@@ -64,6 +64,16 @@ void vcodec_hw(int mode);
 /* 1 if a driver decodes HEVC here (decode-hevc/1): there is no decoder of
    ours for it */
 int vcodec_hevc(void);
+/* the videos decoded in hardware here, by the drivers' caps (decode/1,
+   decode-hevc/1; mynos-gyzz.30): up to max, their number (0: software
+   only, or MEDIA_HW=0) */
+struct vcodec_hwcaps {
+  char codec[16];                  /* "h264", "hevc" */
+  int width, height;               /* the largest picture */
+  int profiles;                    /* (decode1.h's D1_PROFILE_* for H.264; 0: not said) */
+  long long rate;                  /* pixels a second it keeps up with (0: not said) */
+};
+int vcodec_hw_video(struct vcodec_hwcaps * out, int max);
 
 /* the decoders' frame buffers from the caller (mynos-lm9z.11.5: a display
    layer's memory, the pictures shown where they are decoded): VP9's

@@ -16198,6 +16198,33 @@ let source = {js|
     if (c && (c[1] !== undefined ? c[1] : c[2]).split(",").length > 1) return null;
     return m;
   };
+  // (the videos decoded in hardware here: mediad's hw_video, the drivers'
+  // caps; asked once a page. A video's codec one of them, its profile and
+  // size within it: powerEfficient, and smooth up to the pixels a second
+  // it keeps up with, not software's 854x480 at 30. mynos-gyzz.30)
+  let hwVideo = null;
+  const hwVideoFor = (ct, w, h) => {
+    if (hwVideo === null) {
+      hwVideo = [];
+      try {
+        const l = D("mediaHwVideo");
+        for (let i = 0; i + 4 < l.length; i += 5)
+          hwVideo.push({ codec: l[i], w: Number(l[i + 1]), h: Number(l[i + 2]), profiles: Number(l[i + 3]), rate: Number(l[i + 4]) });
+      } catch (e) {}
+    }
+    if (!hwVideo.length) return null;
+    const c = /;\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(String(ct));
+    if (!c) return null;
+    const name = (c[1] !== undefined ? c[1] : c[2]).trim();
+    let codec, m, idc = 0;
+    if ((m = /^avc[13]\.([0-9a-f]{2})[0-9a-f]{4}$/i.exec(name))) { codec = "h264"; idc = parseInt(m[1], 16); }
+    else if ((m = /^avc[13]\.(\d+)\.\d+$/i.exec(name))) { codec = "h264"; idc = Number(m[1]); }
+    else if (/^(hvc1|hev1)\./i.test(name)) codec = "hevc";
+    else return null;
+    const bit = idc === 66 ? 1 : idc === 77 ? 2 : idc === 100 ? 4 : 0;
+    return hwVideo.find(d => d.codec === codec && w <= d.w && h <= d.h &&
+      (codec !== "h264" || !d.profiles || (bit & d.profiles) !== 0)) || null;
+  };
   Object.assign(MediaCapabilitiesI.prototype, {
     decodingInfo(config) {
       return new Promise((resolve, reject) => {
@@ -16205,7 +16232,7 @@ let source = {js|
         if (!config || typeof config !== "object") return bad("not a configuration");
         if (!["file", "media-source", "webrtc"].includes(config.type)) return bad("its type");
         if (!config.video && !config.audio) return bad("neither audio nor video");
-        let supported = true, smooth = true;
+        let supported = true, smooth = true, power = false;
         const playable = t => {
           if (config.type === "media-source") return MediaSource.isTypeSupported(t);
           try { return D("mediaCanPlay", t)[0] !== ""; } catch (e) { return false; }
@@ -16217,13 +16244,15 @@ let source = {js|
           const fps = Number(v.framerate);
           if (!(fps > 0) || !isFinite(fps)) return bad("the video's framerate");
           if (!playable(v.contentType)) supported = false;
-          if (Number(v.width) * Number(v.height) * fps > 854 * 480 * 30) smooth = false;
+          const pixels = Number(v.width) * Number(v.height) * fps, hw = hwVideoFor(v.contentType, Number(v.width), Number(v.height));
+          if (hw) power = true;
+          if (pixels > (hw ? hw.rate || hw.w * hw.h * 30 : 854 * 480 * 30)) smooth = false;
         }
         if (config.audio) {
           if (!mcType(config.audio.contentType, "audio")) return bad("the audio's contentType");
           if (!playable(config.audio.contentType)) supported = false;
         }
-        resolve({ supported, smooth: supported && smooth, powerEfficient: false, configuration: config });
+        resolve({ supported, smooth: supported && smooth, powerEfficient: supported && power, configuration: config });
       });
     },
     encodingInfo(config) {
