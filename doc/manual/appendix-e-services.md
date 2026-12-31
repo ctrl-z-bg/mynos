@@ -576,6 +576,13 @@ says which. It is mounted read only if the feature matters to a writer
 only. A number on the disk that makes no sense fails the request that met it
 (`invalid`, and a line in the log), not the service.
 
+The names of a folder larger than a block are kept in memory while it is
+used, with the room in each of its blocks: a file made in a folder of
+thousands costs what it does in a small one. All the folders together: 40000
+names at most, about 100 bytes each (63 on the i386); one larger than that
+is read for each name. An index that ext4 or Linux left in a folder
+(`dir_index`) is not used, and is taken away at the first change.
+
 **A disk that refuses a write** (`fatfs` does the same). A file's data: who
 writes is told (`io`, `EIO`), and the file is as long as it was. The file
 system's own tables and folders: they are kept, in order, and tried again

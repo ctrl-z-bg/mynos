@@ -12,6 +12,8 @@
 #                  or 4 KB by N), judged by e2fsck and debugfs (judge.py). The
 #                  disk is not left clean before, with blocks marked and of
 #                  nobody and wrong counts: ext2fs puts it right first
+#   many           a folder of 1500 names (NAMES; 500 emulated) changed in every
+#                  way there is, its index in memory compared with it (mynos-h57l)
 #   held           the same, and the host holds one write for 12 s: the driver
 #                  waits (mynos-mii0)
 #   save, savefat  module Save on a disk that fills, ext2 and FAT, and in /tmp
@@ -51,8 +53,8 @@ case $part in
           bad=$(debugfs -R 'bmap /many 0' "$disk" 2> /dev/null); plan="disk:$dev:$drv"
           printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nonce = "off"\nsector = "%s"\n' $((bad * 8)) > "$out/bad"; export BLKDEBUG="$out/bad" ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
-    posix|links|fence|programs|write*|cuts*|held*|savefat|save)
-        n=${part#write}; n=${n#held}; n=${n#savefat}; n=${n#save}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n:-1}; bs=$((1024 << (n % 3)))
+    posix|links|fence|programs|many|write*|cuts*|held*|savefat|save)
+        n=${part#write}; n=${n#held}; n=${n#savefat}; n=${n#save}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n#many}; n=${n:-1}; bs=$((1024 << (n % 3)))
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
@@ -63,6 +65,7 @@ case $part in
                     printf 'setb 3000 40\nsif <11> links_count 7\nset_super_value free_blocks_count 99\nset_super_value state 0\n' | debugfs -w -f - "$disk" > /dev/null 2>&1
                     e2fsck -fn "$disk" > /dev/null 2>&1 && { echo "ext2: the disk to put right is right: FAIL"; exit 0; }
                     plan="write $n ${OPS:-1200} $drv $dev" ;;
+            many) mke2fs -q -F -t ext2 -b 1024 -N 12000 "$disk" 24M; plan="many 0 ${NAMES:-$([ -n "${KVM:-}" ] && echo 1500 || echo 500)} $drv $dev" ;;
             posix) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="posix $drv $dev"
                    work="posix=$root/tests/posix/posix pagerd.byte=$root/services/pager/pagerd.byte bin/sh.byte=$root/sh/sh.byte" ;;
             fence) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="fence $drv $dev"
@@ -119,6 +122,8 @@ kill $q 2>/dev/null || true; wait $q 2>/dev/null || true
 [ -n "${OUT:-}" ] && cp "$log" "$OUT"
 say() { echo "ext2: $1 $2"; }
 grep -aq '^ext2: ended\|^ops: ended' "$log" || say "$part: the boot came to its end" FAIL
+# (EXT2FS_CHECK, ops.ml: an index that is not what the directory is)
+grep -aq '^ext2fs: CHECK' "$log" && say "$part: $(grep -a '^ext2fs: CHECK' "$log" | tr -d '\r' | head -n 1)" FAIL
 case $part in
     1k|2k|4k|disk)
         name=$part k=$part; [ $part = disk ] && { name=$(echo $plan | cut -d: -f2); k=4k; }
@@ -154,6 +159,8 @@ case $part in
     write*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: written: /' | head -n 12
         grep -a '^ext2fs: .*: it was not left clean: checked in .*40 blocks of nobody freed' "$log" && say "written on a disk put right at the start:" ok || say "written on a disk put right at the start:" FAIL
         tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" ;;
+    many) tr -d '\r' < "$log" | grep -a '^ops: many: \|^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: many: /ext2: many: /; s/^ops: /ext2: many: /' | head -n 20
+        tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" | sed 's/^ext2: written/ext2: many/' ;;
     held*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: held: /' | head -n 12
         grep -q 'Could not resume' "$out/told" && say "held: a write was:" FAIL || say "held: a write was:" ok
         tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" | sed 's/^ext2: written/ext2: held/' ;;

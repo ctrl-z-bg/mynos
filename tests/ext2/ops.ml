@@ -1,5 +1,7 @@
 (* The ext2 writer's test (mynos-8byl.2): init.byte of its boots.
      posix DRIVER DEVICE   tests/posix on the machine's disk
+     many 0 NAMES DRIVER DEVICE   a folder of that many names, changed in every
+        way there is; then as write
      write SEED OPERATIONS DRIVER DEVICE  operations at random on the machine's
         disk, with a model of them in memory; then what the model has, one
         line each, for the host to compare with what Linux's tools find
@@ -12,8 +14,9 @@
 let say fmt = Printf.printf (fmt ^^ "\n%!")
 let rec wait_for f n = f () || n > 0 && (Mynos.sleep 0.05; wait_for f (n - 1))
 let service n () = match Mynos.lookup n with _ -> true | exception Mynos.Error _ -> false
-(* (FATFS_CHECK: fatfs compares the directories it keeps with the disk's after each change) *)
-let env = Array.append (Mynos.environment ()) [| "FATFS_CHECK=1" |]
+(* (FATFS_CHECK: fatfs compares the directories it keeps with the disk's after
+   each change; EXT2FS_CHECK: ext2fs, its indexes) *)
+let env = Array.append (Mynos.environment ()) [| "FATFS_CHECK=1"; "EXT2FS_CHECK=1" |]
 let ocamlrun ?(io = false) a = Mynos.spawn ~env ~io "ocamlrun" (Array.of_list ("ocamlrun" :: a))
 
 (* ---- the model: each path, a file's bytes or a folder ---- *)
@@ -198,6 +201,67 @@ let full () =
   Sys.rmdir (real "room");
   !n
 
+(* a large folder, whose names ext2fs keeps an index of (mynos-h57l) *)
+let many n =
+  let t = ref (Mynos.uptime ()) in
+  let time what k = let now = Mynos.uptime () in say "ops: many: %s: %.2f ms each" what ((now -. !t) *. 1000. /. float k); t := Mynos.uptime () in
+  let name ?(d = "large") i = Printf.sprintf "%s/a rather long name, %s%05d" d (String.make (i mod 40) 'x') i in
+  let make p s = save (real p) (fun oc -> output_string oc s); Hashtbl.replace model p (File (ref (Bytes.of_string s))) in
+  let dir p = Sys.mkdir (real p) 0o755; Hashtbl.replace model p Dir in
+  let gone p = Sys.remove (real p); Hashtbl.remove model p in
+  let move p q =
+    Sys.rename (real p) (real q);
+    let t = Hashtbl.find model p in Hashtbl.remove model p; Hashtbl.replace model q t in
+  let absent p = if Sys.file_exists (real p) then fail "%s: there, and it should not be" p in
+  let refused what f = match f () with () -> fail "%s: done, and it could not be" what | exception (Sys_error _ | Unix.Unix_error _) -> () in
+  let all k f = for i = 0 to n - 1 do if i mod k = 0 then f i done in
+  dir "large"; dir "other";
+  all 1 (fun i -> make (name i) (string_of_int i)); time "files made" n;
+  all 1 (fun i -> absent (name (n + i))); time "names not there" n;
+  all 3 (fun i -> gone (name i)); time "removed" (n / 3);
+  all 3 (fun i -> absent (name i));
+  all 6 (fun i -> make (name i) "again"); time "made in the room left" (n / 6);
+  all 7 (fun i -> if Hashtbl.mem model (name i) then move (name i) (name (2 * n + i))); time "renamed there" (n / 7);
+  all 11 (fun i -> if Hashtbl.mem model (name i) then move (name i) (name ~d:"other" i));
+  all 5 (fun i -> if Hashtbl.mem model (name i) && Hashtbl.mem model (name (i + 1)) then move (name i) (name (i + 1)));
+  all 13 (fun i -> let p = name i and q = name (3 * n + i) in
+      if Hashtbl.mem model p then (Unix.link (real p) (real q); Hashtbl.replace model q (Hashtbl.find model p)));
+  all 17 (fun i -> let q = name (4 * n + i) in Unix.symlink "somewhere" (real q); Hashtbl.replace model q (Link "somewhere"));
+  all 50 (fun i -> dir (name (5 * n + i)); make (name (5 * n + i) ^ "/in it") "x");
+  all 100 (fun i -> gone (name (5 * n + i) ^ "/in it"); Sys.rmdir (real (name (5 * n + i))); Hashtbl.remove model (name (5 * n + i)));
+  (match paths (fun t -> t = Dir) |> Array.to_list |> List.find_opt (below "large") with
+   | None -> fail "no folder in the large one"
+   | Some d ->
+     refused "a folder twice" (fun () -> Sys.mkdir (real d) 0o755);
+     (* a folder of many names moved: its ".." *)
+     Sys.rename (real "other") (real (d ^ "/other"));
+     let inside = Hashtbl.fold (fun p t l -> if p = "other" || below "other" p then (p, t) :: l else l) model [] in
+     List.iter (fun (p, t) -> Hashtbl.remove model p; Hashtbl.replace model (d ^ "/" ^ p) t) inside;
+     if (Unix.stat (real (d ^ "/other/.."))).Unix.st_ino <> (Unix.stat (real d)).Unix.st_ino then fail "a folder moved: its .. is not where it is");
+  t := Mynos.uptime ();
+  compare_all (); time "all of it read" (Hashtbl.length model);
+  (* a folder that goes, and its inode another folder's: large, and of two
+     blocks (an index left behind would be taken for the new one's as soon as
+     that is as large, if it had none before) *)
+  let ino () = (Unix.stat (real "goes")).Unix.st_ino in
+  let old i = Printf.sprintf "goes/%05d of a folder that will not be there" i in
+  let other i = Printf.sprintf "goes/%05d in the folder that came after it" i in
+  List.iter (fun k ->
+      dir "goes";
+      for i = 1 to k do make (old i) "" done;
+      let was = ino () in
+      for i = 1 to k do gone (old i) done;
+      Sys.rmdir (real "goes"); Hashtbl.remove model "goes";
+      dir "goes";
+      if ino () <> was then fail "the inode %d was not taken again: %d (then this tries nothing)" was (ino ());
+      for i = 1 to k do absent (old i) done;
+      for i = 1 to k + 10 do make (other i) "new" done;
+      for i = 1 to k do absent (old i); refused (other i ^ " made again") (fun () -> Sys.mkdir (real (other i)) 0o755) done;
+      for i = 1 to k + 10 do gone (other i) done;
+      Sys.rmdir (real "goes"); Hashtbl.remove model "goes") [ 300; 30 ];
+  ignore (full ());
+  compare_all ()
+
 let start ?(program = "ext2fs.byte") name =
   let pid = ocamlrun [ program; name ] in
   let mounted () = match Mount.call Mount.List with
@@ -268,11 +332,11 @@ let () =
   ignore (ocamlrun [ "tmpfs.byte" ]);
   let t0 = Mynos.uptime () in
   (match String.split_on_char ' ' (String.trim (In_channel.with_open_text "/plan" In_channel.input_all)) with
-   | [ "write"; seed; n; d; dev ] ->
+   | [ ("write" | "many" as what); seed; n; d; dev ] ->
      driver d dev;
      ignore (start dev);
      let rnd = Random.State.make [| int_of_string seed |] in
-     (try
+     (try if what = "many" then many (int_of_string n) else begin
         for i = 1 to int_of_string n do
           step rnd ~told:ignore;
           if i mod 400 = 0 then compare_all ()
@@ -281,7 +345,7 @@ let () =
         let n = full () in
         say "ops: the disk filled with %d KB more, and room again" (n / 1024);
         compare_all ()
-      with e -> fail "%s" (Printexc.to_string e));
+      end with e -> fail "%s" (Printexc.to_string e));
      Mynos.sleep 4.;                              (* the disk says that it is clean *)
      Hashtbl.iter (fun p t -> match t with
          | Dir -> say "model: D %s" p

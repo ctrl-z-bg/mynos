@@ -6176,3 +6176,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — Emacs (`emacs30-nox11`, and `emacs30` with X), Perl and SWI-Prolog built inside MyNOX i386 (mynos-7wqy.67), the versions
   published for the x86-64; pkgsrc's Emacs without GMP, whatever the build machine has. Published with
   their libraries, 12 packages (Cesare's yes; mynos-packages 7b79090); the AArch64's are being built.
+- **2026-12-31** — (branch `ext2-index`) ext2fs keeps the names of a folder of two blocks or more in memory, and the room of each
+  of its blocks (mynos-h57l): a file made costs the same in any folder, 1.2 to 1.4 ms at 1000 as at 12000 names (x86-64, KVM; 5.5 at
+  12000 before), a name not there 0.02 (2.3). Nothing changes on the disk. tests/ext2: the part `many`, a folder of 1500 names
+  changed in every way; `EXT2FS_CHECK=1` compares each index with its folder.
