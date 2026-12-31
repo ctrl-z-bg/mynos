@@ -5123,3 +5123,18 @@ user may have left a link. Tried with two users, each writing a file on their C:
   screen resolution larger than the screen, MyNOS's desktop.
 - **Lesson:** an address says more than where: its low bits, which paging and
   loading do not move, can be checked against a guess with a pencil.
+## 2026-12-30 — Emacs for the i386 did not start on a clean machine (mynos-7wqy.67)
+
+- **Symptom:** `emacs30`, built inside MyNOX i386, installed by pkg on a clean
+  disk: `Error loading shared library libgmp.so.10`. Where it was built it ran.
+- **Cause:** GMP was in the build machine, for SWI-Prolog; Emacs's configure takes
+  it if it is there, and pkgsrc's package does not say so. The x86-64's, built
+  before GMP came, uses Emacs's own small one.
+- **Fix:** `--without-libgmp` in `mk.conf.native`, for both Emacs: the same package
+  whatever is installed. The libraries that the twelve packages ask for were
+  compared with those they declare: no other case.
+- **Beside it:** a compiler killed for want of memory (AArch64, emulated: 1 GB at
+  most, eight at once) left half an object file, and make took it for good at
+  every new try. All of Perl's objects were built again.
+- **Lesson:** where packages are built one after the other in one machine, each finds what
+  the others left. Only a clean disk tells.

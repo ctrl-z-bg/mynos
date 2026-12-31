@@ -6173,3 +6173,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — Published on Cesare's yes, once the round on 91ef01d4 was clean (mynos-packages 4bcad74, release pkgsrc-2.1, 57 archives):
   `SDL3` 3.4.16nb1 (its programs open in X's session), `vice` 3.10nb7 (`vice-roms`), and Doom, VICE and their libraries for the i386 and
   AArch64 too, eleven of X's among them. `swi-prolog-lite` for the i386 is built (inside MyNOX) and tried, not published; AArch64's is being built, emulated.
+- **2026-12-30** — Emacs (`emacs30-nox11`, and `emacs30` with X), Perl and SWI-Prolog built inside MyNOX i386 (mynos-7wqy.67), the versions
+  published for the x86-64; pkgsrc's Emacs without GMP, whatever the build machine has. Published with
+  their libraries, 12 packages (Cesare's yes; mynos-packages 7b79090); the AArch64's are being built.
