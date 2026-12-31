@@ -49,6 +49,8 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <dirent.h>
+#include <stddef.h>
 #include "mynos.h"
 
 long mynos_faultCall(int op, unsigned long a, unsigned long b);   /* faults.c */
@@ -62,17 +64,103 @@ static long linux_answer(long r)
 }
 
 #if defined(__x86_64__)
+/* close_range (Linux 5.9): the descriptors from first to last that are
+   open, closed, or marked to close at an exec (CLOSE_RANGE_CLOEXEC, 4: Bun
+   at its start, from 4 to ~0); never a loop over numbers nobody has */
+static long close_range_(unsigned int first, unsigned int last, unsigned int flags)
+{
+  long top = sysconf(_SC_OPEN_MAX), fd;
+  if (flags & ~4u) return -EINVAL;
+  if (top < 0) top = 1024;
+  for (fd = first; fd <= (long)last && fd < top; fd++) {
+    int f = fcntl((int)fd, F_GETFD);
+    if (f < 0) continue;
+    if (flags & 4) fcntl((int)fd, F_SETFD, f | FD_CLOEXEC);
+    else close((int)fd);
+  }
+  return 0;
+}
+
+/* getdents64: a directory's entries in Linux's struct linux_dirent64, read
+   with the library's own readdir, one DIR for each descriptor read so (its
+   place kept from call to call, as the kernel keeps a directory's) */
+struct linux_dirent64_ { unsigned long long ino; long long off; unsigned short reclen; unsigned char type; char name[]; };
+#define DIRS 16
+static struct { int fd; DIR * d; } dirs[DIRS];
+static long getdents64_(int fd, char * buf, size_t count)
+{
+  struct dirent * e;
+  size_t used = 0;
+  int i, k = -1;
+  DIR * d = NULL;
+  for (i = 0; i < DIRS; i++) if (dirs[i].d && dirs[i].fd == fd) { d = dirs[i].d; k = i; break; }
+  if (!d) {
+    int copy = dup(fd);
+    if (copy < 0) return -(long)errno;
+    if (!(d = fdopendir(copy))) { long r = -(long)errno; close(copy); return r; }
+    for (i = 0; i < DIRS && dirs[i].d; i++) ;
+    if (i == DIRS) { closedir(d); return -EMFILE; }
+    dirs[i].fd = fd; dirs[i].d = d; k = i;
+  }
+  for (;;) {
+    long at = telldir(d);
+    size_t n, rec;
+    struct linux_dirent64_ * o;
+    errno = 0;
+    if (!(e = readdir(d))) {
+      if (errno) return used ? (long)used : -(long)errno;
+      break;
+    }
+    n = strlen(e->d_name);
+    rec = (offsetof(struct linux_dirent64_, name) + n + 1 + 7) & ~(size_t)7;
+    if (used + rec > count) {
+      seekdir(d, at);                               /* (the next call's) */
+      if (!used) return -EINVAL;
+      break;
+    }
+    o = (struct linux_dirent64_ *)(buf + used);
+    o->ino = e->d_ino;
+    o->off = telldir(d);
+    o->reclen = (unsigned short)rec;
+    o->type = e->d_type;
+    memcpy(o->name, e->d_name, n + 1);
+    used += rec;
+  }
+  (void)k;
+  return (long)used;
+}
+/* a descriptor closed: its DIR, if getdents64 made one, too */
+static void dirs_close(int fd)
+{
+  int i;
+  for (i = 0; i < DIRS; i++) if (dirs[i].d && dirs[i].fd == fd) { closedir(dirs[i].d); dirs[i].d = NULL; }
+}
+
 /* openat2's struct open_how (Linux 5.6): flags, mode, resolve */
 struct open_how_ { unsigned long long flags, mode, resolve; };
+
+/* MYNOS_FOREIGN_TRACE in the program's environment: each call and its
+   answer on stderr, as strace's lines (what the program asked of Linux, and
+   what it got: the emulator's own bugs found so) */
+static int tracing = -1;
+static void trace(long n, long a, long b, long c, long d, long r)
+{
+  char m[128];
+  int k = snprintf(m, sizeof m, "foreign: %ld(%#lx, %#lx, %#lx, %#lx) = %ld\n", n, a, b, c, d, r);
+  write(2, m, (size_t)k);
+}
 
 long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f)
 {
   int saved = errno;
   long r;
+  if (tracing < 0) tracing = getenv("MYNOS_FOREIGN_TRACE") != NULL;
   switch (n) {
   case SYS_read: r = linux_answer(read((int)a, (void *)b, (size_t)c)); break;
   case SYS_write: r = linux_answer(write((int)a, (const void *)b, (size_t)c)); break;
-  case SYS_close: r = linux_answer(close((int)a)); break;
+  case SYS_close: dirs_close((int)a); r = linux_answer(close((int)a)); break;
+  case SYS_close_range: r = close_range_((unsigned int)a, (unsigned int)b, (unsigned int)c); break;
+  case SYS_getdents64: r = getdents64_((int)a, (char *)b, (size_t)c); break;
   case SYS_fstat: r = linux_answer(fstat((int)a, (struct stat *)b)); break;
   case SYS_stat: r = linux_answer(stat((const char *)a, (struct stat *)b)); break;
   case SYS_lstat: r = linux_answer(lstat((const char *)a, (struct stat *)b)); break;
@@ -155,6 +243,7 @@ long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f
        made from here, inside the range, it runs as the library's calls do */
     r = __mynos_raw_syscall(n, a, b, c, d, e, f);
   }
+  if (tracing) trace(n, a, b, c, d, r);
   errno = saved;
   return r;
 }

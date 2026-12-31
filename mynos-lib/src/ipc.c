@@ -15,12 +15,27 @@
 
 #include <pthread.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <sys/mman.h>
 
+/* A message from pages pagerd has not brought in yet (a program's file
+   mapped by ld-mynos: Bun's version string, written from its read-only
+   data, mynos-n1kt.3) is refused by the kernel, which does not wait in a
+   call for them (mem.c's userPageToCome). Refused, its pages are read once
+   here, where a fault brings them as any other, and it is sent again: no
+   cost when they are there, as nearly always */
+int __mynos_pager_backed(const void * p, size_t n);   /* fileio.c */
 int mynos_send(int channel, void * buf, unsigned int size,
 	       unsigned int flags) {
   int ret;
   ret = __mynos_syscall(3, (long)channel, (long)buf, (long)size, (long)flags, 0);
+  if (ret == MYNOS_ERR_INVALID && size && __mynos_pager_backed(buf, size)) {
+    volatile const char * p = buf, * end = (const char *)buf + size;
+    unsigned long page;
+    for (page = (unsigned long)p & ~4095UL; page < (unsigned long)end; page += 4096)
+      (void)*(page < (unsigned long)p ? p : (volatile const char *)page);
+    ret = __mynos_syscall(3, (long)channel, (long)buf, (long)size, (long)flags, 0);
+  }
   return ret;
 }
 
