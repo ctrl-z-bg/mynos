@@ -2,7 +2,8 @@
 # kcount and smpwork: the kernel's counters around bench's system measures (mynos-23lz);
 # gsbase: GS's base for each thread, x86-64 (mynos-m3mx.5); thsig: signals sent to
 # threads under load, x86-64 (mynos-m3mx.9); sigflood: one thread flooded
-# with signals, the kernel's counters meanwhile (mynos-m3mx.11)
+# with signals, the kernel's counters meanwhile (mynos-m3mx.11); lateness: how late
+# a sleeping thread runs again, beside another program (mynos-m3mx.36)
 include ../../mynos.mk
 CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
@@ -10,7 +11,7 @@ LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink
 
-all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood
+all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
@@ -32,6 +33,9 @@ thsig: thsig.o ../../mynos-lib/lib/libmynos.a
 
 sigflood: sigflood.o ../../mynos-lib/lib/libmynos.a
 	$(CC) sigflood.o -o sigflood $(LDFLAGS)
+
+lateness: lateness.o ../../mynos-lib/lib/libmynos.a
+	$(CC) lateness.o -o lateness $(LDFLAGS)
 
 # its child is in it, as a table of bytes: there is no file system in its boot
 argchild.h: argchild.c ../../mynos-lib/lib/libmynos.a

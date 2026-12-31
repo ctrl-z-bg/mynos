@@ -41,11 +41,25 @@
  * The jack: a headphone pin's presence (its sense), looked at every
  * half second: plugged in, the speaker's output off, the headphones';
  * else the speaker's on.
+ *
+ * Recording (mynos-y4eq): the input pins whose configuration default is a
+ * microphone (built in, or a jack's; a line in where there is none), and
+ * one input converter (an ADC) that reaches most of them, each by its
+ * shortest path through mixers and selectors. The path set as an output's
+ * is, the pin's input on with its microphone bias (VREF: 80%, else 50%,
+ * else 100%, as Linux) and its boost at +20 dB. The built-in microphone
+ * first; a microphone jack's sense looked at with the headphones': plugged
+ * in, the path switched to it. The input stream (the first input stream
+ * descriptor, its own tag) runs only while soundd records: NIBUF buffers
+ * of HDA_FRAMES (743 ms in all), cyclic, no interrupt; its position says
+ * which ones are filled. The level heard, in the log every 5 s meanwhile (no sound kept).
  */
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <pthread.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_virtio.h>
 #include "hda.h"
@@ -255,6 +269,118 @@ static void pin_out(const struct out * o, int on)
   if (x->pincaps & 0x10000) verb(pin, 0x70C, 2);            /* EAPD */
 }
 
+/* ---- the inputs: the microphones (mynos-y4eq) ---- */
+
+/* the input pins (a microphone: built in, or a jack's; a line in where
+   there is no microphone) and a path to each from one input converter
+   (an ADC): node[0] the ADC ... node[n-1] the pin, sel[i] the input of
+   node[i] that node[i+1] is. Through mixers and selectors only, the
+   shortest (not through the loopback mixer, which hears every pin) */
+#define MAXIN 3
+static struct in { struct path p; int mic, jack; } ins[MAXIN];
+static int nins, in_now = -1, adc = -1;
+static int mic_was = -1;                    /* the microphone jack: plugged in (1), out (0), not looked at yet */
+/* the codec's verbs from two threads (soundd's requests: a recording
+   started, stopped; its buffers' thread: hda_tick) */
+static pthread_mutex_t hlock = PTHREAD_MUTEX_INITIALIZER;
+
+static int find_pin(int nid, int pin, struct path * p, int depth, int max)
+{
+  struct w * x = widget(nid);
+  int i;
+  if (!x || depth >= max) return 0;
+  p->node[depth] = nid;
+  p->n = depth + 1;
+  if (nid == pin) return 1;
+  if (depth > 0 && x->type != 2 && x->type != 3) return 0;
+  for (i = 0; i < x->nconn; i++) {
+    p->sel[depth] = i;
+    if (find_pin(x->conn[i], pin, p, depth + 1, max)) return 1;
+  }
+  return 0;
+}
+
+static int shortest(int from, int pin, struct path * p)
+{
+  int m;
+  for (m = 2; m <= MAXPATH; m++) {
+    memset(p, 0, sizeof *p);
+    if (find_pin(from, pin, p, 0, m)) return 1;
+  }
+  return 0;
+}
+
+static void find_inputs(void)
+{
+  int pins[MAXIN], mic[MAXIN], jack[MAXIN], np = 0, k, i, best = 0, want;
+  nins = 0; in_now = -1; adc = -1; mic_was = -1;
+  for (want = 0xA; want >= 0x8 && !np; want -= 2)   /* microphones; else a line in */
+    for (k = 0; k < wcount && np < MAXIN; k++) {
+      struct w * x = &wd[k];
+      unsigned int conn = x->config >> 30;
+      if (x->type != 4 || !(x->pincaps & 0x20)) continue;     /* an input pin */
+      if (conn == 1 || (int)((x->config >> 20) & 0xF) != want) continue;
+      pins[np] = wfirst + k;
+      mic[np] = want == 0xA;
+      jack[np] = conn == 0 && (x->pincaps & 4);            /* a jack whose presence is sensed */
+      np++;
+    }
+  /* the ADC that reaches most of them (an analog one: not S/PDIF's) */
+  for (k = 0; k < wcount; k++) {
+    struct w * x = &wd[k];
+    struct path p;
+    int n = 0;
+    if (x->type != 1 || (x->caps & 0x200)) continue;
+    for (i = 0; i < np; i++) n += shortest(wfirst + k, pins[i], &p);
+    if (n > best) { best = n; adc = wfirst + k; }
+  }
+  if (adc < 0) return;
+  for (i = 0; i < np; i++)
+    if (shortest(adc, pins[i], &ins[nins].p)) { ins[nins].mic = mic[i]; ins[nins].jack = jack[i]; nins++; }
+  for (i = 0; i < nins && in_now < 0; i++) if (!ins[i].jack) in_now = i;   /* the built-in one first */
+  if (in_now < 0 && nins) in_now = 0;
+}
+
+/* the pin's microphone bias (VREF), as Linux's snd_hda_get_default_vref:
+   80%, else 50%, else 100%; none (Hi-Z) if it has no such choice (a
+   built-in or digital microphone often) */
+static unsigned int vref(int pin)
+{
+  unsigned int c = (widget(pin)->pincaps >> 8) & 0xFF;
+  return c & 0x10 ? 4 : c & 0x02 ? 1 : c & 0x20 ? 5 : 0;
+}
+
+/* an input's path set: powered, its inputs selected and unmuted at 0 dB,
+   a mixer's others muted; the pin's input on, its bias, its boost
+   (a pin's input amplifier) at +20 dB or the most it has */
+static void in_set(int i)
+{
+  const struct path * p = &ins[i].p;
+  int j, k, pin = p->node[p->n - 1];
+  struct w * x;
+  for (j = 0; j < p->n; j++) {
+    int nid = p->node[j];
+    x = widget(nid);
+    if (x->caps & 0x400) verb(nid, 0x705, 0);
+    if (j + 1 < p->n) {
+      if (x->type == 2) {
+        if (x->caps & 2) for (k = 0; k < x->nconn; k++) amp(nid, 0, k, k == p->sel[j]);
+      } else {
+        if (x->nconn > 1) verb(nid, 0x701, (unsigned int)p->sel[j]);
+        if (x->caps & 2) amp(nid, 0, p->sel[j], 1);
+      }
+      if ((x->caps & 4) && j > 0) amp(nid, 1, 0, 1);
+    }
+  }
+  x = widget(pin);
+  verb(pin, 0x707, 0x20 | vref(pin));
+  if (x->caps & 2) {
+    unsigned int c = x->inamp, steps = (c >> 8) & 0x7F, size = ((c >> 16) & 0x7F) + 1, g = (c & 0x7F) + 80 / size;
+    if (g > steps) g = steps;
+    verb(pin, 0x3, 0x7000 | g);
+  }
+}
+
 /* the codecs asked, their vendor and device (10ec0269), for sound/1's
    card (hwsupport: what the machine's sound is): each controller's
    codecs tried in turn, the one driven last */
@@ -346,11 +472,16 @@ static int setup_codec(char * what, int len)
   }
   for (k = 0; k < 256; k++)                     /* every DAC an output has: on the stream, channel 0 */
     if (dac_used[k]) { verb(k, 0x706, STREAM_TAG << 4); verb(k, 0x2, FORMAT); }
+  find_inputs();
   {
     int at = snprintf(what, (size_t)len, "HD Audio, codec %04x:%04x:", vid >> 16, vid & 0xFFFF);
     for (i = 0; i < nouts && at < len; i++)
       at += snprintf(what + at, (size_t)(len - at), "%s %s %02x (DAC %02x)", i ? "," : "", devname[outs[i].dev],
                      outs[i].p.node[0], outs[i].p.node[outs[i].p.n - 1]);
+    for (i = 0; i < nins && at < len; i++)
+      at += snprintf(what + at, (size_t)(len - at), "%s %s %02x", i ? "," : ";", ins[i].mic ? (ins[i].jack ? "mic jack" : "microphone") : "line in",
+                     ins[i].p.node[ins[i].p.n - 1]);
+    if (nins && at < len) snprintf(what + at, (size_t)(len - at), " (ADC %02x)", adc);
   }
   return 1;
 }
@@ -358,7 +489,31 @@ static int setup_codec(char * what, int len)
 /* ---- the controller and its stream ---- */
 
 static void stream_start(void);
+static void sd_run(int s, unsigned long list, int nbuf, int tag);
 
+/* the input stream (the first input stream descriptor): NIBUF buffers of
+   HDA_FRAMES, cyclic, run only while soundd records; its position says
+   which ones the controller has filled. 16 (743 ms): the thread that
+   takes them is also hda_tick's, which a widget dump holds a while, and
+   under QEMU on a loaded host it was 159 ms late; with 4 (186 ms) a
+   later look found the position gone round, four buffers lost */
+#define NIBUF 16
+#define IN_TAG 2                                /* (its own tag: not the output's) */
+static int sdi = -1;
+static unsigned char * ibufs;
+static unsigned long ibufs_phys;
+static int in_running, in_next, in_peak, in_says;
+static int in_taken;                            /* buffers taken in the last 5 s (about 108 at 44.1 kHz) */
+static long in_looked, in_gap;                  /* when the input was last looked at; the longest gap (ms) */
+static int in_total;                            /* buffers taken in this recording */
+static long in_began, in_gap_all;               /* when it began; its longest gap */
+
+static long ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+}
 
 
 /* Intel's controllers from Skylake on (Gemini Lake's 3198 among them):
@@ -510,31 +665,127 @@ int hda_open(char * what, int len)
   iss = (r16(0x00) >> 8) & 0xF;
   sd = 0x80 + iss * 0x20;                       /* the first output stream */
   stream_start();
+  /* the input's buffers and their list, if the codec has an input and the
+     controller an input stream */
+  if (nins && iss > 0 && (ibufs = mynos_dmaAlloc((NIBUF * BUF_BYTES + PAGE + PAGE - 1) / PAGE, &ibufs_phys))) {
+    unsigned int * ibdl = (unsigned int *)(ibufs + NIBUF * BUF_BYTES);
+    for (i = 0; i < NIBUF; i++) {
+      unsigned long long a = ibufs_phys + (unsigned long)i * BUF_BYTES;
+      ibdl[4 * i] = (unsigned int)a;
+      ibdl[4 * i + 1] = (unsigned int)(a >> 32);
+      ibdl[4 * i + 2] = BUF_BYTES;
+      ibdl[4 * i + 3] = 0;
+    }
+    sdi = 0x80;                                 /* the first input stream */
+    in_set(in_now);
+  } else if (nins) {
+    mynos_log("soundd: HD Audio: %s: no recording\n", iss ? "no DMA memory for the input" : "the controller has no input stream");
+    nins = 0;
+  }
   hda_tick();
   return 1;
 }
 
-/* the stream: reset, set up (our buffers' list), run */
-static void stream_start(void)
+/* a stream descriptor: stopped, reset, set up (a list of nbuf buffers of
+   BUF_BYTES at list, its tag), run */
+static void sd_run(int s, unsigned long list, int nbuf, int tag)
 {
   int i;
-  w8(sd, r8(sd) & ~2u);                         /* stopped first: RUN 0, read back 0 */
-  for (i = 0; i < 100 && (r8(sd) & 2); i++) mynos_sleep(100);
-  w8(sd, r8(sd) | 1);                           /* SRST */
-  for (i = 0; i < 100 && !(r8(sd) & 1); i++) mynos_sleep(100);
-  w8(sd, r8(sd) & ~1u);
-  for (i = 0; i < 100 && (r8(sd) & 1); i++) mynos_sleep(100);
-  w32(sd, (r32(sd) & ~0xF00000u) | STREAM_TAG << 20);   /* the stream's tag (a 32-bit write, as Linux) */
-  w32(sd + 0x08, NBUF * BUF_BYTES);             /* CBL */
-  w16(sd + 0x0C, NBUF - 1);                     /* LVI */
-  w16(sd + 0x12, FORMAT);
-  w32(sd + 0x18, (unsigned int)(bufs_phys + NBUF * BUF_BYTES));
-  w32(sd + 0x1C, (unsigned int)((unsigned long long)(bufs_phys + NBUF * BUF_BYTES) >> 32));
-  w8(sd + 3, 0x1C);                             /* (its status bits cleared) */
-  w32(0x38, r32(0x38) & ~(1u << (sd - 0x80) / 0x20));   /* SSYNC: ours not held */
+  w8(s, r8(s) & ~2u);                           /* stopped first: RUN 0, read back 0 */
+  for (i = 0; i < 100 && (r8(s) & 2); i++) mynos_sleep(100);
+  w8(s, r8(s) | 1);                             /* SRST */
+  for (i = 0; i < 100 && !(r8(s) & 1); i++) mynos_sleep(100);
+  w8(s, r8(s) & ~1u);
+  for (i = 0; i < 100 && (r8(s) & 1); i++) mynos_sleep(100);
+  w32(s, (r32(s) & ~0xF00000u) | (unsigned int)tag << 20);   /* the stream's tag (a 32-bit write, as Linux) */
+  w32(s + 0x08, (unsigned int)(nbuf * BUF_BYTES));   /* CBL */
+  w16(s + 0x0C, (unsigned int)(nbuf - 1));      /* LVI */
+  w16(s + 0x12, FORMAT);
+  w32(s + 0x18, (unsigned int)list);
+  w32(s + 0x1C, (unsigned int)((unsigned long long)list >> 32));
+  w8(s + 3, 0x1C);                              /* (its status bits cleared) */
+  w32(0x38, r32(0x38) & ~(1u << (s - 0x80) / 0x20));   /* SSYNC: ours not held */
   __sync_synchronize();
-  w8(sd, r8(sd) | 2);                           /* RUN */
+  w8(s, r8(s) | 2);                             /* RUN */
 }
+
+/* the output stream: run for ever */
+static void stream_start(void) { sd_run(sd, bufs_phys + NBUF * BUF_BYTES, NBUF, STREAM_TAG); }
+
+/* ---- recording ---- */
+
+int hda_has_input(void) { return sdi >= 0 && nins > 0; }
+
+/* the input converter on the input stream, the stream run */
+static int rec_start(void)
+{
+  if (!hda_has_input()) return -1;
+  in_set(in_now);
+  verb(adc, 0x2, FORMAT);
+  verb(adc, 0x706, IN_TAG << 4);
+  memset(ibufs, 0, NIBUF * BUF_BYTES);
+  __sync_synchronize();
+  in_next = 0; in_peak = 0; in_says = 0; in_taken = 0; in_gap = 0; in_looked = ms();
+  in_total = 0; in_gap_all = 0; in_began = in_looked;
+  sd_run(sdi, ibufs_phys + NIBUF * BUF_BYTES, NIBUF, IN_TAG);
+  in_running = 1;
+  return 0;
+}
+
+int hda_rec_start(void) { int v; pthread_mutex_lock(&hlock); v = rec_start(); pthread_mutex_unlock(&hlock); return v; }
+
+int hda_rec_stop(void)
+{
+  int i;
+  pthread_mutex_lock(&hlock);
+  if (in_running) {
+    in_running = 0;
+    w8(sdi, r8(sdi) & ~2u);
+    for (i = 0; i < 100 && (r8(sdi) & 2); i++) mynos_sleep(100);
+    verb(adc, 0x706, 0);                        /* (the converter on no stream) */
+    {
+      long d = ms() - in_began;
+      mynos_log("soundd: HD Audio: the recording stopped: %d buffers taken in %ld ms (%ld in that time), looked at %ld ms apart at most\n",
+                in_total, d, d * 44100 / 1000 / HDA_FRAMES, in_gap_all);
+    }
+  }
+  pthread_mutex_unlock(&hlock);
+  return 0;
+}
+
+/* the next buffer the controller has filled, or -1. Its position counts
+   what came over the link, some of which may still be in the stream's
+   FIFO: the buffer it has just left is taken once the position is past
+   the FIFO's size into the next one */
+int hda_recorded(void)
+{
+  unsigned int pos, fifo;
+  int h, b, i;
+  const short * s;
+  if (!in_running) return -1;
+  {
+    long t = ms();
+    if (t - in_looked > in_gap) in_gap = t - in_looked;
+    if (t - in_looked > in_gap_all) in_gap_all = t - in_looked;
+    in_looked = t;
+  }
+  pos = r32(sdi + 0x04);
+  if (pos >= NIBUF * BUF_BYTES) return -1;
+  h = (int)(pos / BUF_BYTES);
+  if (h == in_next) return -1;
+  fifo = r16(sdi + 0x10) + 64;
+  if (h == (in_next + 1) % NIBUF && pos % BUF_BYTES < fifo) return -1;
+  b = in_next;
+  in_next = (in_next + 1) % NIBUF;
+  in_taken++;
+  in_total++;
+  __sync_synchronize();
+  s = (const short *)(ibufs + (unsigned long)b * BUF_BYTES);
+  for (i = 0; i < HDA_FRAMES * 2; i += 3) { int v = s[i] < 0 ? -s[i] : s[i]; if (v > in_peak) in_peak = v; }
+  return b;
+}
+
+const short * hda_rec_buffer(int b) { return (const short *)(ibufs + (unsigned long)b * BUF_BYTES); }
 
 int hda_current(void)
 {
@@ -571,6 +822,10 @@ static void report(const char * when)
             r32(0x08), (sd - 0x80) / 0x20, r32(sd) & 0xFFFFFF, r8(sd + 3), lp0, lp1, r16(sd + 0x10), r32(0x38),
             wc0, wc1, pci_read32(pbus, pdev, pfn, 4) >> 16, pci_read32(pbus, pdev, pfn, 0x54), r32(0x24),
             r32(0x1040), r8(0x104A), mlcap >= 0 ? r32(mlcap + 0x44) : 0, ppcap >= 0 ? r32(ppcap + 4) : 0);
+  if (sdi >= 0)
+    mynos_log("soundd:   input stream: CTL %06x STS %02x LPIB %u, %s; pin %02x control %02x, ADC %02x stream %02x\n", r32(sdi) & 0xFFFFFF, r8(sdi + 3),
+              r32(sdi + 4), in_running ? "recording" : "stopped", ins[in_now].p.node[ins[in_now].p.n - 1],
+              verb(ins[in_now].p.node[ins[in_now].p.n - 1], 0xF07, 0) & 0xFF, adc, verb(adc, 0xF06, 0) & 0xFF);
   mynos_log("soundd:   function group power %02x, stream format %04x; GPIO data %02x mask %02x direction %02x; coefficients 03 %04x 0e %04x 1d %04x 6c %04x\n",
             verb(afg, 0xF05, 0) & 0xFF, r16(sd + 0x12), verb(afg, 0xF15, 0) & 0xFF, verb(afg, 0xF16, 0) & 0xFF, verb(afg, 0xF17, 0) & 0xFF,
             realtek ? coef_get(0x03) : 0, realtek ? coef_get(0x0e) : 0, realtek ? coef_get(0x1d) : 0, realtek ? coef_get(0x6c) : 0);
@@ -660,7 +915,29 @@ static void verbs_file(void)
   dumped = 0;
 }
 
-void hda_tick(void)
+/* a microphone jack's presence, every half second: plugged in, the
+   recording from it; else from the built-in microphone (the codec's
+   path switched, the stream goes on) */
+static void mic_jack(void)
+{
+  int i, j = -1, b = -1, now;
+  unsigned int pin;
+  for (i = 0; i < nins; i++) { if (ins[i].jack && j < 0) j = i; if (!ins[i].jack && b < 0) b = i; }
+  if (j < 0 || b < 0) return;
+  pin = (unsigned int)ins[j].p.node[ins[j].p.n - 1];
+  if (widget((int)pin)->pincaps & 2) verb((int)pin, 0x709, 0);
+  now = (verb((int)pin, 0xF09, 0) >> 31) & 1;
+  if (now == mic_was) return;
+  mic_was = now;
+  in_now = now ? j : b;
+  in_set(in_now);
+  mynos_log("soundd: microphone jack %s\n", now ? "plugged in: recording from it" : "out: the built-in microphone");
+}
+
+static void tick(void);
+void hda_tick(void) { pthread_mutex_lock(&hlock); tick(); pthread_mutex_unlock(&hlock); }
+
+static void tick(void)
 {
   static int ticks, plugged = -1, reports;
   int now, i;
@@ -680,7 +957,14 @@ void hda_tick(void)
     stream_start();
     plugged = -1;
     verbs_sum = 0;
+    if (in_running) { in_running = 0; if (rec_start() < 0) mynos_log("soundd: HD Audio: the recording not started again\n"); }
   }
+  if (in_running && ticks % 500 == 1 && in_says++ > 0) {   /* (every 5 s while it records: how loud) */
+    mynos_log("soundd: HD Audio: sound in from pin %02x in the last 5 s, peak %d; %d buffers taken, looked at %ld ms apart at most\n",
+              ins[in_now].p.node[ins[in_now].p.n - 1], in_peak, in_taken, in_gap);
+    in_peak = 0; in_taken = 0; in_gap = 0;
+  }
+  mic_jack();
   if (reports < 2 && (ticks == 1 + 50 * 4 || ticks == 1 + 50 * 60)) {   /* at 2 s and 30 s */
     reports++;
     report(reports == 1 ? "at 2 s" : "at 30 s");
@@ -711,4 +995,9 @@ int hda_codecs(unsigned int * out, int max) { (void)out; (void)max; return 0; }
 int hda_current(void) { return -1; }
 void hda_put(int h, const short * pcm) { (void)h; (void)pcm; }
 void hda_tick(void) {}
+int hda_has_input(void) { return 0; }
+int hda_rec_start(void) { return -1; }
+int hda_rec_stop(void) { return 0; }
+int hda_recorded(void) { return -1; }
+const short * hda_rec_buffer(int b) { (void)b; return NULL; }
 #endif

@@ -43,7 +43,7 @@ pci 03.80    display  unknown     -        Display controller
 pci 04       sound    unknown     -        Multimedia controller
 pci 04.00    other    unknown     -        Video device
 pci 04.01    sound    unsupported -        Audio device (AC'97) | no AC'97 driver
-pci 04.03    sound    partial     soundd   HD Audio controller | soundd: the first controller with an analog codec, to the speaker and the headphones (the jack sensed); no recording, no HDMI sound: mynos-gx3x.13
+pci 04.03    sound    partial     soundd   HD Audio controller | soundd: the first controller with an analog codec, to the speaker and the headphones (the jack sensed); its microphone, built in or the jack's (mynos-y4eq); no HDMI sound: mynos-gx3x.13
 pci 05       other    internal    -        Memory controller
 pci 06       other    internal    -        Bridge
 pci 06.00    other    internal    -        Host bridge

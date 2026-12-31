@@ -134,10 +134,14 @@ case $card in
     # (its input, the host's own microphone, only when asked: MIC)
     virtio) snddev="-device virtio-sound-pci,audiodev=snd,streams=$([ -n "${MIC:-}" ] && echo 2 || echo 1)" ;;
     # a PC's Intel HD Audio and a codec with a line out (soundd's hda.c:
-    # the Y11's kind, mynos-gx3x.13)
-    hda) snddev="-device ich9-intel-hda -device hda-output,audiodev=snd" ;;
+    # the Y11's kind, mynos-gx3x.13); with MIC, one with a speaker and a
+    # microphone (hda-micro: a laptop's kind, mynos-y4eq), its transfers
+    # by the audio backend's calls, not QEMU's timer (use-timer=off): with
+    # the timer, every millisecond, an emulated processor (no KVM) was
+    # held up, the guest seconds behind, a 3 s recording taking 14
+    hda) snddev="-device ich9-intel-hda -device $([ -n "${MIC:-}" ] && echo hda-micro,use-timer=off || echo hda-output),audiodev=snd" ;;
     *) snddev="-device sb16,audiodev=snd"
-       [ -z "${MIC:-}" ] || echo "run-qemu.sh: MIC needs a virtio sound card (the x86-64 or AArch64, or SOUNDCARD=virtio): no microphone" >&2 ;;
+       [ -z "${MIC:-}" ] || echo "run-qemu.sh: MIC needs a virtio or HD Audio sound card (the x86-64 or AArch64, or SOUNDCARD=virtio, hda): no microphone" >&2 ;;
 esac
 audio=
 case ${SOUND:-} in

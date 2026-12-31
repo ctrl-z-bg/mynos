@@ -769,6 +769,18 @@ let truncate f size =
   end else if size > f.size then (f.size <- size; touch f);
   new_version f
 
+(* the indexes of the large directories (below, index_of), by inode *)
+type index = {
+  places : (string, int * int) Hashtbl.t;   (* a name: its block on the disk, its inode *)
+  mutable blocks : int array;               (* the directory's, in order *)
+  mutable room : int array;                 (* in each: no entry has more than this free *)
+  mutable bytes : int;                      (* the directory's size when it was made: another, and it is made again *)
+  whole : bool;                             (* false: not to be kept in memory, read it *)
+  mutable asked : int;                      (* the last time *)
+}
+let indexes : (int, index) Hashtbl.t = Hashtbl.create 16
+let drop_index d = Hashtbl.remove indexes d.ino
+
 (* a file with no name and no descriptor: its inode, then its blocks *)
 let destroy f =
   let gone =
@@ -784,6 +796,7 @@ let destroy f =
   Hashtbl.remove changed f.ino;
   Hashtbl.remove inodes f.ino;
   Hashtbl.remove idents f.ino;
+  drop_index f;                             (* (its number will be another's) *)
   write_inode ~deleted:true f;
   List.iter give_block gone;
   (* (its extended attributes, that files may share: a count of them) *)
@@ -831,6 +844,88 @@ let entries_of d b f =
 let scan d f =
   blocks_of d (fun _ b -> entries_of d b (fun i _ _ ino n -> if ino = 0 then None else f ino (Bytes.sub_string b (i + 8) n)))
 
+let room n = (8 + n + 3) land lnot 3        (* an entry's, its name of n bytes *)
+(* the free bytes after an entry's name, or a free entry's *)
+let free_in len ino n = if ino = 0 then len else len - room n
+
+(* THE INDEX of a directory of two blocks or more, in memory: where each name
+   is, and how much room each block has. Without it a name that is not there,
+   and so each new one, is all the directory read: 5.5 ms a file at 12000
+   names (mynos-h57l). Whoever changes a directory's blocks changes it, or
+   drops it: anything that goes wrong in between, and a directory that is not
+   as it should be (a block that cannot be read, a name twice), is read as if
+   there were no index. All of them together have most_names names at most
+   (about 110 bytes each, 70 on 32 bits), the one not asked for longest goes *)
+let most_names = 40000
+let asking = ref 0
+let rec fit d =
+  if Hashtbl.fold (fun _ x n -> n + Hashtbl.length x.places) indexes 0 > most_names || Hashtbl.length indexes > 64 then begin
+    let ino, _ = Hashtbl.fold (fun ino x (_, t as l) -> if x.asked < t then (ino, x.asked) else l) indexes (0, max_int) in
+    Hashtbl.remove indexes ino;             (* (d's own, if it alone is too large: then it is read) *)
+    if ino <> d.ino then fit d
+  end
+let index_of d =
+  if d.kind <> Dir || d.size < 2 * block_size || !stopped then None
+  else begin
+    incr asking;
+    let x = match Hashtbl.find_opt indexes d.ino with
+      | Some x when x.bytes = d.size -> x
+      | _ ->
+        let places = Hashtbl.create 256 and blocks = ref [] and rooms = ref [] in
+        let whole = match blocks_of d (fun at b ->
+            let most = ref 0 in
+            let no = entries_of d b (fun i _ len ino n ->
+                most := max !most (free_in len ino n);
+                if ino = 0 then None
+                else begin
+                  let name = Bytes.sub_string b (i + 8) n in
+                  if Hashtbl.mem places name || Hashtbl.length places >= most_names then Some ()
+                  else (Hashtbl.replace places name (at, ino); None)
+                end) in
+            blocks := at :: !blocks; rooms := !most :: !rooms;
+            no) with
+        | no -> no = None
+        | exception _ -> false in
+        if not whole then Hashtbl.reset places;
+        let array l = if whole then Array.of_list (List.rev l) else [||] in
+        let x = { places; blocks = array !blocks; room = array !rooms; bytes = d.size; whole; asked = 0 } in
+        Hashtbl.replace indexes d.ino x;
+        x.asked <- !asking;
+        fit d;
+        x in
+    x.asked <- !asking;
+    if x.whole then Some x else None
+  end
+
+let place_of x at =
+  let rec go n = if x.blocks.(n) = at then n else go (n + 1) in
+  go 0
+
+(* f changes d's blocks, and its index: if it fails, no index *)
+let or_no_index d f = try f () with e -> drop_index d; raise e
+
+(* EXT2FS_CHECK (tests/ext2): each index compared with its directory after
+   each change (one change in 16 for the large ones) *)
+let checking = Sys.getenv_opt "EXT2FS_CHECK" <> None
+let checked = ref 0
+let check_index d =
+  if checking then match Hashtbl.find_opt indexes d.ino with
+    | Some x when x.whole && x.bytes = d.size && (incr checked; Array.length x.blocks < 8 || !checked land 15 = 0) ->
+      let n = ref 0 and k = ref 0 in
+      let wrong what = Mynos.log (Printf.sprintf "ext2fs: CHECK: directory %d: the index's %s are not the disk's\n" d.ino what) in
+      ignore (blocks_of d (fun at b ->
+          if !k >= Array.length x.blocks || x.blocks.(!k) <> at then wrong "blocks"
+          else ignore (entries_of d b (fun i _ len ino l ->
+              if free_in len ino l > x.room.(!k) then wrong "rooms";
+              if ino <> 0 then begin
+                incr n;
+                if Hashtbl.find_opt x.places (Bytes.sub_string b (i + 8) l) <> Some (at, ino) then wrong "names"
+              end;
+              None));
+          incr k; None));
+      if !k <> Array.length x.blocks || !n <> Hashtbl.length x.places then wrong "counts"
+    | _ -> ()
+
 let root = 2
 
 (* the names found last, (directory, name) -> inode: a file is asked for
@@ -845,7 +940,9 @@ let named d name =
   match Hashtbl.find_opt names (d.ino, name) with
   | Some ino -> Some ino
   | None ->
-    let found = scan d (fun ino n -> if n = name then Some ino else None) in
+    let found = match index_of d with
+      | Some x -> Option.map snd (Hashtbl.find_opt x.places name)
+      | None -> scan d (fun ino n -> if n = name then Some ino else None) in
     Option.iter (remember d name) found;
     found
 
@@ -948,8 +1045,6 @@ let list path =
 
 (* ---- the directories changed ---- *)
 
-let room n = (8 + n + 3) land lnot 3        (* an entry's, its name of n bytes *)
-
 (* the kind beside the name, if this disk has it there *)
 let kind_byte f =
   if incompat land 0x2 = 0 then 0
@@ -971,55 +1066,91 @@ let unindex d =
 let add_name d name f =
   unindex d;
   let need = room (String.length name) in
-  let put = blocks_of d (fun at b ->
-      entries_of d b (fun i _ len ino n ->
-          let used = if ino = 0 then 0 else room n in
-          if len - used < need then None
-          else begin
-            put_entry b (i + used) (len - used) f name;
-            (* (the entry before is made shorter last: until then nothing
-               leads to the new one. Both may be in one sector) *)
-            if used > 0 then begin
-              if (i + 4) / Block.sector <> (i + used) / Block.sector
-              || (i + used + need - 1) / Block.sector <> (i + 4) / Block.sector then write_blocks at b;
-              set_u16 b (i + 4) used
-            end;
-            write_blocks at b;
-            Some ()
-          end)) in
-  (match put with
-   | Some () -> ()
-   | None ->
-     let at, _ = block_for d (d.size / block_size) in
-     let b = Bytes.make block_size '\000' in
-     put_entry b 0 block_size f name;
-     flush_bitmaps ();
-     write_blocks at b;
-     write_tables ();
-     d.size <- d.size + block_size;
-     write_inode d);
+  let index = index_of d in
+  let most = ref 0 in                        (* (the largest room seen in the block) *)
+  let into at b =
+    most := 0;
+    entries_of d b (fun i _ len ino n ->
+        let used = if ino = 0 then 0 else room n in
+        most := max !most (len - used);
+        if len - used < need then None
+        else begin
+          put_entry b (i + used) (len - used) f name;
+          (* (the entry before is made shorter last: until then nothing
+             leads to the new one. Both may be in one sector) *)
+          if used > 0 then begin
+            if (i + 4) / Block.sector <> (i + used) / Block.sector
+            || (i + used + need - 1) / Block.sector <> (i + 4) / Block.sector then write_blocks at b;
+            set_u16 b (i + 4) used
+          end;
+          write_blocks at b;
+          Some ()
+        end) in
+  or_no_index d (fun () ->
+      let put = match index with
+        | None -> blocks_of d into
+        | Some x ->
+          let rec go n =
+            if n = Array.length x.blocks then None
+            else if x.room.(n) < need then go (n + 1)
+            else
+              let at = x.blocks.(n) in
+              match into at (read_blocks at 1) with
+              | Some () -> Hashtbl.replace x.places name (at, f.ino); Some ()
+              | None -> x.room.(n) <- !most; go (n + 1) in
+          go 0 in
+      match put with
+      | Some () -> ()
+      | None ->
+        let at, _ = block_for d (d.size / block_size) in
+        let b = Bytes.make block_size '\000' in
+        put_entry b 0 block_size f name;
+        flush_bitmaps ();
+        write_blocks at b;
+        write_tables ();
+        d.size <- d.size + block_size;
+        write_inode d;
+        Option.iter (fun x ->
+            Hashtbl.replace x.places name (at, f.ino);
+            x.blocks <- Array.append x.blocks [| at |];
+            x.room <- Array.append x.room [| block_size - need |];
+            x.bytes <- d.size;
+            fit d) index);
+  check_index d;
   remember d name f.ino;
   touch d
 
-(* f where the entry is: its block, its bytes, its place and the one before *)
-let at_name d name f =
-  match blocks_of d (fun at b ->
-      entries_of d b (fun i before len ino n ->
-          if ino <> 0 && n = String.length name && Bytes.sub_string b (i + 8) n = name then Some (at, b, i, before, len) else None)) with
+(* f where the entry is: its bytes' block, its place, the one before, its
+   length; then what the index has of it from now on (None: it is gone) *)
+let at_name d name f now =
+  let here at b = entries_of d b (fun i before len ino n ->
+      if ino <> 0 && n = String.length name && Bytes.sub_string b (i + 8) n = name then Some (at, b, i, before, len) else None) in
+  let index = index_of d in
+  let found = match index with
+    | None -> blocks_of d here
+    | Some x -> Option.bind (Hashtbl.find_opt x.places name) (fun (at, _) -> here at (read_blocks at 1)) in
+  match found with
   | None -> Fs.fail Fs.not_found
-  | Some (at, b, i, before, len) -> f b i before len; write_blocks at b
+  | Some (at, b, i, before, len) ->
+    or_no_index d (fun () ->
+        f b i before len;
+        write_blocks at b;
+        Option.iter (fun x -> match now with
+            | Some ino -> Hashtbl.replace x.places name (at, ino)
+            | None -> Hashtbl.remove x.places name; x.room.(place_of x at) <- block_size) index);
+    check_index d
 
 let take_name d name =
   unindex d;
   at_name d name (fun b i before len ->
-      if before >= 0 then set_u16 b (before + 4) (u16 b (before + 4) + len) else set_u32 b i 0);
+      if before >= 0 then set_u16 b (before + 4) (u16 b (before + 4) + len) else set_u32 b i 0) None;
   Hashtbl.remove names (d.ino, name);
   touch d
 
 (* the name is another file's from now on: one sector written, it is the old
    one's or the new one's *)
 let give_name d name f =
-  at_name d name (fun b i _ _ -> set_u32 b i f.ino; set_u8 b (i + 7) (kind_byte f));
+  at_name d name (fun b i _ _ -> set_u32 b i f.ino; set_u8 b (i + 7) (kind_byte f)) (Some f.ino);
   remember d name f.ino;
   touch d
 
@@ -1089,7 +1220,7 @@ let make ?(text = "") d name mode =
 let empty f = scan f (fun _ n -> if n = "." || n = ".." then None else Some ()) = None
 
 (* a folder that goes: what is remembered of the names in it *)
-let forget_names f = Hashtbl.filter_map_inplace (fun (i, _) x -> if i = f.ino then None else Some x) names
+let forget_names f = drop_index f; Hashtbl.filter_map_inplace (fun (i, _) x -> if i = f.ino then None else Some x) names
 
 let remove path ~want_dir =
   let d, name = parent path in
@@ -1159,7 +1290,7 @@ let rename path target =
     (match there with Some _ -> give_name d2 name2 f | None -> add_name d2 name2 f);
     take_name d name;
     if f.kind = Dir && d != d2 then begin
-      at_name f ".." (fun b i _ _ -> set_u32 b i d2.ino);
+      at_name f ".." (fun b i _ _ -> set_u32 b i d2.ino) (Some d2.ino);
       remember f ".." d2.ino;
       d2.links <- d2.links + 1; write_inode d2;
       d.links <- max 2 (d.links - 1); write_inode d

@@ -4440,7 +4440,9 @@ static void thread_signals(void)
     check("  a pipe's stream under a flood of signals: every byte, in order", ts_stream() && ts_stream_eintr > 0);
     a.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGUSR1, &a, NULL);
-    check("  the same with SA_RESTART: no read cut short", ts_stream() && ts_stream_eintr == 0 && ts_hits > 100);
+    /* (on one processor a signal a millisecond or so, and a fast machine is
+       through in 100 ms: 83 to 94 seen on the i386) */
+    check("  the same with SA_RESTART: no read cut short", ts_stream() && ts_stream_eintr == 0 && ts_hits > 20);
     a.sa_flags = SA_SIGINFO;
     sigaction(SIGUSR1, &a, NULL);
 

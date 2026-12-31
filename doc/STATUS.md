@@ -6167,6 +6167,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 and i386): its tabs, address bar and suggestions at the GUI scale of Settings, the page untouched (mynos-pl2x); private
   windows, Ctrl-Shift-N, the window's menu or `ariadne --private`: no cookies nor history kept (mynos-v4g7). Installed and tried on
   the three. The bytecode needs a runtime of 2.1 with the users' and floats' primitives (as the Pis' next 2de78d5d).
+- **2026-12-30** — DOSBox-X goes to the full screen (mynos-7wqy.63): `dosbox-x` 0.84.3nb17 took a screen's size that it did not know, -1, for
+  65535 and drew past its surface; and its picture is now enlarged, there and in a window made larger. Published for the three
+  processors (Cesare's yes; mynos-packages 49c2f52). No change to the system or to SDL.
+- **2026-12-30** — Published on Cesare's yes, once the round on 91ef01d4 was clean (mynos-packages 4bcad74, release pkgsrc-2.1, 57 archives):
+  `SDL3` 3.4.16nb1 (its programs open in X's session), `vice` 3.10nb7 (`vice-roms`), and Doom, VICE and their libraries for the i386 and
+  AArch64 too, eleven of X's among them. `swi-prolog-lite` for the i386 is built (inside MyNOX) and tried, not published; AArch64's is being built, emulated.
+- **2026-12-30** — Emacs (`emacs30-nox11`, and `emacs30` with X), Perl and SWI-Prolog built inside MyNOX i386 (mynos-7wqy.67), the versions
+  published for the x86-64; pkgsrc's Emacs without GMP, whatever the build machine has. Published with
+  their libraries, 12 packages (Cesare's yes; mynos-packages 7b79090); the AArch64's are being built.
+- **2026-12-31** — (branch `ext2-index`) ext2fs keeps the names of a folder of two blocks or more in memory, and the room of each
+  of its blocks (mynos-h57l): a file made costs the same in any folder, 1.2 to 1.4 ms at 1000 as at 12000 names (x86-64, KVM; 5.5 at
+  12000 before), a name not there 0.02 (2.3). Nothing changes on the disk. tests/ext2: the part `many`, a folder of 1500 names
+  changed in every way; `EXT2FS_CHECK=1` compares each index with its folder.
 - **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
   used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
   1.25, not published yet.

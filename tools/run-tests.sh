@@ -508,14 +508,14 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1 system" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 programs save savefat shaky"; do
+        for p in "1k disk posix fence held1 system" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 many programs save savefat shaky"; do
             ( for i in $p; do
                   v=${VIRTIO:-}; case $i in disk|unread|shaky|held*) v= ;; esac    # (about the driver: ata on a PC)
                   VIRTIO=$v OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true
               done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 unread shaky save savefat system; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -3025,6 +3025,8 @@ sec_record() {
 # without one, nor the i386, whose card is a Sound Blaster)
 if [ -f record/record.byte ] && command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
     tests/sound/record-check.sh >> "$part" 2>&1 || true
+    # the same through a PC's HD Audio, its codec's microphone (mynos-y4eq)
+    [ "${ARCH:-i386}" != x86_64 ] || RECORD_CARD=hda tests/sound/record-check.sh >> "$part" 2>&1 || true
 fi
 }
 
@@ -4463,6 +4465,11 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: posix: only blocks and counts to repair: ok"
     expect "ext2: written, e2fsck finds nothing wrong: ok"
     expect "things read back by Linux's tools as they should be: ok"
+    # a folder of many names, and ext2fs's index of it (mynos-h57l)
+    if grep -a '^ext2: many: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: many: every name where it should be"; else bad "ext2: many: every name where it should be"; fi
+    expect "ext2: many, e2fsck finds nothing wrong: ok"
+    if grep -a "^ext2: many, .* things read back by Linux's tools as they should be: ok" "$log" > /dev/null; then echo "ok    ext2: many: read back by Linux's tools"; else bad "ext2: many: read back by Linux's tools"; fi
+    reject "ext2fs: CHECK"                 # an index is its folder
     expect "ext2: cuts: every disk repaired by e2fsck: ok"
     expect "ext2: cuts: nothing lost of what was written: ok"
     expect "ext2: cuts: only blocks and counts to repair: ok"
@@ -4870,7 +4877,8 @@ if [ -f system/ramdisk.dsk ]; then
     grep -aE '^vtest: (play answered|[0-9]+ shown)' "$log" | tr -d '\r' | sed 's/^/note  /'
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
         of h
-        expect "record-check: ok"
+        expect "record-check: ok (virtio)"
+        [ "${ARCH:-i386}" != x86_64 ] || expect "record-check: ok (hda)"   # (HD Audio's microphone, mynos-y4eq)
     fi
     if wgnet_ok; then                                 # the MyNOS network (lane k)
         of k

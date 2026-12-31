@@ -10,7 +10,8 @@
    over the run's frames; with SYM and sprites masked (zxbeam.asm's
    zbm_work), the clusters drawn while the beam was on their lines, the
    picture's own check (a cluster put off and redrawn in the next frame
-   shows a whole, older picture, which TORN counts). *)
+   shows a whole, older picture, which TORN counts). CONTENTION=0: the
+   Spectrum without its contention (mynos-frmu), to compare. *)
 
 let () =
   let root = Sys.argv.(1) and file = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
@@ -28,6 +29,9 @@ let () =
       let m = Spectrum.create ~spectranet:(rd, keep) ~rom () in
       Spectrum.set_spectranet m true; m
     end in
+  (* CONTENTION=0: the machine without contention (as before mynos-frmu),
+     to compare *)
+  if Sys.getenv_opt "CONTENTION" = Some "0" then Spectrum.set_contention m false;
   if file <> "-" then print_endline ("loaded: " ^ Spectrum.load m file);
   let pairs v = List.filter_map (fun w ->
       match String.index_opt w ':' with
