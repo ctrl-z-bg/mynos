@@ -156,8 +156,10 @@ static void to_context(const struct mynos_fault * r, ucontext_t * u, char * fp)
   g[REG_RDX] = r->rdx; g[REG_RAX] = r->rax; g[REG_RCX] = r->rcx; g[REG_RSP] = r->rsp;
   g[REG_RIP] = r->rip; g[REG_EFL] = r->rflags;
   /* Linux's word: cs, gs, fs, ss, 16 bits each; Wine tells 64-bit code by
-     ss (is_16bit: ss not its own, a WOW64 thread's), mynos-m3mx.19 */
-  g[REG_CSGSFS] = (greg_t)((r->cs & 0xFFFF) | (r->ss & 0xFFFF) << 48);
+     ss (is_16bit: ss not its own, a WOW64 thread's), mynos-m3mx.19. fs:
+     the record's cs word's bits 32-47 (32-bit code's, an LDT's: Wine's
+     WoW64, mynos-m3mx.31) */
+  g[REG_CSGSFS] = (greg_t)((r->cs & 0xFFFF) | (r->cs & 0xFFFF00000000UL) | (r->ss & 0xFFFF) << 48);
   g[REG_ERR] = r->error; g[REG_TRAPNO] = r->number; g[REG_CR2] = r->addr;
   u->uc_mcontext.fpregs = (fpregset_t)fp;
 #elif defined(__aarch64__)
@@ -186,6 +188,10 @@ static void of_context(struct mynos_fault * r, const ucontext_t * u)
   r->rdi = g[REG_RDI]; r->rsi = g[REG_RSI]; r->rbp = g[REG_RBP]; r->rbx = g[REG_RBX];
   r->rdx = g[REG_RDX]; r->rax = g[REG_RAX]; r->rcx = g[REG_RCX]; r->rsp = g[REG_RSP];
   r->rip = g[REG_RIP]; r->rflags = g[REG_EFL];
+  /* cs, fs, ss as the handler left them (Wine's send a 32-bit thread to its
+     64-bit code, and back: mynos-m3mx.31); the kernel checks them */
+  r->cs = (unsigned long)g[REG_CSGSFS] & 0xFFFF00000000FFFFUL;
+  r->ss = ((unsigned long)g[REG_CSGSFS] >> 48) & 0xFFFF;
 #elif defined(__aarch64__)
   const mcontext_t * m = &u->uc_mcontext;
   memcpy(r->x, m->regs, sizeof m->regs);

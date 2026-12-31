@@ -309,9 +309,8 @@ static long l_arch_prctl(long code, long addr)
 {
   if ((code == 0x1001 || code == 0x1002) && (unsigned long)addr >= USER_AREA_END)
     return -1;
-  if (code == 0x1002) {                         /* ARCH_SET_FS */
-    currThread->fs_base = addr;
-    wrmsr(MSR_FS_BASE, addr);
+  if (code == 0x1002) {                         /* ARCH_SET_FS: %fs 0 too (ldt.c) */
+    arch_fs_base(addr);
     return 0;
   }
   if (code == 0x1001) {                         /* ARCH_SET_GS */
@@ -328,6 +327,7 @@ static long l_arch_prctl(long code, long addr)
 }
 
 extern long arch_clone(long flags, long stack, long ptid, long ctid, long tls);
+extern long l_modify_ldt(long func, long ptr, long count);
 
 static const struct call linux_calls[NCALLS] = {
   [0] = { C(_linux_syscall_read) }, [1] = { C(_linux_syscall_write) },
@@ -350,7 +350,7 @@ static const struct call linux_calls[NCALLS] = {
   [102] = { C(_linux_syscall_getuid) }, [104] = { C(_linux_syscall_getuid) },
   [107] = { C(_linux_syscall_getuid) }, [108] = { C(_linux_syscall_getuid) },
   [110] = { C(_linux_syscall_getppid) }, [131] = { C(_linux_syscall_nosignals) },
-  [158] = { C(l_arch_prctl) }, [186] = { C(_linux_syscall_gettid) },
+  [154] = { C(l_modify_ldt) }, [158] = { C(l_arch_prctl) }, [186] = { C(_linux_syscall_gettid) },
   [200] = { C(_linux_syscall_kill) }, [201] = { C(l_time), 1 },
   [202] = { C(l_futex) }, [218] = { C(_linux_syscall_set_tid_address) },
   [228] = { C(_linux_syscall_clock_gettime64) },

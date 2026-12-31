@@ -138,6 +138,11 @@ typedef struct {
                                   doc/decisions/foreign-calls.md; 0, 0: none) */
   uint32_t sigByThread;       /* 1: a signal to one of its threads goes to that
                                  thread, as a fault record (fault.c, native 51's set) */
+  /* x86-64: its LDT (arch/x86_64/ldt.c, Linux's modify_ldt: 32-bit code,
+     Wine's WoW64, mynos-m3mx.31): 8192 entries, made at its first entry;
+     archLdtUsed: one past the highest written. NULL elsewhere */
+  void * archLdt;
+  uint32_t archLdtUsed;
   pid_t sigFrom[NSIGNALS];
   int sigSem;
   /* exec (native 49): the process made ready, whose program this one is
@@ -259,5 +264,12 @@ void freeProcessDescriptor(pid_t pid);
 /* ... and of one stopped (wait4 with WUNTRACED) */
 #define STOP_STATUS(sig) (((sig) << 8) | 0x7F)
 #define SIGSEGV 11
+
+/* x86-64's LDT (arch/x86_64/ldt.c, mynos-m3mx.31): a fork's child's copy,
+   freed at exec and at the end */
+#ifdef ARCH_HAS_LDT
+void arch_ldt_fork(process_descriptor_t * child, process_descriptor_t * parent);
+void arch_ldt_drop(process_descriptor_t * p);
+#endif
 
 #endif

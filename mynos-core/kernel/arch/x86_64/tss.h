@@ -38,6 +38,11 @@ typedef struct {
      is the processor's struct cpu: that MSR always has the running
      thread's (softtaskswitch.c) */
   uint64_t gs_base;
+  /* the segment registers a 32-bit program's code uses (its LDT's: Wine's
+     WoW64, mynos-m3mx.31), kept per thread as Linux keeps them: saved when
+     switched out, loaded again when switched in (softtaskswitch.c); 0 for
+     a 64-bit program, whose FS is fs_base */
+  uint16_t fs_sel, ds_sel, es_sel;
 
   pid_t pid;
   uint32_t justForked;
@@ -100,6 +105,10 @@ typedef struct {
   int32_t recvIntrCh;
   int recvIntr, sigHeld;
 } tss_t;
+
+/* the segment registers per thread, the process's LDT (ldt.c) */
+void arch_segs_switch(tss_t * old, tss_t * new);
+void arch_fs_base(uint64_t base);
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)
 #define THREAD_SET_SPACE(T, P) ((T)->cr3 = (P))

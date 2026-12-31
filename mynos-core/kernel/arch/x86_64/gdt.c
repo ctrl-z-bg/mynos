@@ -29,14 +29,33 @@ struct tss64 {
 /* one per processor (doc/decisions/smp.md) */
 static struct tss64 tss[MAXCPUS] __attribute__((aligned(16)));
 
-static uint64_t gdt[5 + 2 * MAXCPUS] __attribute__((aligned(16))) = {
+static uint64_t gdt[5 + 4 * MAXCPUS] __attribute__((aligned(16))) = {
   0,
   0x00AF9A000000FFFFULL,          /* kernel code, 64 bits */
   0x00CF92000000FFFFULL,          /* kernel data */
   0x00AFFA000000FFFFULL,          /* user code, 64 bits, DPL 3 */
   0x00CFF2000000FFFFULL,          /* user data, DPL 3 */
-  /* then each processor's TSS: 16 bytes, filled in */
+  /* then each processor's TSS: 16 bytes, filled in; then each processor's
+     LDT (16 bytes: the process it runs, ldt.c) */
 };
+#define GDT_LDT_INDEX(id) (5 + 2 * MAXCPUS + 2 * (id))
+
+/* this processor's LDT: [base], 8192 entries (64 KB), or none (base 0).
+   Its own slot in the GDT, written then loaded: the other processors' are
+   theirs (ldt.c, mynos-m3mx.31) */
+void gdt_load_ldt(uint64_t base)
+{
+  uint32_t i = GDT_LDT_INDEX(arch_cpu()->id);
+  uint64_t limit = 8192 * 8 - 1;
+  if (!base) {
+    __asm__ volatile ("lldt %w0" : : "r"(0) : "memory");
+    return;
+  }
+  gdt[i] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x82ULL << 40) |   /* present, LDT */
+           (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
+  gdt[i + 1] = base >> 32;
+  __asm__ volatile ("lldt %w0" : : "r"((uint16_t)(i * 8)) : "memory");
+}
 
 static struct { uint16_t limit; uint64_t base; } __attribute__((packed)) gdtr;
 
