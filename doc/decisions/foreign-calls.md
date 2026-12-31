@@ -63,9 +63,18 @@ calls themselves (some installers and games do); anything else someone
 writes. It is Mach's task emulation, the microkernel's answer, and
 Linux's own Syscall User Dispatch (made for Wine) has the same shape.
 
-A process that has not asked sees nothing new: every MyNOS program, and
-every dynamic program built for MyNOS. Only `ld-mynos` asks, for a program
-whose interpreter is another system's (`ld-musl-*`: a Linux program).
+A process that has not asked sees nothing new, today's paths
+(`linux_calls` included) as they are: every MyNOS program, every dynamic
+program built for MyNOS, Wine (built for MyNOS, its interpreter ours; its
+ntdll enters through `__wine_syscall_dispatcher` by a call, not by a
+`syscall`; and WoW64's planned `int $0x80` entry for `set_thread_area` and
+`modify_ldt`, mynos-m3mx.31, stays the kernel's own for a process without a
+range). Only `ld-mynos` asks, for a program whose interpreter is another
+system's (`ld-musl-*`: a Linux program).
+
+Where the instruction was: `rip - 2` for `syscall`, `sysenter` and
+`int $0x80` (two bytes each); on AArch64 `ELR - 4` (`svc` is four bytes,
+ELR already after it).
 
 ## What changes
 
@@ -100,11 +109,32 @@ code before it jumps to the program.
   answers. To be measured with Bun (mynos-n1kt.3) before anything is made
   faster, and then in the emulator (fewer calls, answers without a round
   trip where it can), not by teaching the kernel which calls are which.
-- **Signals while a call is being answered.** The handler runs on the
-  program's own thread, at the point of its call: a signal for that thread
-  meanwhile waits for the resume, as it does for any record handed
-  (doc/decisions/signals.md; the Wine session's mynos-m3mx.9 and .12 are
-  the code that must agree).
+- **Signals while a call is being answered** (the Wine session's review,
+  2026-12-31). A record handed holds the thread's next signal only until
+  the handler takes it (fault.c: while the record is being handled and not
+  accepted). The emulator must not answer a call in that state: a call
+  that blocks (`futex`, `epoll_pwait2`, `read` on a pipe, `nanosleep`,
+  `ppoll`) would never see a signal, `pthread_kill` would never land, and
+  Bun's runtime, whose collector stops threads with signals, would hang;
+  the kernel's futex waits test the same state and would not be woken
+  either. So the handler **accepts the record first**
+  (`MYNOS_FAULTS_ACCEPT`, as libmynos's signal handlers do as they start),
+  then answers the call as an ordinary call of the C library, under
+  libmynos's ordinary rules: inside it a signal is held and its waits are
+  cut with EINTR, the program's handler runs at the unlock, nested on the
+  foreign record; then the resume with `-EINTR` in the return register,
+  Linux's order.
+- **Restarting.** Code that makes its own calls expects the kernel's
+  `SA_RESTART` (a `read` begun again; `futex`, `nanosleep` with their
+  remaining time): musl's wrappers are not there to do it, so the
+  emulator does, running the call again for a handler with `SA_RESTART`
+  instead of answering `-EINTR`.
+- **Not a signal's record.** A foreign call's record does not mark the
+  thread as handling a signal (`sigRecordAt` is the signals' own): if it
+  did, every signal would wait for as long as the emulated call runs.
+- **Inside a signal handler.** Bun's own handlers make calls themselves,
+  on the alternate stack too: a foreign record on top of a signal's, there,
+  must not be taken for that signal being handled (the checks below).
 - **The kernel's own Linux calls.** Today `x86_syscall` answers some forty
   of Linux's calls itself (`linux_calls`): Linux in the kernel already.
   This mechanism lets them move out to libmynos, one by one, so the
@@ -115,7 +145,11 @@ code before it jumps to the program.
 1. The kernel's part, x86-64, with checks that fail first: a program asks,
    makes a `syscall` from outside its range and gets a record with its
    registers; resumes with a result; one that did not ask is unchanged; a
-   fork keeps the range, a spawn does not.
+   fork keeps the range, a spawn does not; thread A in a foreign
+   `futex` wait or `epoll_pwait2`, thread B's `pthread_kill`: A's handler
+   runs and A's call returns `-EINTR` (or is restarted, with `SA_RESTART`);
+   a foreign call inside a signal handler on `sigaltstack` returns and the
+   handler goes on.
 2. libmynos's Linux emulator, for the calls Bun makes; ld-mynos asks for
    Linux programs. Checked with a program built on Alpine that makes raw
    `syscall`s (files, a thread, a timer).
