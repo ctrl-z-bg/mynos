@@ -1,7 +1,8 @@
 $NetBSD$
 
 MyNOS: no preloader, position-independent programs (ports/wine/patches/wine-mynos.patch
-keyed on wine_mynos, which the Makefile sets).
+keyed on wine_mynos, which the Makefile sets); soundd's sound driver, winesoundd.drv
+(files/winesoundd.drv, copied in by the Makefile; mynos-m3mx.35).
 
 --- configure.orig
 +++ configure
@@ -24,3 +25,11 @@ keyed on wine_mynos, which the Makefile sets).
      ;;
  esac
  
+@@ -23227,6 +23232,7 @@
+ wine_fn_config_makefile dlls/wineps.drv enable_wineps_drv
+ wine_fn_config_makefile dlls/wineps16.drv16 enable_win16
+ wine_fn_config_makefile dlls/winepulse.drv enable_winepulse_drv
++wine_fn_config_makefile dlls/winesoundd.drv enable_winesoundd_drv
+ wine_fn_config_makefile dlls/wineusb.sys enable_wineusb_sys
+ wine_fn_config_makefile dlls/winevulkan enable_winevulkan
+ wine_fn_config_makefile dlls/winewayland.drv enable_winewayland_drv
