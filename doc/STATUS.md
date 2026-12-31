@@ -6170,3 +6170,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — DOSBox-X goes to the full screen (mynos-7wqy.63): `dosbox-x` 0.84.3nb17 took a screen's size that it did not know, -1, for
   65535 and drew past its surface; and its picture is now enlarged, there and in a window made larger. Published for the three
   processors (Cesare's yes; mynos-packages 49c2f52). No change to the system or to SDL.
+- **2026-12-30** — Published on Cesare's yes, once the round on 91ef01d4 was clean (mynos-packages 4bcad74, release pkgsrc-2.1, 57 archives):
+  `SDL3` 3.4.16nb1 (its programs open in X's session), `vice` 3.10nb7 (`vice-roms`), and Doom, VICE and their libraries for the i386 and
+  AArch64 too, eleven of X's among them. `swi-prolog-lite` for the i386 is built (inside MyNOX) and tried, not published; AArch64's is being built, emulated.
