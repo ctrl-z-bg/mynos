@@ -202,6 +202,15 @@
 # frames: 420
 # input: 233:SPACE 237:
 # expect vram: clash df5fc46998b2d831da2767320a43489f
+# scenario: ulaplus
+# on: zx
+# The vase in ULAplus's terracotta (mynos-4zav.10, the owner's colours of
+# 2026-12-31): its red b64900, its bright band db4900; off again when the
+# fight ends (duel_colours).
+# frames: 200
+# input: 20:SPACE 24:
+# expect ulaplus colour: b64900
+# expect ulaplus colour: db4900
 game "Duel Trial" for zx128, msx1, msx2 megarom 128
 
 use "duel"
@@ -241,6 +250,59 @@ proc hint():
 proc hint_off():
     text 6, 7, "                    "
     text 6, 8, "                    "
+
+when zx: const DUEL_ULAPLUS = true
+when msx: const DUEL_ULAPLUS = false
+
+# the duel's colours on the Spectrum (ULAplus, mynos-4zav.10; the owner's,
+# 2026-12-31): the vase's red terracotta, R5 G2 B0 (b64900 shown), its
+# bright band R6 G2 B0 (db4900); the rest the Spectrum's colours as near
+# as ULAplus has them (plain 6, BRIGHT 7; blue 2 and 3). Sixteen, the
+# Spectrum's order, spread over ULAplus's 64: entry e's colour the table's
+# (e's bit 4, BRIGHT's tables) * 8 + e's colour (bits 0-2); FLASH's tables
+# as the others. Off: the mode 0, the Spectrum's colours. A Spectrum
+# without ULAplus ignores the ports: its red stays. In assembly
+when zx: proc duel_colours(on: bool):
+    asm:
+        ld a,{on}
+        or a
+        jr z,.m                 ; (off: the mode 0)
+        ld e,0
+        .l:
+        ld bc,0xBF3B            ; (the register: entry E)
+        out (c),e
+        ld a,e
+        rra
+        and 8                   ; (bit 4: BRIGHT's tables)
+        ld d,a
+        ld a,e
+        and 7
+        or d
+        ld hl,.t
+        add a,l
+        ld l,a
+        adc a,h
+        sub l
+        ld h,a
+        ld a,(hl)
+        ld b,0xFF               ; (its value)
+        out (c),a
+        inc e
+        bit 6,e
+        jr z,.l
+        ld a,1                  ; (the palette on)
+        .m:
+        ld bc,0xBF3B
+        ld e,0x40               ; (the mode register)
+        out (c),e
+        ld b,0xFF
+        out (c),a
+        ret
+        .t:
+        db 0x00,0x02,0x54,0x1A,0xC0,0xC2,0xD8,0xDA
+        db 0x00,0x03,0x58,0x1F,0xE0,0xE3,0xFC,0xFF
+when msx: proc duel_colours(on: bool):
+    pass
 
 proc theseus_falls():
     text 9, 6, "THESEUS FALLS"

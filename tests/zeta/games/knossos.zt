@@ -1510,6 +1510,11 @@ proc hint_off() bank 4:                       # (bank 4: the fight's; the home f
         ld hl,t_HINT_C
         jp txt_lines@1
 
+# the duel's ULAplus colours (mynos-4zav.10): not yet on the 128K, no
+# room (the home 13 bytes, bank 4 19; a procedure in bank 3 takes it from
+# the isometric pictures); the Duel Trial has them
+const DUEL_ULAPLUS = false
+
 proc theseus_falls() bank 0:                  # (bank 0: the home full)
     asm:
         ld a,({&lives})
