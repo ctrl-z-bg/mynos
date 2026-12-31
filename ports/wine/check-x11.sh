@@ -36,6 +36,10 @@
 # APP=PROGRAM: another program in notepad's place, typed into the same way
 # (APP='C:\\windows\\syswow64\\notepad.exe': the 32-bit one, WoW64, with
 # a Wine that has its 32-bit half, 11.0nb3; mynos-m3mx.31).
+# EXTRA=DIR: DIR's files on the disk too, in /home/user/extra (a program and
+# its data for APP: Z:\\home\\user\\extra\\...). KEYS: what is typed into
+# the window instead of "Hello from MyNOS". SOUND=wav:FILE (tools/run-qemu.sh's):
+# the sound card recorded.
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -108,6 +112,7 @@ cc=build/wine-$arch/llvm-mingw/bin/$arch-w64-mingw32-clang
 [ ! -f $w/nd.sh ] || cp $w/nd.sh $r/home/user/
 cp $w/lib/* $r/local/lib/ 2>/dev/null || true
 cp $w/t.sh $r/home/user/
+[ -z "${EXTRA:-}" ] || { mkdir -p $r/home/user/extra; cp -R "$EXTRA"/. $r/home/user/extra/; }
 tools/in-container.sh test tools/ext2-disk.py make $rel/disk.img 1536 $rel/root
 rm -rf "$r"
 qemu=
@@ -157,7 +162,7 @@ click 20 10; sleep 1; click 40 39; sleep 4      # a terminal
 keys 'sh /home/user/t.sh\n'
 sleep 90; shot boot                             # wineboot's window
 sleep $((${FIRST:-300} - 90))
-keys 'Hello from MyNOS'; sleep 3                # into notepad, which has the keys
+keys "${KEYS:-Hello from MyNOS}"; sleep 3       # into notepad (APP), which has the keys
 shot typed
 sleep 20; shot end
 fi
