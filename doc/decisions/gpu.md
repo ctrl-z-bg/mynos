@@ -336,7 +336,7 @@ QEMU has no Intel GPU: tried on the machines below.
 | Who | Registers (BAR0) | The global GTT |
 |---|---|---|
 | displayd (`services/display/igfx.c`) | the display engine: the pipes, planes, cursors, sprites and scalers 0x60000-0x7FFFF (PIPESRC 0x6001C, PIPECONF 0x70008, the cursors 0x70080-, the planes 0x70180- and their watermarks and display buffer shares, Gen7's sprite 0x70280-, the pipe scalers 0x68000-0x68FFF, the transcoders and DDI 0x6F000-0x6F8FF, 0x7F000-), the display's interrupts 0x44000-0x444FF (DE_PIPE_IMR/IIR, ERR_INT), the watermarks 0x45000-0x452FF, FBC_CTL 0x43208, CDCLK 0x46000 and the DE PLL 0x46070 (read), the clock gating 0x46520-, the panel's power 0xC7200-, the backlight's PWM 0x48250-0x48254 and 0xC8250-0xC8358, the pcode mailbox 0x138124-0x13812C | from igfx_first to the top: the cursor (the last 4 entries), the video's 8 slots, the windows' slots, the second screen buffer's (Gen9: from (N - 512 - 8192 - 24576 - 4096 - 512) & ~511; Gen7: 13312 entries under the top); the firmware's screen (its entries in the aperture's bottom: igfx and gpud only read them) |
-| gpud (`services/gpud/intel_*.c`) | PCI command's bus mastering (only if off); forcewake (Gen7 FORCEWAKE_MT 0xA188 or FORCEWAKE 0xA18C; Gen9 render 0xA278, GT 0xA188, media 0xA270; their acks read: 0x130040, 0x130090, 0x0D84, 0x130044, 0x0D88; ECOBUS 0xA180 and the GT's thread status 0x13805C read); Gen9 Atom's PPAT entry 0 (GEN8_PRIVATE_PAT_LO 0x40E0: its snoop bit); the blitter 0x22000-0x223FF (its ring, MI_MODE, HWSTAM, INSTPM, RING_MODE, Gen9's ELSP, CSB, CONTEXT_CONTROL, RESET_CTL, HWS_PGA); Gen7's blitter status page BLT_HWS_PGA_GEN7 0x4280; GDRST 0x941C (the blitter's bit only: its reset); the faults' registers 0x4094/0x4294 and 0x4B10 (read); the GT's power and clock, read (RPNSWREQ 0xA008, RPSTAT1 0xA01C, RP_CONTROL 0xA024, RC_STATE 0xA094, Gen9's PG_ENABLE 0xA210 and power wells' status 0xA2A0, GT_CORE_STATUS 0x138060, RC6's residency 0x138108, RP_STATE_CAP 0x145998 or Atom's 0x138170), written only under the round's switches, journaled: RC_CONTROL 0xA090 (gpubltrc6), PG_ENABLE (gpubltpg); the video engine, under `gpumfx` (the media engine, below): 0x12000-0x123FF as the blitter's, its PSMI control 0x12050 and RNCID 0x12198 (Gen7's tail write), BSD_HWS_PGA_GEN7 0x4180, GDRST's media bit, Gen9's MFX0 MOCS entry 1; TILECTL 0x101000 and ARB_MODE 0x4030 (read: the tiles' swizzling) | its window: 32768 entries (128 MB) from the GTT's half (at least 512 MB: above any aperture), entries 262144-294911 on the TravelMate (1-1.125 GB), 524288-557055 on the Y11 if its GTT is 8 MB (2-2.125 GB; its probe logs it); saved at its start, every entry the dummy page, given back at the end. And, for the GTT's test only, one aperture entry 2 MB above the screen's end, given back at once |
+| gpud (`services/gpud/intel_*.c`) | PCI command's bus mastering (only if off); forcewake (Gen7 FORCEWAKE_MT 0xA188 or FORCEWAKE 0xA18C; Gen9 render 0xA278, GT 0xA188, media 0xA270; their acks read: 0x130040, 0x130090, 0x0D84, 0x130044, 0x0D88; ECOBUS 0xA180 and the GT's thread status 0x13805C read); Gen9 Atom's PPAT entry 0 (GEN8_PRIVATE_PAT_LO 0x40E0: its snoop bit); the blitter 0x22000-0x223FF (its ring, MI_MODE, HWSTAM, INSTPM, RING_MODE, Gen9's ELSP, CSB, CONTEXT_CONTROL, RESET_CTL, HWS_PGA); Gen7's blitter status page BLT_HWS_PGA_GEN7 0x4280; GDRST 0x941C (the blitter's bit only: its reset); the faults' registers 0x4094/0x4294 and 0x4B10 (read); the GT's power and clock, read (RPNSWREQ 0xA008, RPSTAT1 0xA01C, RP_CONTROL 0xA024, RC_STATE 0xA094, Gen9's PG_ENABLE 0xA210 and power wells' status 0xA2A0, GT_CORE_STATUS 0x138060, RC6's residency 0x138108, RP_STATE_CAP 0x145998 or Atom's 0x138170), written only under the round's switches, journaled: RC_CONTROL 0xA090 (gpubltrc6), PG_ENABLE (gpubltpg); the video engine, under `gpumfx` (the media engine, below): 0x12000-0x123FF as the blitter's, its PSMI control 0x12050 and RNCID 0x12198 (Gen7's tail write), BSD_HWS_PGA_GEN7 0x4180, GDRST's media bit, Gen9's MFX0 MOCS entry 1; TILECTL 0x101000 and ARB_MODE 0x4030 (read: the tiles' swizzling); the render engine, Gen7, under `gpu3d` (below): 0x2000-0x23FF as the blitter's, with its page directory's PP_DIR_DCLV and PP_DIR_BASE, 3D_CHICKEN3 0x2090 and FF_THREAD_MODE 0x20A0, RENDER_HWS_PGA_GEN7 0x4080, GDRST's render bit, GAM_ECOCHK 0x4090 and GAC_ECO_BITS 0x14090 (page tables through the last level cache), the workarounds' 0x7000-0x7010, 0xB01C-0xB034, 0xE100; CXT_SIZE 0x21A8 read; from its ring, in each new context, the L3's 0xB010, 0xB020, 0xB024 | its window: 32768 entries (128 MB) from the GTT's half (at least 512 MB: above any aperture), entries 262144-294911 on the TravelMate (1-1.125 GB), 524288-557055 on the Y11 if its GTT is 8 MB (2-2.125 GB; its probe logs it); saved at its start, every entry the dummy page, given back at the end. And, for the GTT's test only, one aperture entry 2 MB above the screen's end, given back at once |
 
 Both write GFX_FLSH_CNTL (0x101008, the GTT's TLBs flushed: a trigger).
 gpud reads displayd's plane registers (DSPCNTR, DSPSURF, DSPSTRIDE,
@@ -640,7 +640,8 @@ gpu/1 is rectangles, for drivers. Programs draw in 3D through Mesa, whose
 driver for each GPU is user space: it compiles the shaders and writes the
 GPU's own commands. What it wants of the system is small: memory the GPU
 sees, jobs, fences. That is `render/1`, served by gpud (`render.c`) as
-`render`; a GPU gives it a backend (`render.h`), the V3D's is `v3d.c`.
+`render`; a GPU gives it a backend (`render.h`): the V3D's is `v3d.c`,
+Ivy Bridge's `intel_render.c` (below).
 
 **What is common, what is the GPU's.** Common: sessions, buffers, addresses,
 jobs, fences. The GPU's own: a job's words, opaque here, and the identity
@@ -725,6 +726,48 @@ relies on that (a video decoder reads its pictures again, and writes the
 caches back itself), so it stays what `MYNOS_IPC_SHARED` does; a sender
 asks for the other with `MYNOS_IPC_UNCACHED`.
 
+### Intel's render engine (Ivy Bridge, mynos-359e)
+
+On Gen7 by itself (the owner, 2026-12-31), off with "off" in
+`/etc/drivers/gpu3d`. Not on other generations: Gen9 has its own rings,
+contexts and Mesa driver (iris). A job is a batch written by Mesa's
+`crocus`, unmodified: OpenGL 4.2, OpenGL ES 3.0. Its words: the batch's
+address, a context of the session's (0-15), 1 if that context begins anew;
+engine 1 is for computations.
+
+- **The calls Mesa makes** are i915's (relocations, contexts, sync
+  objects): `ports/mesa/mynos_drm_i915.h` answers them over render/1, in
+  the program. A buffer keeps one address all its life, so a relocation is
+  written once.
+- **An address space each**: a PPGTT. Gen7 keeps its page directory in the
+  global GTT: gpud writes the next session's in the one of two places the
+  engine does not use. A session has 1 GB; everywhere else, and wherever it
+  has no buffer, is a page of its own: a wild address meets nobody's memory
+  and does not stop the engine.
+- **Batches run unprivileged.** What they may then not write (the L3
+  cache's division, constants' addressing) gpud writes into each new
+  context. Contexts' images hold privileged registers: they are in gpud's
+  window, never a program's.
+- **The shaders' registers keep the last program's data** (Linux:
+  CVE-2019-14615). Before another session's job gpud runs a batch of its
+  own that writes all 128 registers of every thread (Linux's shader): 32 us,
+  only when the session changes. The start's self-test proves it each time:
+  a pattern put there, seen by a shader that writes nothing first, then
+  gone.
+- **A hang** (2 s): the engine reset, that job lost, that context's state
+  begun anew; the other programs' contexts stay.
+- **Memory** is seen through the processor's caches (the shared last
+  level): no uncached mappings, no flushes by the program.
+
+**Run on the TravelMate (HD Graphics 4000, 2026-12-31)**: the triangle, no
+byte more than 1 of 255 from the processor's, 0.09 ms a frame (softpipe:
+2.0); `more` (textures, 2 million triangles in 20 ms, depth) and
+`rendertest` right; glxgears on Xmynos 240 to 258 frames a second. Together:
+glxgears, a second program's window, a shader that never ends (`hang`: back
+after 2.1 s, glxgears going on), a 1080p film on the media engine, equal to
+FFmpeg's to the bit. The first start of a program after the machine's reads
+Mesa's 30 MB from the disk: 3.5 s there; the next, 0.1.
+
 ## Licences
 
 The V3D backend: the registers and the order of things from Linux's v3d
@@ -736,7 +779,9 @@ The Intel backend from Intel's public PRMs (Ivy Bridge, Skylake, Kaby
 Lake) and Linux's i915 (MIT): the registers' and commands' names and
 values (`intel_regs.h`), forcewake's sequence, the PTE encodings, the
 private PPAT's snoop bit, the legacy ring's and execlists' bring-up, the
-context image's layout; no firmware.
+context image's layout, the render engine's workarounds; the shader that
+clears the registers is Linux's, compiled (`ivb_clear_kernel.c`, MIT). No
+firmware.
 
 Ported from Linux's radeon (MIT, AMD's and Red Hat's): the registers
 (`radeon_regs.h`), evergreen_gpu_init's values, the GART's and the CP's

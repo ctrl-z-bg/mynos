@@ -7594,3 +7594,17 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   engine's start. **Fix:** kept awake over an engine's start and stop.
 - **Trap:** three test programs at once, their files in /tmp (memory, on
   that PC): it ran out and restarted.
+
+## 2026-12-31 — 3D by Intel's GPU, Ivy Bridge (mynos-359e, mynos-qeov)
+
+- **What:** gpud's render/1 has a second backend, and Mesa's crocus draws
+  on it: glxgears on Xmynos 240 to 258 frames a second on the TravelMate.
+  On by itself there. doc/decisions/gpu.md, "Intel's render engine".
+- **Symptom:** Mesa's Intel driver would not build without LLVM. **Cause:**
+  its own small shaders are OpenCL C, compiled at build time. **Fix:** those
+  compilers run in the build container only; nothing of LLVM on MyNOS.
+- **Trap:** the first jobs were all lost: the gpud running was older than
+  the third word of a job. After a protocol's change, the service first.
+- **A check that can fail:** that the registers are cleared is not taken
+  from the clearing having run: the self-test leaves a pattern, finds it
+  with a shader that looks at registers it never wrote, clears, looks again.

@@ -329,6 +329,23 @@ static void stamp(struct ig_ring * e, int dw)
   rg_emit(e, gen9() ? 0 : MI_NOOP);                   /* (Gen8+: the address's top; Gen7: an even count) */
 }
 
+/* the render engine's flushes (Gen7; i915's gen7_emit_flush_rcs): always a
+   stall with a post-sync write; before the state cache is invalidated, a
+   stall of its own. value: into the status page's flush word */
+void rg_pipe(struct ig_ring * e, unsigned int flags, unsigned int value)
+{
+  if (flags & PC_STATE_INVALIDATE) {
+    rg_emit(e, PIPE_CONTROL_4);
+    rg_emit(e, PC_CS_STALL | PC_STALL_SCOREBOARD);
+    rg_emit(e, 0);
+    rg_emit(e, 0);
+  }
+  rg_emit(e, PIPE_CONTROL_4);
+  rg_emit(e, flags | PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT);
+  rg_emit(e, (unsigned int)(e->hws.gpu + FLUSH_DW * 4));
+  rg_emit(e, value);
+}
+
 int rg_begin(struct ig_ring * e)
 {
   if (!e->started || e->hung) return -1;
@@ -340,8 +357,9 @@ int rg_begin(struct ig_ring * e)
   e->batch_start = e->wpos;
   /* the TLBs (the PPGTT's after a mapping) invalidated, a barrier (its
      post-sync word the fence before: the flush's word only grows) */
-  rg_room(e, e->stamps ? 8 : 4);
-  if (gen9()) {
+  rg_room(e, e->stamps ? 12 : 8);
+  if (e->rcs) rg_pipe(e, PC_INVALIDATE_ALL, e->submitted);
+  else if (gen9()) {
     rg_emit(e, (MI_FLUSH_DW + 1) | MI_INVALIDATE_TLB | (e->bsd ? MI_INVALIDATE_BSD : 0) | MI_FLUSH_DW_OP_STOREDW);
     rg_emit(e, (unsigned int)(e->hws.gpu + FLUSH_DW * 4) | MI_FLUSH_DW_USE_GTT);
     rg_emit(e, 0);
@@ -361,7 +379,7 @@ unsigned int rg_fence(struct ig_ring * e)
   unsigned int s;
   if (!e->batch_open) return e->submitted;
   s = ++e->seq;
-  rg_room(e, e->stamps ? 12 : 8);
+  rg_room(e, e->stamps ? 14 : 10);
   /* the barrier: the engine's writes out of its caches, its post-sync
      write; then the fence */
   if (gen9()) {
@@ -375,15 +393,18 @@ unsigned int rg_fence(struct ig_ring * e)
     rg_emit(e, 0);
     rg_emit(e, s);
   } else {
-    rg_emit(e, MI_FLUSH_DW | MI_FLUSH_DW_OP_STOREDW);
-    rg_emit(e, (unsigned int)(e->hws.gpu + FLUSH_DW * 4) | MI_FLUSH_DW_USE_GTT);
-    rg_emit(e, s);
+    if (e->rcs) rg_pipe(e, PC_FLUSH_ALL, s);
+    else {
+      rg_emit(e, MI_FLUSH_DW | MI_FLUSH_DW_OP_STOREDW);
+      rg_emit(e, (unsigned int)(e->hws.gpu + FLUSH_DW * 4) | MI_FLUSH_DW_USE_GTT);
+      rg_emit(e, s);
+    }
     if (e->stamps) stamp(e, STAMP1_DW);
     rg_emit(e, MI_STORE_DWORD_IMM_GEN4 | MI_USE_GGTT);
     rg_emit(e, 0);
     rg_emit(e, (unsigned int)(e->hws.gpu + FENCE_DW * 4));
     rg_emit(e, s);
-    rg_emit(e, MI_NOOP);
+    if (!e->rcs) rg_emit(e, MI_NOOP);          /* (the tail on 8 bytes) */
   }
   flush_ring(e, e->batch_start, e->wpos);
   if (gen9()) {

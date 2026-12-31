@@ -843,13 +843,13 @@ let gpud_round () =
    which the blitter's copy does not: gpuscreen is used only where
    displayd copies plainly), igfxvideo given back after. At the end the
    switches taken away, gpud again: the GPU as the firmware left it *)
-let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpumfx"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg"; "gpubltslow" ]
+let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpumfx"; "gpu3d"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg"; "gpubltslow" ]
 let set_gpud_intel ?(ended = false) on =
   List.iter (fun s ->
       let f = "/etc/drivers/" ^ s in
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
-      (* (the media engine is on by itself on Ivy Bridge: off in the rungs without it) *)
-      else if s = "gpumfx" && not ended then Out_channel.with_open_bin f (fun oc -> output_string oc "off")
+      (* (the media and render engines are on by themselves on Ivy Bridge: off in the rungs without it) *)
+      else if (s = "gpumfx" || s = "gpu3d") && not ended then Out_channel.with_open_bin f (fun oc -> output_string oc "off")
       else (try Sys.remove f with Sys_error _ -> ())) gpud_intel_switches
 
 let gpud_status () =

@@ -128,6 +128,27 @@
 #define GEN6_BSD_SLEEP_INDICATOR    (1u << 3)
 #define GEN6_BSD_RNCID         0x12198
 
+/* the render engine's (Gen7): at 0x2000 */
+#define RENDER_RING_BASE       0x2000
+#define RENDER_HWS_PGA_GEN7    0x4080
+#define GEN6_GRDOM_RENDER      (1u << 1)
+#define GEN6_RING_FAULT_RCS    0x4094
+#define RING_PP_DIR_DCLV(b)    ((b) + 0x220)
+#define PP_DIR_DCLV_2G         0xFFFFFFFFu
+#define RING_PP_DIR_BASE(b)    ((b) + 0x228)
+#define GEN7_CXT_SIZE          0x21A8
+#define GAM_ECOCHK             0x4090
+#define ECOCHK_PPGTT_GFDT_IVB  (1u << 4)
+#define ECOCHK_PPGTT_LLC_IVB   (1u << 3)
+#define GAC_ECO_BITS           0x14090
+#define ECOBITS_PPGTT_CACHE64B (3u << 8)
+
+#define GEN7_L3SQCREG1         0xB010
+#define GEN7_L3CNTLREG2        0xB020
+#define GEN7_L3CNTLREG3        0xB024
+#define INSTPM_CONST_OFFSET_DISABLE (1u << 6)
+#define INSTPM_FORCE_ORDERING  (1u << 7)
+
 #define RING_VALID             1u
 #define RING_NR_PAGES          0x001FF000u
 #define TAIL_ADDR              0x001FFFF8u
@@ -198,6 +219,7 @@
 #define ARB_MODE_SWIZZLE_IVB   (1u << 5)
 #define MI_INVALIDATE_BSD      (1u << 7)
 #define MI_BATCH_BUFFER_START  MI_INSTR(0x31, 0)        /* Gen7: 2 dwords, the global GTT; Gen8+ + 1 (3) */
+#define MI_BATCH_BUFFER_END    MI_INSTR(0x0A, 0)
 #define MI_BATCH_PPGTT         (1u << 8)
 #define MI_FLUSH_DW_OP_STOREDW (1u << 14)
 #define MI_FLUSH_DW_USE_GTT    (1u << 2)
@@ -205,6 +227,31 @@
 #define MI_USE_GGTT            (1u << 22)
 #define MI_LOAD_REGISTER_IMM(n) MI_INSTR(0x22, 2 * (n) - 1)
 #define MI_STORE_REGISTER_MEM  MI_INSTR(0x24, 1)        /* Gen7: 3 dwords (register, address); Gen8+ + 1 (4: address lo, hi) */
+#define MI_ARB_ON_OFF          MI_INSTR(0x08, 0)        /* + 1: on */
+#define MI_SET_CONTEXT         MI_INSTR(0x18, 0)
+#define MI_MM_SPACE_GTT        (1u << 8)
+#define MI_SAVE_EXT_STATE_EN   (1u << 3)
+#define MI_RESTORE_EXT_STATE_EN (1u << 2)
+#define MI_RESTORE_INHIBIT     (1u << 0)
+#define PIPE_CONTROL_4         (3u << 29 | 3u << 27 | 2u << 24 | 2)     /* 4 dwords: flags, address, value */
+#define PC_GLOBAL_GTT          (1u << 24)
+#define PC_CS_STALL            (1u << 20)
+#define PC_TLB_INVALIDATE      (1u << 18)
+#define PC_MEDIA_STATE_CLEAR   (1u << 16)
+#define PC_QW_WRITE            (1u << 14)
+#define PC_RT_FLUSH            (1u << 12)
+#define PC_INSTR_INVALIDATE    (1u << 11)
+#define PC_TEX_INVALIDATE      (1u << 10)
+#define PC_FLUSH_ENABLE        (1u << 7)
+#define PC_DC_FLUSH            (1u << 5)
+#define PC_VF_INVALIDATE       (1u << 4)
+#define PC_CONST_INVALIDATE    (1u << 3)
+#define PC_STATE_INVALIDATE    (1u << 2)
+#define PC_STALL_SCOREBOARD    (1u << 1)
+#define PC_DEPTH_FLUSH         (1u << 0)
+#define PC_FLUSH_ALL           (PC_RT_FLUSH | PC_DEPTH_FLUSH | PC_DC_FLUSH | PC_FLUSH_ENABLE)
+#define PC_INVALIDATE_ALL      (PC_TLB_INVALIDATE | PC_INSTR_INVALIDATE | PC_TEX_INVALIDATE | PC_VF_INVALIDATE | PC_CONST_INVALIDATE | \
+                                PC_STATE_INVALIDATE | PC_MEDIA_STATE_CLEAR)
 #define MI_LRI_FORCE_POSTED    (1u << 12)
 #define XY_SRC_COPY_BLT        (2u << 29 | 0x53u << 22) /* + 6 (8 dwords), Gen8+ + 8 (10) */
 #define XY_COLOR_BLT           (2u << 29 | 0x50u << 22) /* + 4 (6 dwords), Gen8+ + 5 (7) */

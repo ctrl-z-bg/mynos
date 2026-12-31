@@ -138,6 +138,13 @@ void ig_win_down(void);
    on Gen7) mapped: 0 and their GPU address, or -1 */
 int ig_win_map(unsigned long phys, unsigned int npages, int cached, unsigned long long * gpu);
 void ig_win_unmap(unsigned long long gpu, unsigned int npages);
+/* n entries of the window that hold no pages but a Gen7 page directory's
+   words (the first on a multiple of 16): their first, from the GTT's
+   start, or -1; a word written; read back and the GT's TLBs flushed;
+   given back by ig_win_unmap */
+int ig_win_words(unsigned int n);
+void ig_win_word(unsigned int entry, unsigned int v);
+void ig_win_words_done(unsigned int last);
 /* the PPGTT's 4 page directories' physical addresses (Gen9) */
 void ig_ppgtt_pdps(unsigned long long pd[4]);
 /* the GT's TLBs: the GTT's (GFX_FLSH_CNTL) */
@@ -164,10 +171,10 @@ int ig_gtt_test(void);
 #define RG_STAMP1_DW 0x4A
 struct ig_ring {
   /* which: its registers' base, Gen7's status page register and faults,
-     its bit of GDRST; the video engine or not */
+     its bit of GDRST; what kind */
   const char * name;
   unsigned int base, hws_gen7, fault_gen7, reset;
-  int bsd;
+  int bsd, rcs;                         /* the video engine; the render engine (Gen7's: flushed by PIPE_CONTROL) */
   unsigned int hang_us;                 /* a batch longer than this is a hang */
   long long due_us;                     /* how long the next batch may take (a guess: how its wait sleeps) */
   /* its state */
@@ -191,6 +198,7 @@ int rg_begin(struct ig_ring * e);
 int rg_room(struct ig_ring * e, unsigned int n);
 void rg_emit(struct ig_ring * e, unsigned int v);
 int rg_call(struct ig_ring * e, unsigned long long commands);
+void rg_pipe(struct ig_ring * e, unsigned int flags, unsigned int value);
 unsigned int rg_fence(struct ig_ring * e);
 int rg_done(struct ig_ring * e, unsigned int seq);
 int rg_wait(struct ig_ring * e, unsigned int seq, unsigned int us);
@@ -207,6 +215,11 @@ int ig_mfx_up(void);
 void ig_mfx_down(void);
 int ig_mfx_live(void);
 void ig_mfx_status(char * out, int n);
+
+/* the render engine (intel_render.c): render/1 on Ivy Bridge */
+void ig_render_up(void);
+void ig_render_down(void);
+void ig_render_status(char * out, int n);
 
 /* the blitter (intel_blt.c) */
 int ig_blt_up(void);

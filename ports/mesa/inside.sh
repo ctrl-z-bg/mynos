@@ -3,10 +3,10 @@
 set -eu
 a=$1; jobs=$2; t=$a-linux-musl; top=$PWD; w=$top/build/mesa-$a
 DYN=$top/build/$a/tree/loader/out; L=$top/build/$a/tree/mynos-lib; X=$w/xlibs; I=$w/inst; ld=$w/ldlink
-drivers=softpipe; [ $a = aarch64 ] && drivers=v3d,softpipe
+drivers=softpipe; [ $a = aarch64 ] && drivers=v3d,softpipe; [ $a = x86_64 ] && drivers=crocus,softpipe
 quiet() { "$@" > $w/log 2>&1 || { grep -n 'error\|undefined' $w/log | head -20; tail -30 $w/log; exit 1; }; }
 SO="-Wl,--hash-style=gnu -Wl,-z,max-page-size=4096 -Wl,-rpath,\$ORIGIN"
-WRAP="-Wl,--wrap=mmap,--wrap=munmap,--wrap=loader_open_device"
+WRAP="-Wl,--wrap=mmap,--wrap=munmap,--wrap=ioctl,--wrap=loader_open_device"
 # (at the link only: MyNOS's libc as libc.so, which musl's loader takes for the libc running)
 mkdir -p $ld; ln -sf $DYN/libc.mynos.2.so $ld/libc.so
 cat > $w/cross.txt <<X
@@ -17,7 +17,7 @@ ar = '$t-ar'
 strip = '$t-strip'
 pkg-config = 'pkg-config'
 [built-in options]
-c_link_args = ['-Wl,--allow-shlib-undefined','-Wl,--unresolved-symbols=ignore-in-shared-libs','-Wl,--wrap=mmap,--wrap=munmap,--wrap=loader_open_device','-Wl,--hash-style=gnu','-Wl,-z,max-page-size=4096','-Wl,-rpath,\$ORIGIN','-L$I/lib','-Wl,--no-as-needed','-ldrm','-Wl,--as-needed']
+c_link_args = ['-Wl,--allow-shlib-undefined','-Wl,--unresolved-symbols=ignore-in-shared-libs','-Wl,--wrap=mmap,--wrap=munmap,--wrap=ioctl,--wrap=loader_open_device','-Wl,--hash-style=gnu','-Wl,-z,max-page-size=4096','-Wl,-rpath,\$ORIGIN','-L$I/lib','-Wl,--no-as-needed','-ldrm','-Wl,--as-needed']
 cpp_link_args = c_link_args
 [properties]
 pkg_config_libdir = '$I/lib/pkgconfig'
@@ -42,8 +42,22 @@ cp $I/lib/libdrm.so $ld/libdrm.so.2
 
 # 2. Mesa (mynos_egl.h: its windows)
 cp ports/mesa/mynos_egl.h $w/mesa/include/
+# (Intel's drivers have shaders in OpenCL C: Mesa's own two tools for them,
+# of this machine)
+clc=
+if [ $a = x86_64 ]; then
+    clc="-Dmesa-clc=system -Dprecomp-compiler=system"
+    if [ ! -x $w/clc/bin/mesa_clc ] || [ ! -x $w/clc/bin/vtn_bindgen2 ]; then
+        o=; for d in shader-cache zstd expat xmlconfig gbm glx egl gles1 gles2 glvnd valgrind libunwind; do o="$o -D$d=disabled"; done
+        rm -rf $w/b-clc
+        quiet meson setup $w/b-clc $w/mesa -Dprefix=$w/clc -Dbuildtype=release -Dplatforms= -Dgallium-drivers= -Dvulkan-drivers= -Dopengl=false \
+            -Dbuild-tests=false -Dllvm=enabled -Dspirv-tools=enabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true $o
+        quiet ninja -j $jobs -C $w/b-clc install
+    fi
+    PATH=$w/clc/bin:$PATH
+fi
 if [ ! -f $w/b-mesa/build.ninja ]; then
-    o=; for d in llvm shader-cache zstd expat xmlconfig gbm glx glvnd spirv-tools valgrind libunwind gles1; do o="$o -D$d=disabled"; done
+    o=$clc; for d in llvm shader-cache zstd expat xmlconfig gbm glx glvnd spirv-tools valgrind libunwind gles1; do o="$o -D$d=disabled"; done
     quiet meson setup $w/b-mesa $w/mesa --cross-file $w/cross.txt -Dprefix=$I -Dlibdir=lib -Dbuildtype=release -Ddefault_library=shared \
         -Db_lundef=false -Dplatforms= -Dgallium-drivers=$drivers -Dvulkan-drivers= -Degl=enabled -Dgles2=enabled -Dopengl=true -Dbuild-tests=false $o
 fi
@@ -100,4 +114,4 @@ program() {   # out source libraries
 }
 program $s/bin/glxgears $w/mesa-demos/src/xdemos/glxgears.c $o/lib/libGL.so.1 $o/lib/libOpenGL.so.0 $X/lib/libX11.so
 program $w/tests/rendertest tests/render/rendertest.c
-for p in triangle more window; do program $w/tests/$p tests/render/$p.c $I/lib/libEGL.so $I/lib/libGLESv2.so; done
+for p in triangle more window hang; do program $w/tests/$p tests/render/$p.c $I/lib/libEGL.so $I/lib/libGLESv2.so; done
