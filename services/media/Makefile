@@ -25,13 +25,14 @@ INCLUDES = -I$(TP)/minimp3 -I$(TP)/dr_flac -Iconfig -I$(TP)/libogg/include -I$(T
 	-I$(TP)/openh264/codec/api/wels -I$(TP)/lame/include
 
 # the libraries, unchanged, each built as its own build does, in plain C
-# (media.md, choice 2): libogg 1.3.6, libvorbis 1.3.7's decoder,
+# (media.md, choice 2): libogg 1.3.6, libvorbis 1.3.7 (its decoder, and
+# its encoder for encode's Vorbis: vorbisenc.c, mynos-dchy.66),
 # libopus 1.6.1 (float, as its Makefile.unix), FAAD2 2.11.4 (as its
 # CMakeLists.txt). Warnings are theirs: not shown.
 OGG_SRC = $(TP)/libogg/src/bitwise.c $(TP)/libogg/src/framing.c
 VORBIS_SRC = $(addprefix $(TP)/libvorbis/lib/, mdct.c smallft.c block.c envelope.c window.c lsp.c \
 	lpc.c analysis.c synthesis.c psy.c info.c floor1.c floor0.c res0.c mapping0.c registry.c \
-	codebook.c sharedbook.c lookup.c bitrate.c)
+	codebook.c sharedbook.c lookup.c bitrate.c vorbisenc.c)
 include $(TP)/opus/celt_sources.mk $(TP)/opus/silk_sources.mk $(TP)/opus/opus_sources.mk
 OPUS_SRC = $(addprefix $(TP)/opus/, $(CELT_SOURCES) $(SILK_SOURCES) $(SILK_SOURCES_FLOAT) \
 	$(OPUS_SOURCES) $(OPUS_SOURCES_FLOAT))
@@ -136,7 +137,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o mse.o decoders.o vcodec.o
-HEADERS = media.h farsound.h webaudio.h camera.h encode.h flacenc.h opusenc.h decode1.h h264parse.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
+HEADERS = media.h farsound.h webaudio.h camera.h encode.h flacenc.h opusenc.h oggvorbis.h decode1.h h264parse.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
 
 all: mediad obj/mediatool obj/watest obj/vtest obj/vdectest
 
@@ -222,12 +223,12 @@ $(eval $(call LIBRARIES,host,cc,$(CXX_HOST)))
 # (and the camera: camera.c, camera/1's client)
 # (and the encoder: encode.c, LAME)
 # (and FLAC's and Opus's: flacenc.c, opusenc.c, mynos-dchy.65)
-mediad: obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o obj/flacenc.o obj/opusenc.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a ../../mynos-lib/lib/libmynos.a
-	$(CC) obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o obj/flacenc.o obj/opusenc.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a -o $@ -lm $(LDFLAGS)
+mediad: obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o obj/flacenc.o obj/opusenc.o obj/oggvorbis.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o obj/flacenc.o obj/opusenc.o obj/oggvorbis.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a -o $@ -lm $(LDFLAGS)
 
 # FLAC and Opus encoded on the host, then decoded by mediad's own decoders
 # (enctest.c: the encoders' check, mynos-dchy.65)
-enctest: host/enctest.o host/flacenc.o host/opusenc.o host/libdecoders.a
+enctest: host/enctest.o host/flacenc.o host/opusenc.o host/oggvorbis.o host/libdecoders.a
 	cc $^ -o $@ -lm
 
 # a media decoded to a WAV file, as mediad decodes it: MyNOS's, the host's

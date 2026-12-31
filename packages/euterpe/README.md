@@ -83,8 +83,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),
-  FLAC (24 or 16 bits) or Opus (64 to 256 kbps; FLAC and Opus need a
-  MyNOS whose mediad encodes them, from next of 2026-12-29); the
+  FLAC (24 or 16 bits), Opus (64 to 256 kbps) or Ogg Vorbis (q3 to q10;
+  FLAC and Opus need a MyNOS whose mediad encodes them, from next of
+  2026-12-29, Ogg Vorbis from next of 2026-12-31); the
   project's rate or 44.1, 48, 88.2, 96 kHz; a loudness target; folder
   and name.
 - **Bars and tempo:** the time bar in time or bars and beats (its label);

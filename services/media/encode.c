@@ -11,7 +11,7 @@
 
 /*
  * encode.c: sound encoded (doc/decisions/media.md, "Encoding"): MP3, by
- * LAME; FLAC (flacenc.c) and Opus in Ogg (opusenc.c, libopus), mynos-dchy.65. A program opens an encoding (format, rate, channels, quality,
+ * LAME; FLAC (flacenc.c) and Opus in Ogg (opusenc.c, libopus), mynos-dchy.65; Vorbis in Ogg (oggvorbis.c, libvorbis), mynos-dchy.66. A program opens an encoding (format, rate, channels, quality,
  * tags), sends its samples in pieces, each answered with the bytes that
  * came out, and writes its file itself; the end's answer has the last
  * bytes, and those to write again near the file's start (MP3's Info
@@ -33,6 +33,7 @@
 #include "encode.h"
 #include "flacenc.h"
 #include "opusenc.h"
+#include "oggvorbis.h"
 
 #define PROTOCOL "media/1"
 #define MAXENC   16
@@ -50,6 +51,7 @@ struct encoding {
   lame_t gf;                     /* MP3's */
   struct flacenc * fl;           /* FLAC's */
   struct opusenc * op;           /* Opus's */
+  struct oggvorbis * vo;         /* Vorbis's (mynos-dchy.66) */
   int channels, floats;          /* floats: 32-bit, else 16-bit integers */
   size_t head;                   /* the ID3v2 tag's size: the Info frame's place */
 };
@@ -153,8 +155,9 @@ static void answer_head(struct encoding * e, int ch, unsigned char * head, size_
   send_reply(ch, &w);
 }
 
-static int open_other(struct encoding * e, int ch, wire_reader * r, int flac, const char * sample, unsigned ns,
-                      long long rate, long long channels, long long bitrate, long long ntags)
+/* fmt: 0 FLAC, 1 Opus, 2 Vorbis */
+static int open_other(struct encoding * e, int ch, wire_reader * r, int fmt, const char * sample, unsigned ns,
+                      long long rate, long long channels, long long bitrate, long long quality, long long ntags)
 {
   const char * keys[64], * values[64];
   unsigned lens[64], nn, nv;
@@ -164,9 +167,12 @@ static int open_other(struct encoding * e, int ch, wire_reader * r, int flac, co
   const char * err = NULL;
   if (!is(sample, ns, "s16") && !is(sample, ns, "f32")) err = "encode: samples: s16, f32";
   else if (channels != 1 && channels != 2) err = "encode: 1 or 2 channels";
-  else if (flac && (rate < 1 || rate > 655350)) err = "encode: FLAC's rates: 1 to 655350";
-  else if (!flac && rate != 48000) err = "encode: Opus at 48000 Hz";
-  else if (!flac && bitrate != 0 && (bitrate < 6 || bitrate > 510)) err = "encode: Opus from 6 to 510 kbit/s";
+  else if (fmt == 0 && (rate < 1 || rate > 655350)) err = "encode: FLAC's rates: 1 to 655350";
+  else if (fmt == 1 && rate != 48000) err = "encode: Opus at 48000 Hz";
+  else if (fmt == 1 && bitrate != 0 && (bitrate < 6 || bitrate > 510)) err = "encode: Opus from 6 to 510 kbit/s";
+  else if (fmt == 2 && (rate < 8000 || rate > 192000)) err = "encode: Vorbis's rates: 8000 to 192000";
+  else if (fmt == 2 && (bitrate < 0 || bitrate > 500)) err = "encode: Vorbis up to 500 kbit/s";
+  else if (fmt == 2 && (quality < 0 || quality > 9)) err = "encode: quality: 0 (the best) to 9";
   for (; ntags > 0 && !err; ntags--) {
     const char * name = wire_get_string(r, &nn), * v = wire_get_string(r, &nv);
     const char * key = r->error ? NULL : comment_key(name, nn);
@@ -178,12 +184,16 @@ static int open_other(struct encoding * e, int ch, wire_reader * r, int flac, co
   if (err) { reply_error(ch, err); return -1; }
   e->channels = (int)channels;
   e->floats = is(sample, ns, "f32");
-  if (flac) {
+  if (fmt == 0) {
     if (!(e->fl = flacenc_new((int)rate, e->channels, e->floats)) || flacenc_head(e->fl, k, keys, values, lens, &head, &nhead) < 0)
       err = "mediad: out of memory";
-  } else {
+  } else if (fmt == 1) {
     if (!(e->op = opusenc_new(e->channels, e->floats, (int)bitrate)) || opusenc_head(e->op, k, keys, values, lens, &head, &nhead) < 0)
       err = "encode: the Opus encoder refuses these settings";
+  } else {
+    if (!(e->vo = oggvorbis_new((int)rate, e->channels, e->floats, (int)bitrate, (int)quality))
+        || oggvorbis_head(e->vo, k, keys, values, lens, &head, &nhead) < 0)
+      err = "encode: the Vorbis encoder refuses these settings (its rate and bit rate)";
   }
   if (err) { free(head); reply_error(ch, err); return -1; }
   answer_head(e, ch, head, nhead);
@@ -207,8 +217,10 @@ static int do_open(struct encoding * e, int ch, wire_reader * r)
   unsigned char * head = NULL;
   wire_writer w;
   if (r->error || ntags < 0 || ntags > 64) { reply_error(ch, "malformed request"); return -1; }
-  if (is(format, nf, "flac") || is(format, nf, "opus")) return open_other(e, ch, r, is(format, nf, "flac"), sample, ns, rate, channels, bitrate, ntags);
-  if (!is(format, nf, "mp3")) err = "encode: formats: mp3, flac, opus";
+  if (is(format, nf, "flac") || is(format, nf, "opus") || is(format, nf, "vorbis"))
+    return open_other(e, ch, r, is(format, nf, "flac") ? 0 : is(format, nf, "opus") ? 1 : 2, sample, ns, rate, channels,
+                      bitrate, quality, ntags);
+  if (!is(format, nf, "mp3")) err = "encode: formats: mp3, flac, opus, vorbis";
   else if (!is(sample, ns, "s16") && !is(sample, ns, "f32")) err = "encode: samples: s16, f32";
   else if (channels != 1 && channels != 2) err = "encode: 1 or 2 channels";
   else if (rate < 1 || rate > 48000 || !one_of(rates, (int)rate))
@@ -275,14 +287,16 @@ static void do_samples(struct encoding * e, int ch, wire_reader * r)
     return;
   }
   frames = n / frame;
-  if (e->fl || e->op) {                    /* (FLAC, Opus: their own) */
+  if (e->fl || e->op || e->vo) {           /* (FLAC, Opus, Vorbis: their own) */
     unsigned char * bytes = NULL;
     size_t nb = 0;
     void * al = malloc(n ? n : 1);
     int bad = !al;
     if (al) {
       memcpy(al, b, n);
-      bad = (e->fl ? flacenc_samples(e->fl, al, frames, &bytes, &nb) : opusenc_samples(e->op, al, frames, &bytes, &nb)) < 0;
+      bad = (e->fl ? flacenc_samples(e->fl, al, frames, &bytes, &nb)
+             : e->op ? opusenc_samples(e->op, al, frames, &bytes, &nb)
+             : oggvorbis_samples(e->vo, al, frames, &bytes, &nb)) < 0;
       free(al);
     }
     if (bad) reply_error(ch, "encode: the encoder failed, or out of memory");
@@ -330,10 +344,12 @@ static void do_end(struct encoding * e, int ch)
   size_t ninfo;
   wire_writer w;
   if (!out || !info) { free(out); free(info); reply_error(ch, "mediad: out of memory"); return; }
-  if (e->fl || e->op) {                    /* (FLAC: its STREAMINFO again at 8; Opus: nothing) */
+  if (e->fl || e->op || e->vo) {           /* (FLAC: its STREAMINFO again at 8; Opus, Vorbis: nothing) */
     unsigned char * bytes = NULL, si[34];
     size_t nb = 0, at = 0;
-    int bad = e->fl ? flacenc_end(e->fl, &bytes, &nb, si, &at) < 0 : opusenc_end(e->op, &bytes, &nb) < 0;
+    int bad = e->fl ? flacenc_end(e->fl, &bytes, &nb, si, &at) < 0
+              : e->op ? opusenc_end(e->op, &bytes, &nb) < 0
+              : oggvorbis_end(e->vo, &bytes, &nb) < 0;
     if (bad) reply_error(ch, "encode: the encoder failed at the end");
     else {
       wire_writer_init(&w);
@@ -415,6 +431,7 @@ static void * encoder(void * arg)
   e->gf = NULL;
   flacenc_free(e->fl); e->fl = NULL;
   opusenc_free(e->op); e->op = NULL;
+  oggvorbis_free(e->vo); e->vo = NULL;
   e->over = 1;
   pthread_mutex_unlock(&mx);
   return NULL;

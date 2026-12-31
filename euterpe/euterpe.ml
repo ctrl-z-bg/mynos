@@ -146,6 +146,7 @@ type export = {
   mutable fmt : int;                 (* render_formats': 0 WAV, 1 MP3, 2 FLAC, 3 Opus *)
   mutable fdepth : int;              (* a FLAC's: render_fdepths' *)
   mutable opusq : int;               (* an Opus's: render_opusq's *)
+  mutable vorbq : int;               (* an Ogg Vorbis's: render_vorbq's (mynos-dchy.66) *)
   mutable depth : int;               (* a WAV's: render_depths' *)
   mutable mp3q : int;                (* an MP3's: render_mp3q's *)
   mutable rate_i : int;              (* render_rates': 0 the project's *)
@@ -159,7 +160,9 @@ type export = {
 }
 
 (* the render box's choices (the owner's, 2026-12-29, mynos-dchy.64) *)
-let render_formats = [| ("WAV", "wav"); ("MP3", "mp3"); ("FLAC", "flac"); ("Opus", "opus") |]
+let render_formats = [| ("WAV", "wav"); ("MP3", "mp3"); ("FLAC", "flac"); ("Opus", "opus"); ("Ogg Vorbis", "ogg") |]
+(* (Vorbis's own quality scale; mediad's quality 0, the best, is its q10) *)
+let render_vorbq = [| ("q3, ~112 kbps", 7); ("q5, ~160 kbps", 5); ("q6, ~192 kbps", 4); ("q8, ~256 kbps", 2); ("q10, ~500 kbps", 0) |]
 let render_fdepths = [| ("24 bits", Wav.Float32); ("16 bits, dithered", Wav.Pcm16) |]
 let render_opusq = [| ("64 kbps", 64); ("96 kbps", 96); ("128 kbps", 128); ("160 kbps", 160); ("192 kbps", 192); ("256 kbps", 256) |]
 let render_depths = [| ("24 bits", Wav.Pcm24); ("16 bits, dithered", Wav.Pcm16); ("32-bit float", Wav.Float32) |]
@@ -3928,6 +3931,7 @@ let render_to ?(gain = 1.) ?(fmt = 0) ?(depth = Wav.Pcm24) ?(mp3q = Media.Variab
         | 1 -> Some (Media.encoder ~format:"mp3" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
         | 2 -> Some (Media.encoder ~format:"flac" ~tags ~sample:(if depth = Wav.Pcm16 then Media.S16 else Media.F32) ~rate ~channels:2 oc)
         | 3 -> Some (Media.encoder ~format:"opus" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
+        | 4 -> Some (Media.encoder ~format:"vorbis" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
         | _ -> None in
       if enc = None then output_string oc (Wav.header ~depth ~channels:2 ~rate ~frames:total ());
       let dither () = Random.float 1. in
@@ -4337,7 +4341,8 @@ let export_with st =
                   gain_of_db d
                 end in
             let depth = if ex.fmt = 2 then snd render_fdepths.(ex.fdepth) else snd render_depths.(ex.depth) in
-            let mp3q = if ex.fmt = 3 then Media.Constant (snd render_opusq.(ex.opusq)) else snd render_mp3q.(ex.mp3q) in
+            let mp3q = if ex.fmt = 3 then Media.Constant (snd render_opusq.(ex.opusq))
+              else if ex.fmt = 4 then Media.Variable (snd render_vorbq.(ex.vorbq)) else snd render_mp3q.(ex.mp3q) in
             (try render_to ~gain ~fmt:ex.fmt ~depth ~mp3q ~rate ~title st ~name a b k
              with Ipc.Remote_error (_, why) ->
                (try Sys.remove name with Sys_error _ -> ());
@@ -5105,6 +5110,7 @@ let draw_export_box ui st =
      | 0 -> row 2 "Depth"; choices 2 (Array.map fst render_depths) ex.depth (fun i -> ex.depth <- i)
      | 2 -> row 2 "Depth"; choices 2 (Array.map fst render_fdepths) ex.fdepth (fun i -> ex.fdepth <- i)
      | 3 -> row 2 "Bit rate"; choices 2 (Array.map fst render_opusq) ex.opusq (fun i -> ex.opusq <- i)
+     | 4 -> row 2 "Quality"; choices 2 (Array.map fst render_vorbq) ex.vorbq (fun i -> ex.vorbq <- i)
      | _ -> row 2 "Quality"; choices 2 (Array.map fst render_mp3q) ex.mp3q (fun i -> ex.mp3q <- i));
     row 3 "Rate";
     (* (a rate the project's already: not twice; Opus: 48 kHz alone) *)
@@ -5742,7 +5748,7 @@ let () =
              rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; saving = None; stretching = None; riding = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
-             ex = { fmt = 0; fdepth = 0; opusq = 2; depth = 0; mp3q = 0; rate_i = 0; what = 0; fname = ""; dir = Source.home; numbered = true; loud = 0;
+             ex = { fmt = 0; fdepth = 0; opusq = 2; vorbq = 2; depth = 0; mp3q = 0; rate_i = 0; what = 0; fname = ""; dir = Source.home; numbered = true; loud = 0;
                     chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
