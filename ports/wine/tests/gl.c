@@ -86,8 +86,12 @@ static int gl(void)
   int f, n = 0, ok;
   DWORD t0;
   pump();
+  SetLastError(0);
   f = ChoosePixelFormat(dc, &pfd);
-  if (!f || !SetPixelFormat(dc, f, &pfd)) { printf("gl: FAIL no pixel format (%lu)\n", GetLastError()); return 0; }
+  if (!f) { printf("gl: FAIL ChoosePixelFormat: none (%lu)\n", GetLastError()); return 0; }
+  SetLastError(0);
+  if (!SetPixelFormat(dc, f, &pfd)) { printf("gl: FAIL SetPixelFormat %d (%lu)\n", f, GetLastError()); return 0; }
+  printf("gl pixel format: %d\n", f);
   if (!(rc = wglCreateContext(dc)) || !wglMakeCurrent(dc, rc)) { printf("gl: FAIL no context (%lu)\n", GetLastError()); return 0; }
   printf("gl vendor: %s\ngl renderer: %s\ngl version: %s\n", (const char *)glGetString(GL_VENDOR),
          (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
