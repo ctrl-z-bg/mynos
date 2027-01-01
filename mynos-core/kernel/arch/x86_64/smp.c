@@ -157,6 +157,33 @@ static void flush_tlb(struct cpu * c)
   __asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) : : "memory");
 }
 
+/* DEBUG (mynos-5xe5, not to merge): how long the lock is held, by what
+   came in: 1 + a Linux call's number, 1000 + a native call's, 2000 + a
+   trap's vector, 0 an interrupt; every 10 s on the serial line, the 8
+   that held it longest, in thousands of cycles */
+#define HOLD_KINDS 3000
+static uint64_t hold_t0[8], hold_tot[HOLD_KINDS], hold_max[HOLD_KINDS], hold_last;
+static uint32_t hold_n[HOLD_KINDS];
+uint32_t hold_what[8];
+static void hold_report(uint64_t now)
+{
+  int k, j, best;
+  uint64_t all = 0;
+  for (k = 0; k < HOLD_KINDS; k++) all += hold_tot[k];
+  printk("hold: all "); print_ulong((ulong32_t)(all / 1000)); printk("\n");
+  for (j = 0; j < 8; j++) {
+    best = -1;
+    for (k = 0; k < HOLD_KINDS; k++) if (hold_tot[k] && (best < 0 || hold_tot[k] > hold_tot[best])) best = k;
+    if (best < 0) break;
+    printk("hold: "); print_ulong(best); printk(" n "); print_ulong(hold_n[best]);
+    printk(" kc "); print_ulong((ulong32_t)(hold_tot[best] / 1000));
+    printk(" max "); print_ulong((ulong32_t)(hold_max[best] / 1000)); printk("\n");
+    hold_tot[best] = 0;
+  }
+  for (k = 0; k < HOLD_KINDS; k++) hold_tot[k] = hold_max[k] = 0, hold_n[k] = 0;
+  hold_last = now;
+}
+
 void kernel_enter(void)
 {
   struct cpu * c = arch_cpu();
@@ -174,12 +201,22 @@ void kernel_enter(void)
       k->lock_cycles += kstat_now() - t0;
     }
     if (c->flush) flush_tlb(c);
+    hold_t0[c->id & 7] = kstat_now();
+    hold_what[c->id & 7] = 0;
   }
 }
 
 void kernel_exit(void)
 {
   struct cpu * c = arch_cpu();
+  if (c->depth == 1) {
+    uint64_t now = kstat_now(), h = now - hold_t0[c->id & 7];
+    uint32_t w = hold_what[c->id & 7];
+    if (w >= HOLD_KINDS) w = HOLD_KINDS - 1;
+    hold_tot[w] += h; hold_n[w]++;
+    if (h > hold_max[w]) hold_max[w] = h;
+    if (c->id == 0 && now - hold_last > 10ULL * 1000000 * 3000) hold_report(now);
+  }
   if (--c->depth == 0) __atomic_store_n(&big_serving, big_serving + 1, __ATOMIC_RELEASE);
 }
 

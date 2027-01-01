@@ -363,6 +363,7 @@ void x86_syscall(struct frame * f)
 {
   unsigned i = f->rax & (NCALLS - 1);
   process_descriptor_t * p = processTable[currProcess];
+  { extern uint32_t hold_what[8]; hold_what[arch_cpu()->id & 7] = 1 + (f->rax < 999 ? f->rax : 998); }   /* DEBUG */
   smp_leave_if_dead();
   current_frame = f;
   /* a foreign call (doc/decisions/foreign-calls.md): a process that asked

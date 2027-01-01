@@ -91,6 +91,7 @@ void smp_interrupt(uint64_t vector);
 void x86_trap(struct frame * f)
 {
   uint64_t cr2;
+  { extern uint32_t hold_what[8]; hold_what[arch_cpu()->id & 7] = f->vector == 0x90 ? 1000 + (f->rax < 999 ? f->rax : 998) : 2000 + (f->vector & 511); }   /* DEBUG */
   if (f->vector == 0x90) {
     _mynos_native_call(f);
     return;
