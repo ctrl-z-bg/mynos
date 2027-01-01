@@ -30,6 +30,10 @@ open Style
 (* (ARIADNE_DEBUG) time spent in some of the layout's parts, told with a
    slow layout's profile: calls, and inclusive CPU seconds *)
 let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None || Sys.getenv_opt "ARIADNE_STATS" <> None
+(* the profiles' clock: Unix's time where the program has it (Scripts);
+   the runtime's processor time is a walk of the process's page tables on
+   MyNOS (mynos-mbp5) *)
+let prof_clock : (unit -> float) ref = ref Sys.time
 let prof_acc : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
 (* (the same over the layouts since take_window_profile: ARIADNE_DEBUG's
    every 10 s) *)
@@ -46,9 +50,9 @@ let timed name f =
   else begin
     let outer = !prof_inner in
     prof_inner := 0.;
-    let t0 = Sys.time () in
+    let t0 = !prof_clock () in
     let finish () =
-      let dt = Sys.time () -. t0 in
+      let dt = !prof_clock () -. t0 in
       let self = dt -. !prof_inner in
       prof_inner := outer +. dt;
       (match Hashtbl.find_opt prof_win name with
@@ -2857,9 +2861,9 @@ let rec measure_forced ?(natural = false) ?(fresh = false) o (node : Dom.node) (
     o.dry <- o.dry + 1;
     (* (its line boxes not the box's being laid out where it is measured) *)
     let fb0 = o.firstbl and lb0 = o.lastbl in
-    let t0 = if profiling then Sys.time () else 0. in
+    let t0 = if profiling then !prof_clock () else 0. in
     let r = block o ~force_w:bw ~bfc:{ floats = [] } node st ~x:0 ~y:0 ~cw:bw ~depth:0 in
-    if profiling then prof_add node (Sys.time () -. t0);
+    if profiling then prof_add node (!prof_clock () -. t0);
     o.dry <- o.dry - 1;
     o.firstbl <- fb0; o.lastbl <- lb0;
     let from_top b = if b < 0 then -1 else b - r.mt in

@@ -621,11 +621,19 @@ let describe_root (n : Dom.node) =
 (* [parse ()] the selectors, [run sels] the walk: each timed apart, with
    the collector's work meanwhile (a slow query: its own work, the
    collector's, or other threads' turns?) *)
+(* each thread's processor time (the kernel's: tid, name, ms): a hook,
+   the core being built on the host too; and the process's, their sum.
+   Not the runtime's processor time: MyNOS's getrusage counts the
+   process's pages too, a walk of all its page tables, a large part of a
+   millisecond under YouTube on a Pi, which made every profiled call look
+   that slow (mynos-ra82, mynos-mbp5) *)
+let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
+let process_cpu () = float (List.fold_left (fun a (_, _, c) -> a + c) 0 (!thread_times ())) /. 1000.
 let timed_query clock op (root : Dom.node) sel parse run =
   if not debug_queries then run (parse ())
   else begin
     let g0 = Gc.quick_stat () in
-    let c0 = Sys.time () in
+    let c0 = process_cpu () in
     let t0 = clock () in
     let sels = parse () in
     let t1 = clock () in
@@ -635,7 +643,7 @@ let timed_query clock op (root : Dom.node) sel parse run =
     (* Ariadne's processor time meanwhile, all its threads': near [ms], its
        other threads were working (the runtime lock); far below, it was
        waiting on something else *)
-    let cpu = (Sys.time () -. c0) *. 1000. in
+    let cpu = (process_cpu () -. c0) *. 1000. in
     let ms = (t2 -. t0) *. 1000. in
     if ms > 2. then begin
       let k = ref 0 in
@@ -2650,7 +2658,6 @@ let slow_calls_ms =
   match Sys.getenv_opt "ARIADNE_SLOW_CALLS" with
   | Some s -> Option.value (float_of_string_opt s) ~default:100.
   | None -> -1.
-let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
 let call_timed t op args =
   let s0 = !thread_times () and t0 = t.clock () in
   Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
@@ -2671,14 +2678,13 @@ let call_timed t op args =
 let call t op args =
   if not profiling then (if slow_calls_ms >= 0. then call_timed t op args else call_measured t op args)
   else begin
-    let t0 = t.clock () and c0 = Sys.time () in
+    (* (the clock alone, each call: ARIADNE_SLOW_CALLS has the threads'
+       times; a call over 50 ms told) *)
+    let t0 = t.clock () in
     Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
         let d = t.clock () -. t0 in
-        (* one over 50 ms, with Ariadne's processor time meanwhile (its
-           threads' work, or a wait on something else: mynos-9d65) *)
         if d > 0.05 then
-          !slow_query_log (Printf.sprintf "slow call %s: %.0f ms; Ariadne's processor time %.0f ms"
-                             op (d *. 1000.) ((Sys.time () -. c0) *. 1000.));
+          !slow_query_log (Printf.sprintf "slow call %s: %.0f ms" op (d *. 1000.));
         Mutex.protect op_lock (fun () ->
             let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
             Hashtbl.replace op_times op (n + 1, s +. d);
