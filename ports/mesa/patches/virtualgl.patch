@@ -284,3 +284,18 @@
  	{
  		if(!(eventdpy = _XOpenDisplay(DisplayString(dpy))))
  			THROW("Could not clone X display connection");
+--- a/server/faker-glx.cpp
++++ b/server/faker-glx.cpp
+@@ -1413,7 +1413,11 @@
+ 		CHECK_FAKED(glXGetProcAddress)
+ 
+ 		// GLX_ARB_create_context
+-		CHECK_OPT_FAKED(glXCreateContextAttribsARB)
++		// MyNOS: with the EGL back end there is no real one to need: this one
++		// makes the EGL context (Wine asks for it by name; GLX_ARB_create_context
++		// is in the extensions said)
++		if(fconfig.egl) { CHECK_FAKED(glXCreateContextAttribsARB) }
++		else { CHECK_OPT_FAKED(glXCreateContextAttribsARB) }
+ 
+ 		// GLX_ARB_get_proc_address
+ 		CHECK_FAKED(glXGetProcAddressARB)

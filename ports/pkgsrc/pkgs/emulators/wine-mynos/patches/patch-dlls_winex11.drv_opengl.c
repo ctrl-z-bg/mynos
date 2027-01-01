@@ -1,9 +1,10 @@
 $NetBSD$
 
-MyNOS: Xmynos has no GLX; MyNOS's libGL (VirtualGL) answers for it, and
-says so through glXQueryExtension. Its XQueryExtension, which says the
-same, is not the one called here: libX11 was bound before libGL came, by
-dlopen (mynos-rawl.17). No GLX request reaches the server: glx_opcode 0.
+MyNOS: Xmynos has no GLX; MyNOS's libGL (VirtualGL) answers for it, by
+its own XQueryExtension, asked here by name: the one this file calls is
+libX11's, bound before libGL came by dlopen (mynos-rawl.17). glx_opcode is
+then VirtualGL's, as the GLX errors it makes carry (a context version it
+cannot make: wined3d tries the next one).
 And the GL extension string kept as a copy: it is the context's, which is
 destroyed before the string is read again (init_wgl_extensions); freed
 memory there faulted on MyNOS (status 0xc0000005 from get_pixel_formats).
@@ -25,8 +26,8 @@ memory there faulted on MyNOS (status 0xc0000005 from get_pixel_formats).
      if(!X11DRV_WineGL_InitOpenglInfo()) goto failed;
  
 +#ifdef WINE_MYNOS
-+    Bool (*query)( Display *, int *, int * ) = dlsym( opengl_handle, "glXQueryExtension" );
-+    if (query && query( gdi_display, &error_base, &event_base ))
++    Bool (*query)( Display *, const char *, int *, int *, int * ) = dlsym( opengl_handle, "XQueryExtension" );
++    if (query && query( gdi_display, "GLX", &glx_opcode, &event_base, &error_base ))
 +#else
      if (XQueryExtension( gdi_display, "GLX", &glx_opcode, &event_base, &error_base ))
 +#endif
