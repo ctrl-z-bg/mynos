@@ -711,18 +711,24 @@ static void win_flush(unsigned int at, unsigned int n)
   ig_gtt_flush();
 }
 
-int ig_win_map(unsigned long phys, unsigned int npages, int cached, unsigned long long * gpu)
+/* npages from phys, or each where pages says */
+static int win_map(unsigned long phys, const unsigned long * pages, unsigned int npages, int cached, unsigned long long * gpu)
 {
   int at;
   unsigned int i;
   if (!win_on || !npages || (phys & 4095)) return -1;
   pthread_mutex_lock(&lk);
   if ((at = win_alloc(npages)) < 0) { pthread_mutex_unlock(&lk); rc_say("the window: no room for %u pages\n", npages); return -1; }
-  for (i = 0; i < npages; i++) win_set((unsigned)at + i, (unsigned long long)phys + (unsigned long long)i * 4096, cached);
+  for (i = 0; i < npages; i++) win_set((unsigned)at + i, pages ? pages[i] : (unsigned long long)phys + (unsigned long long)i * 4096, cached);
   win_flush((unsigned)at, npages);
   pthread_mutex_unlock(&lk);
   *gpu = (unsigned long long)(info.win_first + (unsigned)at) * 4096;
   return 0;
+}
+
+int ig_win_map(unsigned long phys, unsigned int npages, int cached, unsigned long long * gpu)
+{
+  return win_map(phys, NULL, npages, cached, gpu);
 }
 
 int ig_win_words(unsigned int n)
@@ -761,33 +767,40 @@ void ig_win_unmap(unsigned long long gpu, unsigned int npages)
 
 /* ---- memory ---- */
 
+/* (any free pages, in order by the GTT: a machine hours up has no large
+   pieces, mynos-9t3u; phys: the first's, the memory's name) */
 #define SMAX 192                                /* (a decoder's: 37 pieces; the programs' 3D contexts: 65) */
-static struct { void * cpu; unsigned long phys, bytes; int used; } spool[SMAX];
+static struct { void * cpu; unsigned long phys, bytes, * pages; int used; } spool[SMAX];
 static int nspool;
 
 int ig_alloc(unsigned long bytes, const char * who, struct ig_mem * m)
 {
   int i, k = -1;
   void * p = NULL;
-  unsigned long phys = 0;
+  unsigned long phys = 0, * pages = NULL;
   bytes = (bytes + 4095) & ~4095ul;
   pthread_mutex_lock(&lk);
   for (i = 0; i < nspool; i++)
-    if (!spool[i].used && spool[i].bytes == bytes) { k = i; spool[i].used = 1; p = spool[i].cpu; phys = spool[i].phys; break; }
+    if (!spool[i].used && spool[i].bytes == bytes) { k = i; spool[i].used = 1; p = spool[i].cpu; phys = spool[i].phys; pages = spool[i].pages; break; }
   pthread_mutex_unlock(&lk);
   if (k < 0) {
-    if (bytes / 4096 > 4096 || !(p = mynos_dmaAlloc((int)(bytes / 4096), &phys))) {
-      rc_say("memory: no %lu KB in one piece for %s\n", bytes >> 10, who);
+    if (bytes / 4096 > 4096 || !(pages = calloc(bytes / 4096, sizeof *pages)) ||
+        !(p = mynos_dmaAlloc((int)(bytes / 4096) | MYNOS_DMA_SCATTERED, pages))) {
+      free(pages);
+      rc_say("memory: no %lu KB for %s\n", bytes >> 10, who);
       return -1;
     }
+    phys = pages[0];
     pthread_mutex_lock(&lk);
-    if (nspool < SMAX) { k = nspool++; spool[k].cpu = p; spool[k].phys = phys; spool[k].bytes = bytes; spool[k].used = 1; }
+    if (nspool < SMAX) { k = nspool++; spool[k].cpu = p; spool[k].phys = phys; spool[k].pages = pages; spool[k].bytes = bytes; spool[k].used = 1; }
     pthread_mutex_unlock(&lk);
   } else memset(p, 0, bytes);
   ig_clflush(p, bytes);
   m->cpu = p; m->phys = phys; m->bytes = bytes;
-  if (ig_win_map(phys, (unsigned)(bytes / 4096), 1, &m->gpu) < 0) { ig_free(m); return -1; }
-  rc_trace("memory: %lu KB at %lx (GTT %llx) for %s\n", bytes >> 10, phys, m->gpu, who);
+  i = win_map(phys, pages, (unsigned)(bytes / 4096), 1, &m->gpu);
+  if (k < 0) free(pages);                       /* (not in the pool: full) */
+  if (i < 0) { ig_free(m); return -1; }
+  rc_trace("memory: %lu KB from %lx (GTT %llx) for %s\n", bytes >> 10, phys, m->gpu, who);
   return 0;
 }
 
@@ -809,7 +822,7 @@ void ig_free_back(struct ig_mem * m)
   ig_free(m);
   pthread_mutex_lock(&lk);
   for (i = 0; i < nspool; i++)
-    if (spool[i].phys == phys && !spool[i].used) { spool[i] = spool[--nspool]; munmap(cpu, bytes); break; }
+    if (spool[i].phys == phys && !spool[i].used) { free(spool[i].pages); spool[i] = spool[--nspool]; munmap(cpu, bytes); break; }
   pthread_mutex_unlock(&lk);
 }
 

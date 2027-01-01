@@ -649,6 +649,11 @@ void * mynos_dmaAlloc(int npages, unsigned long * phys);
    right by hand (dc cvac, dc civac). AArch64's only: elsewhere ignored
    (x86's DMA is coherent) */
 #define MYNOS_DMA_UNCACHED 0x10000
+/* in npages: not in one piece, but any free pages, up to 16384 (64 MB):
+   phys is an array, each page's physical address in it. For a device with
+   page tables of its own (a GPU): memory long in use has free pages when
+   it has no large free piece. All of them, or NULL */
+#define MYNOS_DMA_SCATTERED 0x20000
 /* the same, from an ELF image in memory */
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp);
 

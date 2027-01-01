@@ -136,7 +136,7 @@ void * __OS_mapPhysicalWC(paddr_t phys, uint32_t npages);
 #define DMA_AREA_SIZE 0x10000
 extern uint32_t __dma_area;
 void * __OS_mapDmaArea(void);
-void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached);
+void * __OS_allocDma(uint32_t npages, int uncached, int scattered);
 void * __OS_askPagesFrom(void * pageaddr, unsigned int npages,
 			 int alloc_now, pte_t flags);
 

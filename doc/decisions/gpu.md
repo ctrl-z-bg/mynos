@@ -671,6 +671,11 @@ has mapped cannot be taken from it: the pages of a buffer it closed are
 its own to have again, and others' only after its end. (A child it forked
 keeps them mapped after it: known, not closed.)
 
+**Memory in single pages.** A buffer, up to 64 MB, is any free pages, which
+the GPU's page table puts in order: a machine hours up has no large pieces
+left (`device-memory.md`, mynos-9t3u). gpud takes them 4 MB at a time and
+gives them back when no program draws, once the engine is off.
+
 **A job that hangs** or faults (an address not its own; a second without
 progress; ten seconds in all): the engine is reset, the fence is done, the
 count of jobs lost rises: Mesa sees it as Linux's reset counter.
@@ -680,9 +685,7 @@ count of jobs lost rises: Mesa sees it as Linux's reset counter.
 an address the program chose, submit on a queue, fences): the same shape.
 What will be added when a backend needs it, not before: where a buffer
 lives (video memory or not) and whether it sees the processor's caches, as
-arguments of a new create; a buffer of several pieces of memory, over the
-16 MB one piece has now (inside gpud: the protocol says nothing of
-pieces); a queue for each engine, for which submit names the fences
+arguments of a new create; a queue for each engine, for which submit names the fences
 already. A GPU with no page table for each program (a Radeon Palm's
 generation, as far as known) cannot serve render/1 to every program: its
 commands would have to be checked, or its programs trusted.
@@ -775,8 +778,9 @@ TravelMate, 85 frames a second (the median; `doc/JOURNAL-next.md`,
 Luanti, from pkgsrc, by the same way, the same view on both backends at
 1024x700: the HD 4000 51 frames a second and the Pi 500 39 with light
 settings; 5.9 and 12.5 with every effect and shadows of 1024
-(`doc/JOURNAL-next.md`, 2027-01-01, mynos-9td1). Its shadows of 2048 need a
-buffer over render/1's 16 MB (mynos-9t3u).
+(`doc/JOURNAL-next.md`, 2027-01-01, mynos-9td1). Its shadows of 2048 need
+buffers over 16 MB: made since mynos-9t3u, 6.1 on the HD 4000, 167 MB of the
+GPU's memory.
 
 ## Licences
 
