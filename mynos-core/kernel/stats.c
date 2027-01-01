@@ -23,6 +23,7 @@
 #include "kstat.h"
 
 struct kstat kstat;
+uint64_t kstat_start;
 
 void __OS_fillStats(mynos_stats_t * st) {
   if (!__mem_userArea(st, sizeof(mynos_stats_t))) return;

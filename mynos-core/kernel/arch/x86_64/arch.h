@@ -66,8 +66,7 @@ static inline void arch_irq_restore(unsigned long flags) {
   __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
 }
 
-void x86_idle(void);                   /* speed.c: HLT, or deeper */
-static inline void arch_wait_interrupt(void) { x86_idle(); }
+static inline void arch_wait_interrupt(void) { __asm__ volatile ("hlt"); }
 
 static inline void arch_halt_forever(void) {
   __asm__ volatile ("cli");

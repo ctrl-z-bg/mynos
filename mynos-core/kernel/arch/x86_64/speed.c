@@ -13,24 +13,31 @@
  * The processors' speed (mynos-sx86). An Intel processor from Skylake on
  * chooses its clock by itself (HWP, "Speed Shift"; Intel's manual, volume
  * 3, "Hardware-controlled performance states"), once a system turns it on
- * and says between which levels: until then it stays as the firmware left
- * it. Every processor of the PC: the whole range, its preference in the
- * middle between speed and energy (0x80, as Linux's balance_performance).
+ * and says between which levels, and how much it cares for energy: until
+ * then each stays as the firmware left it. Every processor of the PC: the
+ * whole range, speed preferred (0). The preference in the middle (0x80,
+ * Linux's balance_performance) took processor 0 of the ASUS TUF Dash F15
+ * (i7-12650H) from 4.6 GHz, as its firmware left it, to 3.8.
  *
- * The true speed is measured while processor 0 works for 10 ms: APERF
- * counts at the clock it has, MPERF at the TSC's. Said at boot three
- * times: as the firmware left it; with HWP; with the other processors
- * started and idle (how deep they sleep decides how much turbo is left).
+ * Each says its true clock as it starts, working for 10 ms: APERF counts
+ * at the clock it has, MPERF at the TSC's. "nohwp" on the kernel's line:
+ * measured, left as it is.
  *
- * "deepidle" on the kernel's line: an idle processor waits in MWAIT's C6,
- * not in HLT (C1). A trial: C6 takes longer to wake from.
+ * How much turbo is left to those that work depends on how many cores are
+ * awake, and one in HLT (C1) counts as awake: there 4.6 GHz with one, 4.4
+ * with three, 4.1 with five or more. So a processor idle for longer than
+ * a turn of its timer (10 ms) sleeps in C6 (MWAIT), where its core counts
+ * no more; until then in HLT, which it leaves in 2 us and not in 170.
+ * Processor 0, the devices' interrupts and the clock, never does.
+ * "nodeep" on the kernel's line: HLT only.
  */
 
 #include "global.h"
 #include "arch.h"
 #include "clock.h"
 #include "video.h"
-#include "delay.h"
+#include "process.h"
+#include "kstat.h"
 #include "speed.h"
 
 #define MPERF 0xE7
@@ -39,8 +46,12 @@
 #define HWP_CAPABILITIES 0x771
 #define HWP_REQUEST      0x774
 
-int x86_option_deepidle;
-int x86_deep;                          /* MWAIT's C6 usable, and asked for */
+#define TURBO_RATIO_LIMIT 0x1AD
+
+int x86_option_nohwp, x86_option_nodeep, x86_option_clocklog;
+static int deep;                       /* C6 by MWAIT: there, and wanted */
+
+static struct { uint32_t left, full, levels, kind; } speed[MAXCPUS];
 
 static uint64_t rdmsr(uint32_t msr)
 {
@@ -59,80 +70,113 @@ static void cpuid(uint32_t leaf, uint32_t * a, uint32_t * b, uint32_t * c, uint3
   __asm__ volatile ("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "0"(leaf), "2"(0));
 }
 
-/* CPUID 6's EAX (bit 2: the APIC's timer goes on in deep sleep; 7: HWP;
-   10: its preference) and ECX (bit 0: APERF, MPERF); 0 without the leaf */
-static uint32_t power(uint32_t * ecx)
+/* this processor busy for [ms] */
+static void busy(int ms)
 {
-  uint32_t a, b, c, d;
-  *ecx = 0;
-  cpuid(0, &a, &b, &c, &d);
-  if (a < 6) return 0;
-  cpuid(6, &a, &b, &c, &d);
-  *ecx = c;
-  return a;
+  uint64_t end = clock_tsc() + clock_tsc_hz / 1000 * ms;
+  while (clock_tsc() < end) ;
 }
 
-/* this processor's clock in MHz while it works for 10 ms; 0: not known */
-uint32_t x86_speed_mhz(void)
+/* its clock in MHz, working for 10 ms (APERF, MPERF there, the TSC's speed known) */
+static uint32_t measure(void)
 {
-  uint32_t ecx;
-  uint64_t a, m, end;
-  unsigned long flags;
-  power(&ecx);
-  if (!(ecx & 1) || !clock_tsc_hz) return 0;
-  flags = arch_irq_save();
+  uint64_t a, m;
+  unsigned long flags = arch_irq_save();
   a = rdmsr(APERF); m = rdmsr(MPERF);
-  for (end = clock_tsc() + clock_tsc_hz / 100; clock_tsc() < end; ) ;
+  busy(10);
   a = rdmsr(APERF) - a; m = rdmsr(MPERF) - m;
   arch_irq_restore(flags);
   return m ? (uint32_t)(a * (clock_tsc_hz / 1000000) / m) : 0;
 }
 
-void x86_speed_say(const char * when, uint32_t mhz)
+/* MONITOR and MWAIT, C6's hint (0x20, by its number of sub-states), and an
+   APIC timer that goes on there (CPUID 6, EAX 2) */
+static int c6_there(void)
 {
-  if (!mhz) return;
-  printk("Processor 0's clock, ");
-  printk((char *)when);
-  printk(": ");
-  print_uint(mhz);
-  printk(" MHz\n");
+  uint32_t a, b, c, d;
+  cpuid(6, &a, &b, &c, &d);
+  if (!(a & 4)) return 0;
+  cpuid(1, &a, &b, &c, &d);
+  if (!(c & 8)) return 0;
+  cpuid(5, &a, &b, &c, &d);
+  return (c & 1) && (d >> 12 & 15);
 }
 
-void x86_speed_init(int first)
+void x86_speed_init(int n)
 {
-  uint32_t ecx, eax = power(&ecx), a, b, c, d;
-  uint64_t caps;
-  if (first) {
-    x86_speed_say("as the firmware left it", x86_speed_mhz());
-    cpuid(0, &a, &b, &c, &d);
-    if (x86_option_deepidle && a >= 5 && (eax & 4)) {
-      cpuid(1, &a, &b, &c, &d);
-      if (c & 8) {                     /* MONITOR, MWAIT; then C6's hint, 0x20, by its sub-states */
-        cpuid(5, &a, &b, &c, &d);
-        x86_deep = (c & 1) && (d >> 12 & 15);
-      }
-      printk(x86_deep ? "deepidle: an idle processor waits in C6\n" : "deepidle: no C6 by MWAIT here\n");
-    }
-  }
-  if (!(eax & 1 << 7)) return;
+  uint32_t a, b, c, d, max, can;
+  uint64_t caps, range;
+  cpuid(0, &max, &b, &c, &d);
+  if (max < 6) return;
+  if (n == 0) deep = !x86_option_nodeep && c6_there();
+  if (max >= 0x1A) { cpuid(0x1A, &a, &b, &c, &d); speed[n].kind = a >> 24; }
+  cpuid(6, &a, &b, &c, &d);            /* EAX 7: HWP, 10: its preference; ECX 0: APERF, MPERF */
+  can = (c & 1) && clock_tsc_hz;
+  if (can) speed[n].left = measure();
+  if (!(a & 1 << 7) || x86_option_nohwp) return;
   wrmsr(PM_ENABLE, 1);                 /* (until the next reset) */
   caps = rdmsr(HWP_CAPABILITIES);      /* highest 7:0, lowest 31:24 */
-  wrmsr(HWP_REQUEST, (caps >> 24 & 0xFF) | (caps & 0xFF) << 8 | (eax & 1 << 10 ? 0x80ULL << 24 : 0));
-  if (first) {
-    printk("HWP on: levels ");
-    print_uint(caps >> 24 & 0xFF); printk(" to "); print_uint(caps & 0xFF);
-    printk(", before "); print_uint(caps >> 8 & 0xFF); printk(" guaranteed\n");
-    delay(20);
-    x86_speed_say("with HWP", x86_speed_mhz());
-  }
+  speed[n].levels = caps & 0xFF;
+  range = (caps >> 24 & 0xFF) | (caps & 0xFF) << 8;
+  wrmsr(HWP_REQUEST, range);
+  if (can) { busy(20); speed[n].full = measure(); }
 }
 
-/* the next interrupt waited for, interrupts on (sti's effect begins after
-   the instruction that follows it: none is lost between the two) */
-void x86_idle(void)
+void x86_speed_say(int n)
+{
+  if (!speed[n].left) return;
+  printk(speed[n].kind == 0x20 ? ", an E-core: " : speed[n].kind == 0x40 ? ", a P-core: " : ": ");
+  print_uint(speed[n].left); printk(" MHz as the firmware left it");
+  if (!speed[n].levels) return;
+  printk("; HWP, level "); print_uint(speed[n].levels);
+  printk(" at most: ");
+  print_uint(speed[n].full);
+}
+
+/* the turbo's levels by how many cores are awake (the trial) */
+void x86_speed_turbo(void)
+{
+  uint64_t r;
+  int i;
+  if (speed[0].levels) {
+    r = rdmsr(TURBO_RATIO_LIMIT);
+    printk("Turbo, by the cores awake:");
+    for (i = 0; i < 8; i++, r >>= 8) { printk(" "); print_uint(r & 0xFF); }
+    printk("\n");
+  }
+  printk(deep ? "Idle processors: C6\n" : "Idle processors: HLT\n");
+}
+
+/* processor n's idle loop, one turn: interrupts on, the next one waited
+   for (sti's effect begins after the instruction that follows it: none is
+   lost between the two). Deep once a whole wait brought it no thread. */
+void x86_idle(int n)
 {
   static uint64_t watched[8] __attribute__((aligned(64)));   /* (nobody writes it) */
-  if (!x86_deep) { __asm__ volatile ("sti; hlt"); return; }
+  static uint64_t was[MAXCPUS];
+  uint64_t now = n < KSTAT_CPUS ? kstat.cpu[n].to_idle : 0;
+  if (!deep || now != was[n]) {
+    was[n] = now;
+    __asm__ volatile ("sti; hlt; cli");
+    return;
+  }
   __asm__ volatile ("monitor" : : "a"(watched), "c"(0), "d"(0));
-  __asm__ volatile ("sti; mwait" : : "a"(0x20), "c"(0));
+  __asm__ volatile ("sti; mwait; cli" : : "a"(0x20), "c"(0));
+}
+
+/* "clocklog": every 5 s, the clock of a processor that worked for more
+   than a tenth of them (at its timer's interrupt; the trial) */
+void x86_speed_tick(int n)
+{
+  static struct { uint64_t a, m, t; uint32_t n; } last[MAXCPUS];
+  uint64_t a, m, t;
+  if (!x86_option_clocklog || !speed[n].left || ++last[n].n % 500) return;
+  a = rdmsr(APERF); m = rdmsr(MPERF); t = clock_tsc();
+  if (last[n].t && (m - last[n].m) * 10 > t - last[n].t) {
+    printk("clock: processor "); print_uint(n); printk(": ");
+    print_uint((uint32_t)((a - last[n].a) * (clock_tsc_hz / 1000000) / (m - last[n].m)));
+    printk(" MHz, awake ");
+    print_uint((uint32_t)((m - last[n].m) * 100 / (t - last[n].t))); printk("%\n");
+  }
+  last[n].a = a; last[n].m = m; last[n].t = t;
 }

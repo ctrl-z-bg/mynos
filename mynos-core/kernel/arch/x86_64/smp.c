@@ -300,6 +300,7 @@ void smp_interrupt(uint64_t vector)
     processTable[c->process]->cpuTicks += 10;     /* PIT ticks: 1 ms */
   if (vector == VEC_TIMER && c->thread)
     c->thread->cpuTicks += 10;                    /* and its thread's */
+  if (vector == VEC_TIMER) x86_speed_tick((int)c->id);
   sched();
 }
 
@@ -474,10 +475,16 @@ static void boot_exit(void)  { kernel_exit(); arch_irq_enable(); }
 
 void arch_smp_start(void)
 {
-  uint32_t ids[MAXCPUS], me, mhz;
+  uint32_t ids[MAXCPUS], me;
   int count, i, k, t;
 
-  x86_speed_init(1);
+  x86_speed_init(0);
+  boot_enter();
+  printk("Processor 0");
+  x86_speed_say(0);
+  printk("\n");
+  x86_speed_turbo();
+  boot_exit();
   lapic = PHYS_TO_VIRT(rdmsr(0x1B) & 0xFFFFF000);
   lapic_enable();
   me = lapic_id();
@@ -550,11 +557,6 @@ void arch_smp_start(void)
   print_uint(ncpus);
   printk("\n");
   boot_exit();
-  delay(20);                                 /* (the others asleep again) */
-  mhz = x86_speed_mhz();
-  boot_enter();
-  x86_speed_say("the others started and idle", mhz);
-  boot_exit();
 }
 
 /* another processor's first C: its struct cpu, tables and devices */
@@ -570,7 +572,7 @@ void ap_main(uint64_t n)
   idt_load();
   arch_init_calls();
   fpu_init();
-  x86_speed_init(0);
+  x86_speed_init((int)n);
   arch_write_protect_kernel();
   lapic_enable();
   lapic_write(LAPIC_LINT0, 1 << 16);         /* the 8259's interrupts: processor 0's */
@@ -592,7 +594,9 @@ void ap_main(uint64_t n)
   print_uint(n);
   printk(" started (APIC ");
   print_uint(c->apic_id);
-  printk(")\n");
+  printk(")");
+  x86_speed_say((int)n);
+  printk("\n");
   kernel_exit();
 
   /* its time slices: the timer, periodic, every 10 ms */
@@ -602,5 +606,5 @@ void ap_main(uint64_t n)
   ap_started = 1;
 
   /* the idle loop: interrupts (its timer, an IPI) bring threads */
-  for (;;) { x86_idle(); arch_irq_disable(); }
+  for (;;) x86_idle((int)n);
 }

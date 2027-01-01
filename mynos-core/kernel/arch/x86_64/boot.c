@@ -327,7 +327,7 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
 }
 
 /* "nopit" on the kernel's command line: the PIT taken for one that does
-   not count (clock.c's way tried where it does); "deepidle": speed.c */
+   not count (clock.c's way tried where it does); "nohwp", "nodeep", "clocklog": speed.c */
 int x86_option_nopit;
 static int option(const multiboot_info_t * mb, const char * w)
 {
@@ -345,7 +345,9 @@ static int option(const multiboot_info_t * mb, const char * w)
 static void options(const multiboot_info_t * mb)
 {
   x86_option_nopit = option(mb, "nopit");
-  x86_option_deepidle = option(mb, "deepidle");
+  x86_option_nohwp = option(mb, "nohwp");
+  x86_option_nodeep = option(mb, "nodeep");
+  x86_option_clocklog = option(mb, "clocklog");
 }
 
 /* start.asm's: the information in Multiboot 1's form, the memory's size

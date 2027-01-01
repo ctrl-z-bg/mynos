@@ -164,6 +164,7 @@ void prova() {
 #endif
 
 void initScheduler() {
+  kstat_start = kstat_now();
   pqInit(&timerQueue);
   pqInit(&readyQueue);
 }

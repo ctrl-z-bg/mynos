@@ -2,16 +2,13 @@
 #ifndef X86_64_SPEED_H
 #define X86_64_SPEED_H
 
-#include "global.h"
+/* "nohwp", "nodeep", "clocklog" on the kernel's line */
+extern int x86_option_nohwp, x86_option_nodeep, x86_option_clocklog;
 
-extern int x86_option_deepidle;   /* "deepidle" on the kernel's line */
-
-/* each processor's own; [first]: processor 0's, which measures and says */
-void x86_speed_init(int first);
-/* this processor's clock in MHz, working for 10 ms (0: not known); said */
-uint32_t x86_speed_mhz(void);
-void x86_speed_say(const char * when, uint32_t mhz);
-/* interrupts on, the next one waited for */
-void x86_idle(void);
+void x86_speed_init(int n);       /* processor n's own, on it */
+void x86_speed_say(int n);        /* what it measured, on the line begun */
+void x86_speed_turbo(void);
+void x86_speed_tick(int n);       /* at its timer's interrupt */
+void x86_idle(int n);             /* its idle loop, one turn; interrupts off after */
 
 #endif
