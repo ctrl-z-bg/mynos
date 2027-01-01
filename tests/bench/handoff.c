@@ -12,6 +12,11 @@
      pipe    a byte to B and back, by two pipes
      relay   A's byte to a process that passes it on to B (wineserver
              setting an event), B's answer straight back by a pipe
+     calls   B does work in the kernel (20 stats of /tmp, tmpfs's
+             requests) while A sleeps on a futex for the answer
+     ycalls  the same while A calls sched_yield till the answer comes, as
+             wined3d's waiting thread does: what a thread entering the
+             kernel flat out costs the others
 
    Lines "handoff: busy N  WHAT  X us each, worst Y ms"; "handoff: over". */
 #include <pthread.h>
@@ -20,6 +25,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
@@ -54,8 +60,15 @@ static void pause_(void) { __asm__ volatile ("yield"); }
 static void fwait(volatile int * w, int v) { syscall(SYS_futex, w, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0); }
 static void fwake(volatile int * w) { syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0); }
 
-enum { SPIN, YIELD, FUTEX, CSMT, PIPE, RELAY, MODES };
-static const char * names[MODES] = { "spin", "yield", "futex", "csmt", "pipe", "relay" };
+enum { SPIN, YIELD, FUTEX, CSMT, PIPE, RELAY, CALLS, YCALLS, MODES };
+static const char * names[MODES] = { "spin", "yield", "futex", "csmt", "pipe", "relay", "calls", "ycalls" };
+
+static void kernel_work(void)
+{
+  struct stat st;
+  int k;
+  for (k = 0; k < 20; k++) stat("/tmp", &st);
+}
 
 /* B: waits for work (the word's new value), answers done = that value */
 static void * thread_b(void * v)
@@ -74,7 +87,7 @@ static void * thread_b(void * v)
     switch (m) {
     case SPIN: while (work == seen && !quit) pause_(); break;
     case YIELD: while (work == seen && !quit) sched_yield(); break;
-    case FUTEX: while (work == seen && !quit) fwait(&work, seen); break;
+    case FUTEX: case CALLS: case YCALLS: while (work == seen && !quit) fwait(&work, seen); break;
     case CSMT: {
       int k;
       for (k = 0; k < 2000 && work == seen; k++) pause_();
@@ -89,8 +102,9 @@ static void * thread_b(void * v)
     }
     if (quit) return NULL;
     seen = work;
+    if (m == CALLS || m == YCALLS) kernel_work();
     done = seen;
-    if (m == FUTEX) fwake(&done);
+    if (m == FUTEX || m == CALLS) fwake(&done);
   }
 }
 
@@ -106,6 +120,16 @@ static void round_trip(int i)
     while ((d = done) != i) fwait(&done, d);
     break;
   }
+  case CALLS: {
+    int d;
+    work = i; fwake(&work);
+    while ((d = done) != i) fwait(&done, d);
+    break;
+  }
+  case YCALLS:
+    work = i; fwake(&work);
+    while (done != i) sched_yield();
+    break;
   case CSMT: {
     int k;
     work = i;
