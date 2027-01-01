@@ -467,6 +467,13 @@ let source = {js|
     clock.n++;
     if (clock.styleWatched || (e[$ceState] === "custom" && e[$ceDef].observed.has("style"))) flushStyle();
   };
+  // (ARIADNE_NOTES=all: the page's errors and console warnings told to
+  // the system's log; asked once, at the first)
+  let notesAllV;
+  const pageNote = m => {
+    if (notesAllV === undefined) { try { notesAllV = D("notesAll")[0] === "1"; } catch (e) { notesAllV = false; } }
+    if (notesAllV) try { D("noteAll", String(m).slice(0, 400)); } catch (e) {}
+  };
   const D = (op, ...a) => {
     if (clock.style && !parseOps.has(op)) flushStyle();
     if (pendingSheets.size && !parseOps.has(op)) flushSheets();
@@ -548,8 +555,9 @@ let source = {js|
     // browsers' consoles show it
     const withStack = a => a.map(x => x instanceof Error && typeof x.stack === "string" ? String(x) + "\n" + x.stack : x);
     try {
-      Object.defineProperty(c, "error", { value: (...a) => error.apply(c, withStack(a)), writable: true, enumerable: true, configurable: true });
-      Object.defineProperty(c, "warn", { value: (...a) => warn.apply(c, withStack(a)), writable: true, enumerable: true, configurable: true });
+      const noteArgs = (k, a) => { try { pageNote("console." + k + ": " + a.map(x => x instanceof Error ? String(x) : typeof x === "object" ? Object.prototype.toString.call(x) : String(x)).join(" ")); } catch (e) {} };
+      Object.defineProperty(c, "error", { value: (...a) => { noteArgs("error", a); return error.apply(c, withStack(a)); }, writable: true, enumerable: true, configurable: true });
+      Object.defineProperty(c, "warn", { value: (...a) => { noteArgs("warn", a); return warn.apply(c, withStack(a)); }, writable: true, enumerable: true, configurable: true });
     } catch (e) {}
     def("debug", (...a) => log.apply(c, a));
     def("info", (...a) => log.apply(c, a));
@@ -11053,6 +11061,7 @@ let source = {js|
   }
   g.PromiseRejectionEvent = PromiseRejectionEvent;
   g[$unhandledRejection] = function (promise, reason) {
+    pageNote("unhandled rejection: " + String(reason) + (reason && reason.stack ? " | " + String(reason.stack).split("\n").slice(0, 3).join(" | ") : ""));
     const e = new PromiseRejectionEvent("unhandledrejection", { cancelable: true, promise, reason });
     if (g.dispatchEvent(e))
       console.error("Uncaught (in promise) " + String(reason) + (reason && reason.stack ? "\n" + reason.stack : ""));
@@ -11394,6 +11403,7 @@ let source = {js|
   g.reportError = function (e) {
     const ev = new Event("error", { cancelable: true });
     ev.error = e; ev.message = String(e && e.message || e); ev.filename = ""; ev.lineno = 0; ev.colno = 0;
+    pageNote("error: " + String(e) + (e && e.stack ? " | " + String(e.stack).split("\n").slice(0, 3).join(" | ") : ""));
     if (g.dispatchEvent(ev)) console.error(String(e) + (e && e.stack ? "\n" + e.stack : ""));
   };
   g[$reportError] = g.reportError;   // (jsd-v8's: a FinalizationRegistry's callback that threw)

@@ -618,6 +618,10 @@ let slow_query_log : (string -> unit) ref = ref prerr_endline
 let note_log : (string -> unit) ref = ref prerr_endline
 let notes = Atomic.make 0
 let note m = if Atomic.fetch_and_add notes 1 < 300 then !note_log (if String.length m > 200 then String.sub m 0 200 else m)
+(* ARIADNE_NOTES=all (Loader's too): a page's uncaught errors, unhandled
+   rejections, console.error and console.warn, told (at most 2000) *)
+let notes_all = Sys.getenv_opt "ARIADNE_NOTES" = Some "all"
+let page_notes = Atomic.make 0
 let note_fetch args r =
   let where u = match String.index_opt u '?' with Some i -> String.sub u 0 i | None ->
     (match String.index_opt u '#' with Some i -> String.sub u 0 i | None -> u) in
@@ -2127,6 +2131,10 @@ let rec call_ t op (args : string list) : string list =
      | None -> [ "!"; "no such request" ])
   (* the prelude's note of a media failure (note_log) *)
   | "mediaLog", [ m ] -> note ("media: " ^ m); []
+  | "notesAll", [] -> [ if notes_all then "1" else "0" ]
+  | "noteAll", [ m ] ->
+    if notes_all && Atomic.fetch_and_add page_notes 1 < 2000 then
+      !note_log ("page: " ^ (if String.length m > 400 then String.sub m 0 400 else m)); []
   | "box", [ n ] -> box_of t n
   (* several elements' boxes in one call, each its length first (an
      IntersectionObserver's targets: a round trip each was 2000 a second

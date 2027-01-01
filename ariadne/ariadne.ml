@@ -295,6 +295,7 @@ let () = Media_element.log := (fun m -> trace "%s" m)
 
 let () = Dom_api.slow_query_log := (fun m -> trace "%s" m)
 let () = Dom_api.note_log := (fun m -> Mynos.log (Printf.sprintf "ariadne: %s\n" m))
+let () = Loader.note_hook := (fun m -> Mynos.log (Printf.sprintf "ariadne: request %s\n" m))
 
 (* a style sheet's text, fetched ([get]: the page's fetches begun ahead) *)
 (* the sheets' texts, by URL (a <link>'s CSSOM sheet is made from it) *)
