@@ -286,7 +286,7 @@ if [ "\$grub_platform" = pc ]; then
 fi
 menuentry "MyNOS $version (x86-64)" {
     multiboot2 /boot/mynos/kernel.elf
-    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk firmware=\$grub_platform $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -295,7 +295,7 @@ menuentry "MyNOS $version (x86-64)" {
 }
 menuentry "MyNOS $version (x86-64), its messages on the screen" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk firmware=\$grub_platform $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -304,7 +304,7 @@ menuentry "MyNOS $version (x86-64), its messages on the screen" {
 }
 menuentry "MyNOS $version (x86-64, 800x600, its messages on the screen)" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk firmware=\$grub_platform $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -341,7 +341,7 @@ menuentry "MyNOS $version (${e%%|*})" {
         915resolution -q 5c 1024 600 32
     fi
     multiboot /boot/mynos/i386/kernel.elf
-    module /boot/mynos/i386/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run32
+    module /boot/mynos/i386/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk firmware=\$grub_platform $c_run32
     module /boot/mynos/i386/registry registry $c_reg32
     module /boot/mynos/i386/memrofsd memrofsd $c_mem32
     module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk $c_rd32

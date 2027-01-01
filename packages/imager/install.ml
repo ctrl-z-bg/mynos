@@ -24,7 +24,19 @@
    written); the first and last MB of every old partition (MBR or GPT:
    file systems' signatures, a RAID's or NTFS's at their end) zeroed,
    but where the new volume's own sectors go. Everything written is read back and compared; then
-   the backup header, the primary header and sector 0, last. *)
+   the backup header, the primary header and sector 0, last.
+
+   As a BIOS starts it (mynos-hxql: a machine started by one, or the
+   profile's "partitions mbr"), the disk is laid out as the stick is
+   instead: an MBR holding GRUB's boot code (the stick's sector 0: boot.img
+   pointing at sector 1) and one partition, FAT32 (0x0C), active, from
+   sector 2048; GRUB's core (the stick's sectors 1 to 2047, its blocklist
+   from sector 2 as there) in the gap. The same volume in it, grown; no
+   GPT (the old one's headers zeroed as above). UEFI starts such a disk
+   too, from its FAT partition's \EFI\BOOT\BOOTX64.EFI, as it starts the
+   stick. *)
+
+type layout = Gpt | Mbr
 
 exception Bad of string
 let bad fmt = Printf.ksprintf (fun s -> raise (Bad s)) fmt
@@ -227,6 +239,31 @@ let protective_mbr n =
   set_u16 b 510 0xAA55;
   Bytes.to_string b
 
+(* {1 The MBR}, as a BIOS starts the disk: [area] the source's first MB *)
+
+let check_boot_area area =
+  if String.length area <> start * 512 then bad "the system's disk's first MB did not all come";
+  if u16 area 510 <> 0xAA55 then bad "the system's disk has no MBR: no BIOS boot code to copy";
+  if u32 area 0x5C <> 1 || u32 area 0x60 <> 0 then
+    bad "the system's disk's boot code does not load GRUB's core from sector 1 (not a stick of tools/make-usb-pc.sh's)";
+  if u32 area (512 + 0x1F4) <> 2 || u32 area (512 + 0x1F8) <> 0 then
+    bad "GRUB's core on the system's disk does not go on from sector 2 (not a stick of tools/make-usb-pc.sh's)"
+
+let mbr_sector area g ~signature =
+  let b = Bytes.of_string (String.sub area 0 512) in
+  Bytes.blit_string signature 0 b 440 4;
+  set_u16 b 444 0;
+  Bytes.fill b 446 64 '\000';
+  let e = 446 in
+  set_u8 b e 0x80;
+  set_u8 b (e + 1) 0xFE; set_u8 b (e + 2) 0xFF; set_u8 b (e + 3) 0xFF;
+  set_u8 b (e + 4) 0x0C;
+  set_u8 b (e + 5) 0xFE; set_u8 b (e + 6) 0xFF; set_u8 b (e + 7) 0xFF;
+  set_u32 b (e + 8) start;
+  set_u32 b (e + 12) g.total_new;
+  set_u16 b 510 0xAA55;
+  Bytes.to_string b
+
 (* the partition's size, in sectors, for [mb] megabytes asked (the
    source's at least, the disk's room at most) *)
 let size_for d ~mb bs =
@@ -241,7 +278,11 @@ let size_for d ~mb bs =
    source volume's sectors, [emit v data] (v: the volume's sector number,
    data: whole sectors), in any order, each once. [say] the steps. The
    volume's serial, as GRUB says it, returned *)
-let run ~say ~dev ~bs ~total produce =
+let run ?(layout = Gpt) ?boot_area ~say ~dev ~bs ~total produce =
+  let area = match layout, boot_area with
+    | Mbr, Some a -> check_boot_area a; a
+    | Mbr, None -> bad "no BIOS boot code from the system's disk"
+    | Gpt, _ -> "" in
   let d = try Block.connect ~service:dev () with _ -> bad "%s: no such device" dev in
   let n = Block.sectors d in
   let last = n - 1 in
@@ -250,8 +291,13 @@ let run ~say ~dev ~bs ~total produce =
   if esp_last > last - 33 then bad "%s: %d MB, too small for %d MB" dev (n / 2048) (g.total_new / 2048);
   let o = { d; dev; runs = []; count = 0 } in
   let old, old_backup = io o (fun () -> old_layout d) in
-  say (Printf.sprintf "%s: a GPT, an EFI system partition of %d MB (FAT32, %d clusters of %d KB: the system's %d MB grown), the rest unallocated"
-         dev (g.total_new / 2048) g.clusters (g.spc / 2) (g.total_old / 2048));
+  (match layout with
+   | Gpt ->
+     say (Printf.sprintf "%s: a GPT, an EFI system partition of %d MB (FAT32, %d clusters of %d KB: the system's %d MB grown), the rest unallocated"
+            dev (g.total_new / 2048) g.clusters (g.spc / 2) (g.total_old / 2048))
+   | Mbr ->
+     say (Printf.sprintf "%s: an MBR with GRUB's boot code, a partition of %d MB, active (FAT32, %d clusters of %d KB: the system's %d MB grown), the rest unallocated"
+            dev (g.total_new / 2048) g.clusters (g.spc / 2) (g.total_old / 2048)));
   if old <> [] then say (Printf.sprintf "%s: its %d old partitions' first and last MB zeroed (what they held: never found again)" dev (List.length old));
   (* no table valid while it is written *)
   io o (fun () ->
@@ -263,7 +309,7 @@ let run ~say ~dev ~bs ~total produce =
      past them its free clusters, which nothing reads) *)
   let copied_last = start + map g (g.total_old - 1) in
   let wipe a b =
-    let a = max a 34 and b = min b (last - 33) in
+    let a = max a (if layout = Mbr then start else 34) and b = min b (last - 33) in
     let cut (a, b) = if a > b then [] else
         if b < start || a > copied_last then [ (a, b) ]
         else List.filter (fun (x, y) -> x <= y) [ (a, start - 1); (copied_last + 1, b) ] in
@@ -276,11 +322,12 @@ let run ~say ~dev ~bs ~total produce =
       | (x, y) :: rest when a <= y + 1 -> (x, max y b) :: rest
       | _ -> (a, b) :: acc) [] (List.sort compare wipes) |> List.rev in
   List.iter (fun (a, b) -> zeros o a (b - a + 1)) wipes;
-  (* the tables' entries, both *)
+  (* the tables' entries, both; or GRUB's core in the gap *)
   let disk_guid = guid () and part_guid = guid () in
   let ents = entries g ~part_guid in
-  put o 2 ents;
-  put o (last - 32) ents;
+  (match layout with
+   | Gpt -> put o 2 ents; put o (last - 32) ents
+   | Mbr -> put o 1 (String.sub area 512 ((start - 1) * 512)));
   (* the FATs' new sectors: free clusters *)
   for k = 0 to g.nfats - 1 do
     zeros o (start + g.reserved + k * g.fat_new + g.fat_old) (g.fat_new - g.fat_old)
@@ -310,6 +357,17 @@ let run ~say ~dev ~bs ~total produce =
   say (Printf.sprintf "reading %s back" dev);
   verify o;
   (* the tables, last *)
+  match layout with
+  | Mbr ->
+    let signature = Disks.random_bytes 4 in
+    let mbr = mbr_sector area g ~signature in
+    io o (fun () ->
+        Block.write d 0 mbr; Block.flush d;
+        if Block.read d 0 1 <> mbr then bad "%s: its MBR does not read back as written" dev);
+    say (Printf.sprintf "%s: %d MB written, read back the same; disk signature %08x, volume %s"
+           dev (o.count / 2048) (u32 signature 0) (serial_text g));
+    serial_text g
+  | Gpt ->
   let ecrc = crc32 ents in
   let back = header ~current:last ~other:1 ~first_usable:34 ~last_usable:(last - 33) ~disk_guid
       ~entries_at:(last - 32) ~entries_crc:ecrc in

@@ -368,8 +368,9 @@ let page_start ui y =
              (Windows, Linux) too. MyNOS takes the disk alone; it does not sit beside \
              another system yet.");
   ignore (Gui.paragraph ~colour:Gui.muted ui 16 (y + 104) w
-            "The computer must start in UEFI mode to start MyNOS from its disk (most \
-             computers since 2012). The stick is not changed.")
+            "The disk starts as this computer started the stick: by a BIOS (an MBR, as \
+             the stick's) or by UEFI (a GPT). A PC with a 64-bit or a 32-bit processor. \
+             The stick is not changed.")
 
 let page_keyboard ui y =
   Gui.label ~bold:true ui 16 y "Keyboard";
@@ -504,7 +505,11 @@ let page_summary ui y =
   let rows = [ "Keyboard", layout; "Name", st.name; "Network", net; "User", st.user;
                "Packages", (match wanted () with [] -> "those of the stick" | l -> "those of the stick, and " ^ String.concat ", " l);
                "Services", (if st.sshd then "sshd" else "as on a new MyNOS");
-               "Disk", (match st.disk with Some d -> disk_text d | None -> "-") ] in
+               "Disk", (match st.disk with Some d -> disk_text d | None -> "-") ]
+             @ (match Sys.getenv_opt "MYNOS_FIRMWARE" with
+                 | Some "pc" -> [ "Starts", "by a BIOS: an MBR, as the stick's" ]
+                 | Some "efi" -> [ "Starts", "by UEFI: a GPT" ]
+                 | _ -> []) in
   List.iteri (fun i (k, v) ->
       Gui.label ~colour:Gui.muted ui 16 (y + i * 18) k;
       Gui.label ui 110 (y + i * 18) v) rows;
