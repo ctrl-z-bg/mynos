@@ -1165,9 +1165,11 @@ CAMLprim value caml_mynos_floats_send_shared(value ch, value ba)
 {
   CAMLparam2(ch, ba);
   size_t bytes = ((size_t)Caml_ba_array_val(ba)->dim[0] * 4 + 4095) / 4096 * 4096;
+  void * p = Caml_ba_data_val(ba);     /* (read before the runtime is released:
+                                          a collection meanwhile may move ba's header) */
   int ret;
   caml_enter_blocking_section();
-  ret = mynos_send(Int_val(ch), Caml_ba_data_val(ba), (unsigned int)bytes, MYNOS_IPC_SHARED);
+  ret = mynos_send(Int_val(ch), p, (unsigned int)bytes, MYNOS_IPC_SHARED);
   caml_leave_blocking_section();
   CAMLreturn(Val_int(ret));
 }
