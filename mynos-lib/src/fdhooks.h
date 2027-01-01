@@ -195,6 +195,7 @@ extern int (*__mynos_pts_size)(const char * name, const void * winsize);
 /* how a program's file is run (posix_spawn.c): #!, /bin/sh; 0 or errno. argv
    has room for four more */
 int __mynos_command(char * path, int size, char ** argv, const char * given, int depth);
+const char * __mynos_own_exe(const char * path);   /* names.c: /proc/self/exe's file, or NULL */
 int __mynos_handlers_here(void);          /* signals.c */
 unsigned int __mynos_handlers_cut(void);
 /* the room argv must have beyond its own: a script's line adds so many at

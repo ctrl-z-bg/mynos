@@ -12,7 +12,7 @@ MEDIA_PATENTED ?= 1
 CFLAGS = -Wall -O2 -I../../mynos-lib/include -DMEDIA_PATENTED=$(MEDIA_PATENTED)
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-SRCS = gpud.c $(sort $(wildcard radeon_*.c)) intel_core.c intel_blt.c v3d.c render.c
+SRCS = gpud.c $(sort $(wildcard radeon_*.c)) intel_core.c intel_ring.c intel_blt.c intel_mfx.c intel_avc.c intel_render.c v3d.c render.c
 OBJS = $(SRCS:.c=.o)
 
 all: gpud
@@ -23,6 +23,9 @@ all: gpud
 # (the UVD module takes mediad's H.264 parser and decode/1's server in as
 # sources: a change to them rebuilds it)
 radeon_uvd.o: ../media/h264parse.c ../media/h264parse.h ../media/decode1srv.c ../media/decode1.h
+
+intel_mfx.o: ../media/h264parse.h ../media/decode1.h ../media/d1hold.h
+intel_avc.o: ../media/h264parse.h
 
 gpud: $(OBJS) ../../mynos-lib/lib/libmynos.a
 	$(CC) $(OBJS) -o $@ -lpthread $(LDFLAGS)

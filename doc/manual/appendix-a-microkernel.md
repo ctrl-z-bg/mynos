@@ -333,7 +333,7 @@ The native calls:
 | 36 | `faults`: the page faults resolved for a process, or for the system since boot (`ps -f`) | B.7 |
 | 37 | `pager`: the external pager's operations (register, region, next, supply, query, evict, copy) | B.14 |
 | 38 | `procstat`: a process's CPU ticks, page faults, pages in memory, threads; pid 0: the idle time and the RAM (the package `sysmonitor`) | A.5 |
-| 39 | `dmaAlloc`: RAM in one physical piece, mapped, and its physical address (`io` only) | B |
+| 39 | `dmaAlloc`: RAM in one physical piece, or in scattered pages, mapped, and its physical address(es) (`io` only) | B |
 | 40 | `ramdisk`: the RAM disk mapped read-only into the caller, or its length (`io` only: memrofs) | B |
 | 41 | `threads`: a process's threads, each one's processor time (ms) and name (`ps -t`) | A.4 |
 | 42 | `threadName`: name the calling thread | A.4 |

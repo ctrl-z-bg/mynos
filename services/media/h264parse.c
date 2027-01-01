@@ -381,38 +381,60 @@ static int parse_pps(struct h264_parser * p, struct bits * b)
 
 /* ---- the slice header ---- */
 
-static void ref_list_mod(struct h264_parser * p, struct bits * b, const char * flag)
+static void ref_list_mod(struct h264_parser * p, struct bits * b, const char * flag, int l)
 {
   if (!u1(b)) { T(flag, 0); return; }
   T(flag, 1);
   for (;;) {
-    unsigned idc = ue(b);
+    unsigned idc = ue(b), v;
     T("modification_of_pic_nums_idc", idc);
     if (b->error || idc == 3) break;
-    if (idc == 0 || idc == 1) T("abs_diff_pic_num_minus1", ue(b));
-    else if (idc == 2) T("long_term_pic_num", ue(b));
-    else { b->error = 1; break; }
+    if (idc > 2) { b->error = 1; break; }
+    v = ue(b);
+    T(idc == 2 ? "long_term_pic_num" : "abs_diff_pic_num_minus1", v);
+    if (p->want) {
+      struct h264_slice_data * d = p->want;
+      if (d->nmods[l] == H264_MODS_MAX) { b->error = 1; break; }
+      d->mods[l][d->nmods[l]].idc = (unsigned char)idc;
+      d->mods[l][d->nmods[l]++].v = (int)v;
+    }
   }
 }
 
 static void pred_weight_table(struct h264_parser * p, struct bits * b, const struct h264_sps * s, const struct h264_slice * h)
 {
-  int cat = s->separate_colour_plane ? 0 : s->chroma_format_idc, l, i, j;
-  T("luma_log2_weight_denom", ue(b));
-  if (cat != 0) T("chroma_log2_weight_denom", ue(b));
+  int cat = s->separate_colour_plane ? 0 : s->chroma_format_idc, l, i, j, v;
+  unsigned ld = ue(b), cd = 0;
+  struct h264_slice_data * d = p->want;
+  T("luma_log2_weight_denom", ld);
+  if (cat != 0) { cd = ue(b); T("chroma_log2_weight_denom", cd); }
+  if (ld > 7 || cd > 7) { b->error = 1; return; }
+  if (d) {
+    d->luma_log2_denom = (int)ld;
+    d->chroma_log2_denom = (int)cd;
+    for (l = 0; l < 2; l++)
+      for (i = 0; i < 32; i++) {
+        d->w[l][i][0] = (short)(1 << ld);
+        d->w[l][i][2] = d->w[l][i][4] = (short)(1 << cd);
+        d->w[l][i][1] = d->w[l][i][3] = d->w[l][i][5] = 0;
+      }
+  }
   for (l = 0; l < (h->slice_type % 5 == 1 ? 2 : 1); l++) {
     int n = l == 0 ? h->num_ref_idx_l0_active_minus1 : h->num_ref_idx_l1_active_minus1;
     for (i = 0; i <= n && !b->error; i++) {
       unsigned f = u1(b);
       T(l ? "luma_weight_l1_flag" : "luma_weight_l0_flag", f);
-      if (f) { T(l ? "luma_weight_l1" : "luma_weight_l0", se(b)); T(l ? "luma_offset_l1" : "luma_offset_l0", se(b)); }
+      if (f) {
+        v = se(b); T(l ? "luma_weight_l1" : "luma_weight_l0", v); if (d) d->w[l][i][0] = (short)v;
+        v = se(b); T(l ? "luma_offset_l1" : "luma_offset_l0", v); if (d) d->w[l][i][1] = (short)v;
+      }
       if (cat != 0) {
         f = u1(b);
         T(l ? "chroma_weight_l1_flag" : "chroma_weight_l0_flag", f);
         if (f)
           for (j = 0; j < 2; j++) {
-            T(l ? "chroma_weight_l1" : "chroma_weight_l0", se(b));
-            T(l ? "chroma_offset_l1" : "chroma_offset_l0", se(b));
+            v = se(b); T(l ? "chroma_weight_l1" : "chroma_weight_l0", v); if (d) d->w[l][i][2 + j * 2] = (short)v;
+            v = se(b); T(l ? "chroma_offset_l1" : "chroma_offset_l0", v); if (d) d->w[l][i][3 + j * 2] = (short)v;
           }
       }
     }
@@ -466,8 +488,8 @@ static int parse_slice(struct h264_parser * p, struct bits * b, int nal_ref_idc,
   }
   if (h->num_ref_idx_l0_active_minus1 > 31 || h->num_ref_idx_l1_active_minus1 > 31) return fail(p, "a slice's num_ref_idx_active");
   if (nal_type == 20 || nal_type == 21) return fail(p, "an MVC slice");
-  if (h->slice_type % 5 != 2 && h->slice_type % 5 != 4) ref_list_mod(p, b, "ref_pic_list_modification_flag_l0");
-  if (h->slice_type % 5 == 1) ref_list_mod(p, b, "ref_pic_list_modification_flag_l1");
+  if (h->slice_type % 5 != 2 && h->slice_type % 5 != 4) ref_list_mod(p, b, "ref_pic_list_modification_flag_l0", 0);
+  if (h->slice_type % 5 == 1) ref_list_mod(p, b, "ref_pic_list_modification_flag_l1", 1);
   if ((q->weighted_pred && (h->slice_type % 5 == 0 || h->slice_type % 5 == 3)) ||
       (q->weighted_bipred_idc == 1 && h->slice_type % 5 == 1))
     pred_weight_table(p, b, s, h);
@@ -690,8 +712,22 @@ int h264_references(const struct h264_parser * p, struct h264_ref * refs)
     refs[i].frame_idx = f->long_term ? f->long_term_frame_idx : f->frame_num;
     refs[i].poc_top = f->poc_top;
     refs[i].poc_bottom = f->poc_bottom;
+    refs[i].id = f->order;
   }
   return n;
+}
+
+/* the VUI's word, or the DPB's size (MaxDpbMbs, Table A-1) */
+int h264_reorder(const struct h264_sps * s)
+{
+  int mbs, l = s->level_idc, f = s->width_mbs * s->height_map_units;
+  if (s->bitstream_restriction) return s->max_num_reorder_frames;
+  if (l <= 10) mbs = 396; else if (l == 11) mbs = (s->constraint_flags & 0x10) ? 396 : 900;
+  else if (l <= 20) mbs = 2376; else if (l == 21) mbs = 4752; else if (l <= 30) mbs = 8100;
+  else if (l == 31) mbs = 18000; else if (l == 32) mbs = 20480; else if (l <= 41) mbs = 32768;
+  else if (l == 42) mbs = 34816; else if (l == 50) mbs = 110400; else mbs = 184320;
+  f = f > 0 ? mbs / f : 16;
+  return f > 16 ? 16 : f < 1 ? 1 : f;
 }
 
 /* ---- NAL units ---- */
@@ -878,6 +914,7 @@ int h264_parse_au(struct h264_parser * p, const uint8_t * au, size_t n, struct h
     poc(p, s, &pic->first, pic, &msb, &fno);
     snapshot(p, pic);
     /* its own marking, for the next pictures */
+    pic->id = ++p->counter;
     pic->mmco5 = 0;
     marked = 0;
     cur = NULL;
@@ -888,7 +925,7 @@ int h264_parse_au(struct h264_parser * p, const uint8_t * au, size_t n, struct h
       me.frame_num = pic->first.frame_num;
       me.poc_top = pic->poc_top;
       me.poc_bottom = pic->poc_bottom;
-      me.order = ++p->counter;
+      me.order = pic->id;
       if (pic->idr) {
         if (pic->first.long_term_reference_flag) { me.long_term = 1; me.long_term_frame_idx = 0; p->max_long_term_frame_idx = 0; }
         else p->max_long_term_frame_idx = -1;
@@ -925,4 +962,111 @@ int h264_parse_au(struct h264_parser * p, const uint8_t * au, size_t n, struct h
     p->prev_frame_num = pic->mmco5 ? 0 : pic->first.frame_num;
   }
   return 1;
+}
+
+/* ---- a slice's reference lists (8.2.4), frames ---- */
+
+static int ref_poc(const struct h264_ref * r) { return r->poc_top < r->poc_bottom ? r->poc_top : r->poc_bottom; }
+
+/* idx[from..n) sorted by key, ascending */
+static void by_key(signed char * idx, int from, int n, const int * key)
+{
+  int i, j;
+  for (i = from + 1; i < n; i++)
+    for (j = i; j > from && key[(int)idx[j]] < key[(int)idx[j - 1]]; j--) { signed char t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
+}
+
+/* the initial lists (8.2.4.2.1, 8.2.4.2.3): how many entries */
+static int init_list(const struct h264_picture * pic, int b, int l, int max_fn, signed char * idx)
+{
+  int i, n = 0, at, key[H264_MAX_REFS], cur = pic->poc;
+  if (!b) {                                       /* (by PicNum, the highest first) */
+    for (i = 0; i < pic->nrefs; i++)
+      if (!pic->refs[i].long_term) {
+        int fn = pic->refs[i].frame_idx;
+        key[i] = -(fn > pic->first.frame_num ? fn - max_fn : fn);
+        idx[n++] = (signed char)i;
+      }
+    by_key(idx, 0, n, key);
+  } else {
+    int pass;
+    for (pass = 0; pass < 2; pass++) {            /* (list 0: the past, the nearest first, then the future) */
+      int past = pass == l;
+      at = n;
+      for (i = 0; i < pic->nrefs; i++) {
+        const struct h264_ref * r = &pic->refs[i];
+        int po = ref_poc(r);
+        if (r->long_term || (r->non_existing && pic->sps->poc_type == 0) || (po <= cur) != past) continue;
+        key[i] = past ? -po : po;
+        idx[n++] = (signed char)i;
+      }
+      by_key(idx, at, n, key);
+    }
+  }
+  at = n;
+  for (i = 0; i < pic->nrefs; i++) if (pic->refs[i].long_term) { key[i] = pic->refs[i].frame_idx; idx[n++] = (signed char)i; }
+  by_key(idx, at, n, key);
+  return n;
+}
+
+/* the modifications sent (8.2.4.3): a frame not there leaves the list as
+   it is */
+static void modify(const struct h264_picture * pic, const struct h264_slice_data * d, int l, int max_fn, signed char * list)
+{
+  int cur = pic->first.frame_num, pred = cur, k, i, at = 0, n = d->n[l];
+  for (k = 0; k < d->nmods[l] && at < n; k++) {
+    int idc = d->mods[l][k].idc, v = d->mods[l][k].v, want, found = -1, c, to;
+    if (idc < 2) {
+      if (v >= max_fn) continue;
+      pred += idc == 0 ? -(v + 1) : v + 1;
+      if (pred < 0) pred += max_fn;
+      if (pred >= max_fn) pred -= max_fn;
+      want = pred;                                /* (its frame_num: PicNum's wrap undone) */
+    } else want = v;
+    for (i = 0; i < pic->nrefs; i++) if (pic->refs[i].long_term == (idc == 2) && pic->refs[i].frame_idx == want) { found = i; break; }
+    if (found < 0) continue;
+    for (c = n; c > at; c--) list[c] = list[c - 1];   /* (list has n + 1 places) */
+    list[at++] = (signed char)found;
+    for (c = to = at; c <= n; c++) if (list[c] != found) list[to++] = list[c];
+  }
+}
+
+int h264_slice_lists(struct h264_parser * p, const struct h264_picture * pic, const uint8_t * nal, size_t n,
+                     struct h264_slice_data * d)
+{
+  struct bits b;
+  signed char full[2][H264_MAX_REFS + 1];
+  int l, i, k[2] = { 0, 0 }, type, max_fn, r;
+  void (*tr)(void *, const char *, long long) = p->trace;
+  memset(d, 0, sizeof *d);
+  memset(d->list, -1, sizeof d->list);
+  if (n < 2) return fail(p, "a slice cut short");
+  memset(&b, 0, sizeof b);
+  b.p = rb;
+  b.n = rbsp(nal + 1, n - 1, rb, sizeof rb);
+  p->want = d;
+  p->trace = NULL;                                /* (traced by h264_parse_au already) */
+  r = parse_slice(p, &b, (nal[0] >> 5) & 3, nal[0] & 31, &d->h);
+  p->want = NULL;
+  p->trace = tr;
+  if (r < 0) return -1;
+  d->data_bits = 8 + d->h.header_bits;
+  d->qp = 26 + pic->pps->pic_init_qp_minus26 + d->h.slice_qp_delta;
+  type = d->h.slice_type % 5;
+  max_fn = 1 << pic->sps->log2_max_frame_num;
+  if (type == 0 || type == 3 || type == 1) d->n[0] = d->h.num_ref_idx_l0_active_minus1 + 1;
+  if (type == 1) d->n[1] = d->h.num_ref_idx_l1_active_minus1 + 1;
+  if (d->n[0] > 32 || d->n[1] > 32) return fail(p, "a slice's reference lists");
+  for (l = 0; l < 2; l++) if (d->n[l]) k[l] = init_list(pic, type == 1, l, max_fn, full[l]);
+  if (type == 1 && k[1] > 1 && k[0] == k[1] && !memcmp(full[0], full[1], (size_t)k[1])) {
+    signed char t = full[1][0]; full[1][0] = full[1][1]; full[1][1] = t;
+  }
+  for (l = 0; l < 2; l++) {
+    signed char list[33];
+    memset(list, -1, sizeof list);
+    for (i = 0; i < d->n[l] && i < k[l]; i++) list[i] = full[l][i];
+    modify(pic, d, l, max_fn, list);
+    memcpy(d->list[l], list, (size_t)d->n[l]);
+  }
+  return 0;
 }

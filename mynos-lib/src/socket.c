@@ -72,6 +72,7 @@
 #include <mynos_wire.h>
 #include "fdhooks.h"
 #include "inside.h"
+#include "own_alloc.h"
 
 #define NET "net/1"
 enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,

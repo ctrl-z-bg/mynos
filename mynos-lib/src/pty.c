@@ -47,6 +47,7 @@
 #include <mynos_wire.h>
 #include "fdhooks.h"
 #include "inside.h"
+#include "own_alloc.h"
 
 #define NAMES    256                    /* pts0 to pts255, in the system */
 #define LINE     4096

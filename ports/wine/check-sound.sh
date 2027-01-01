@@ -24,6 +24,9 @@
 # Usage: PKGSRC=DIR ports/wine/check-sound.sh [ARCH]   (x86_64, the only one)
 # SOUNDCARD=sb16|virtio|hda (default virtio), as tools/run-qemu.sh's.
 # X=1: under X, in the graphical session (below).
+# WOW64=1: a Wine with its 32-bit half (11.0nb3, mynos-m3mx.31): tests/hello32.c
+# (its TEB through %fs, threads, exceptions), then tests/sound.c built 32-bit:
+# waveOut 550 Hz and DirectSound 770 Hz after the 64-bit tones.
 # LIVE=1 (no PKGSRC): pkg installs the published wine, from GitHub (NET=1).
 # OUT=DIR: the results there instead (several checks at once).
 # TONES='L:R:S ...': the tones the card's recording must have (default the four above).
@@ -56,6 +59,9 @@ $W /home/user/sound.exe waveout 440 2 44100 >> $o 2>&1; sleep 1
 $W /home/user/sound.exe wasapi 660 2 >> $o 2>&1; sleep 1
 $W /home/user/sound.exe surround 880 2 >> $o 2>&1; sleep 1
 $W /home/user/sound.exe dsound 990 2 >> $o 2>&1; sleep 1
+[ ! -f /home/user/hello32.exe ] || $W /home/user/hello32.exe >> $o 2>&1
+[ ! -f /home/user/sound32.exe ] || { $W /home/user/sound32.exe waveout 550 2 44100 >> $o 2>&1; sleep 1; }
+[ ! -f /home/user/sound32.exe ] || { $W /home/user/sound32.exe dsound 770 2 >> $o 2>&1; sleep 1; }
 $W /home/user/sound.exe wavein 2 'C:\rec.wav' >> $o 2>&1
 cp /home/user/.wine/drive_c/rec.wav /home/user/rec.wav
 /usr/local/bin/wineserver -k
@@ -79,16 +85,30 @@ r=$w/root
 mkdir -p $r/local/pkg/xlibs $r/local/pkg/tonemic $r/local/pkg/services $r/home/user
 if [ -n "$pk" ]; then
     sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xserver/package > $rel/xserver.package
-    tools/pkg-build-native.sh $r/local/repo $rel/xserver.package | tail -1
+    # (mesa, which wine needs from 11.0nb4, and its xlibs, as check-x11.sh's)
+    specs=$rel/xserver.package
+    if [ -d build/mesa-$arch/stage ]; then
+        sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xlibs/package > $rel/xlibs.package
+        sed "s/^ARCHS=.*/ARCHS=$arch/" ports/mesa/package > $rel/mesa.package
+        specs="$specs $rel/xlibs.package $rel/mesa.package"
+    fi
+    tools/pkg-build-native.sh $r/local/repo $specs | tail -3
     tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
     cp $r/local/repo/index-*.json $r/local/repo/index.json
 fi
-cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
+[ -n "$pk" ] && [ -d build/mesa-$arch/stage ] || cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
 cp $tree/tests/sound/tonemic $r/local/pkg/tonemic/
 cp $tree/tests/sound/ringtest $r/home/user/       # (a native stream, for comparison)
 [ ! -x $tree/tests/smp/lateness ] || cp $tree/tests/smp/lateness $r/home/user/
 echo 'start /usr/local/pkg/tonemic/tonemic' > $r/local/pkg/services/tonemic.rc
 $cc -O2 -o $r/home/user/sound.exe ports/wine/tests/sound.c -lole32 -lwinmm -ldsound
+$cc -O2 -o $r/home/user/wsstall.exe ports/wine/tests/wsstall.c -ladvapi32   # (SCRIPT=ports/wine/tests/wsstall.sh)
+$cc -O2 -o $r/home/user/writecost.exe ports/wine/tests/writecost.c      # (SCRIPT=ports/wine/tests/writecost.sh)
+if [ -n "${WOW64:-}" ]; then
+    c32=build/wine-$arch/llvm-mingw/bin/i686-w64-mingw32-clang
+    $c32 -O2 -o $r/home/user/hello32.exe ports/wine/tests/hello32.c
+    $c32 -O2 -o $r/home/user/sound32.exe ports/wine/tests/sound.c -lole32 -lwinmm -ldsound
+fi
 cp $w/s.sh $r/home/user/
 tools/in-container.sh test tools/ext2-disk.py make $rel/disk.img 1536 $rel/root
 rm -rf "$r"
@@ -121,7 +141,9 @@ to() {
 }
 click() { to "$1" "$2"; mon "mouse_button 1"; mon "mouse_button 0"; }
 [ -n "$pk" ] && { keys 'export MYNOS_PKG_URL=/usr/local/repo\n'; sleep 1; }
-keys 'pkg install wine > /tmp/pkg.txt 2>&1; echo pkg-ended-$?; tail -3 /tmp/pkg.txt\n'
+# (mesa too when the repository has it: its xlibs is then the package's)
+what=wine; [ -z "$pk" ] || [ ! -d $root/build/mesa-$arch/stage ] || what='mesa wine'
+keys "pkg install $what > /tmp/pkg.txt 2>&1; echo pkg-ended-\$?; tail -3 /tmp/pkg.txt\n"
 i=0; while [ $i -lt 600 ] && ! grep -aq 'pkg-ended-[0-9]' "$w/log"; do sleep 1; i=$((i + 1)); done
 grep -a -A3 'pkg-ended-[0-9]' "$w/log" | tr -d '\r' > $w/pkg.txt || echo "(pkg did not end)" > $w/pkg.txt
 if [ -n "${X:-}" ]; then
@@ -143,9 +165,9 @@ rm -f $w/disk.img
 echo "---- pkg install wine"; cat $w/pkg.txt
 grep -aq '^s-ended' $w/s.txt 2>/dev/null || echo "check-sound.sh: FAIL s.sh did not end (X: XWAIT too short?)"
 echo "---- the program (ports/wine/tests/sound.c)"
-grep -a '^sound:' $w/s.txt 2>/dev/null || echo "(none)"
+grep -a '^sound:\|^hello32:' $w/s.txt 2>/dev/null || echo "(none)"
 echo "---- Wine's errors"
-grep -avE '^sound:|^prefix-made|:(trace|warn):|menubuilder' $w/s.txt 2>/dev/null | sort | uniq -c | sort -rn | head -12
+grep -avE '^sound:|^hello32:|^prefix-made|:(trace|warn):|menubuilder' $w/s.txt 2>/dev/null | sort | uniq -c | sort -rn | head -12
 echo "---- the driver's warnings (winesoundd.drv: none when all went in time)"
 grep -a ':warn:soundd:' $w/s.txt 2>/dev/null | grep -v 'ms late$' |
     sed -E 's/^([0-9.]+:)?[0-9a-f]+:warn:soundd:[a-z_]+ /\1 /' | head -12
@@ -155,6 +177,7 @@ if [ -f $w/late.txt ]; then
     grep -v 'slept' $w/late.txt; grep 'slept' $w/late.txt | head -12
 fi
 echo "---- the card's output (card.wav): waveOut 440, IAudioClient 660, 5.1's front left 880, DirectSound 990"
-python3 ports/wine/tests/tones.py $w/card.wav ${TONES:-440:440:1.8 660:660:1.8 880:0:1.8 990:990:1.8} || true
+t32=; [ -z "${WOW64:-}" ] || t32="550:550:1.8 770:770:1.8"
+python3 ports/wine/tests/tones.py $w/card.wav ${TONES:-440:440:1.8 660:660:1.8 880:0:1.8 990:990:1.8 $t32} || true
 echo "---- the recording (rec.wav): the test microphone's 440"
 python3 ports/wine/tests/tones.py $w/rec.wav 440:440:1.5 2>/dev/null || echo "tones: FAIL no rec.wav"

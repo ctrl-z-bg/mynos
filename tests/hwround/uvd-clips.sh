@@ -1,5 +1,6 @@
 #!/bin/sh
-# The hardware round's H.264 clips for the Radeon Palm's UVD (mynos-rawl):
+# The hardware round's H.264 clips for the Radeon Palm's UVD and Intel's
+# media engine (mynos-rawl.2, .6):
 # made with ffmpeg and libx264 (aleforce2 has them), into a folder that
 # tools/make-usb-pc.sh puts on a round's stick (UVD_CLIPS, tmp/uvd-clips
 # by default: /home/user/uvd):
@@ -28,4 +29,7 @@ enc main 5 -profile:v main -preset medium
 enc base 5 -profile:v baseline -preset medium
 enc cqm 5 -profile:v high -preset medium -x264-params cqm=jvt
 enc play 30 -profile:v high -preset medium -b:v 3M
+# (FFmpeg's pictures of each, one checksum: the round's reference)
+here=$(cd "$(dirname "$0")" && pwd)
+for c in high main base cqm; do "$here/../media/h264-sums.sh" "$dir/$c.mp4" > "$dir/$c.sum"; done
 ls -l "$dir"

@@ -263,13 +263,38 @@ void * __OS_mapDmaArea(void) {
   return (void *)(LP_ADDR(start));
 }
 
-/* npages of RAM in one physical piece, above 16 MB (ISA DMA keeps the
-   memory below), mapped into the current process and zeroed: their
-   address, the physical one in *phys; NULL if no piece is free. The
-   mapping holds the pages' only reference (pmem_set once each): the
+#ifndef ARCH_DMA_LIMIT_PAGE
+#define ARCH_DMA_LIMIT_PAGE 0xFFFFFFFFUL
+#endif
+
+/* the first of npages free pages in one piece, above 16 MB (ISA DMA keeps
+   the memory below) and within the devices' reach (a Pi's first GB); 0 if
+   there is none: said, with the largest free piece there, the first few
+   times (mynos-9tjt: how memory is broken up) */
+static uint32_t dmaPiece(uint32_t npages) {
+  static int said;
+  uint32_t page, run = 0, best = 0;
+  for (page = 0x1000; page < __total_phy_pages && page < ARCH_DMA_LIMIT_PAGE; page++) {
+    if (__memory_bitmap[page / 8] & (1 << (page % 8))) { run = 0; continue; }
+    if (++run == npages) return page + 1 - npages;
+    if (run > best) best = run;
+  }
+  if (said < 8) {
+    said++;
+    printk("dmaAlloc: no free piece of "); print_uint(npages);
+    printk(" pages; the largest the devices reach: "); print_uint(best);
+    printk(" pages ("); print_uint(__number_of_free_physical_pages); printk(" free in all)\n");
+  }
+  return 0;
+}
+
+/* npages of RAM for a device, mapped into the current process and zeroed:
+   their address; NULL if there are none. In one physical piece; or
+   scattered: any free pages, for a device with page tables of its own.
+   The mapping holds the pages' only reference (pmem_set once each): the
    process's end frees them. */
-void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
-  uint32_t first, run = 0, page, start, i;
+void * __OS_allocDma(uint32_t npages, int uncached, int scattered) {
+  uint32_t first = 0, start, i;
   /* the linear pages first: their page tables, if new, take physical
      pages, which must not be in the piece chosen next (2026-11-24: one
      was, and zeroing the piece zeroed its own page table) */
@@ -280,43 +305,21 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
     rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
-#ifndef ARCH_DMA_LIMIT_PAGE
-#define ARCH_DMA_LIMIT_PAGE 0xFFFFFFFFUL
-#endif
-  /* (below the devices' reach: a Pi's first GB) */
-  for (page = 0x1000; page < __total_phy_pages && page < ARCH_DMA_LIMIT_PAGE; page++) {
-    if (__memory_bitmap[page / 8] & (1 << (page % 8))) { run = 0; continue; }
-    if (++run == npages) break;
-  }
-  if (run < npages) {
-    /* (the linear pages stay reserved, unmapped: rare, and freed with
-       the process). Said, with the largest free piece the devices
-       reach, the first few times (mynos-9tjt: how memory is broken up) */
-    static int said;
-    if (said < 8) {
-      uint32_t best = 0, cur = 0, p;
-      for (p = 0x1000; p < __total_phy_pages && p < ARCH_DMA_LIMIT_PAGE; p++) {
-        if (__memory_bitmap[p / 8] & (1 << (p % 8))) cur = 0;
-        else if (++cur > best) best = cur;
-      }
-      said++;
-      printk("dmaAlloc: no free piece of "); print_uint(npages);
-      printk(" pages; the largest the devices reach: "); print_uint(best);
-      printk(" pages ("); print_uint(__number_of_free_physical_pages); printk(" free in all)\n");
-    }
+  /* (all the pages or none: nothing else takes any meanwhile) */
+  if (scattered ? npages >= __number_of_free_physical_pages : (first = dmaPiece(npages)) == 0) {
+    __OS_releasePages((void *)(LP_ADDR(start)), npages, 1, 0);    /* (no frames yet: the addresses) */
     return NULL;
   }
-  first = page + 1 - npages;
-  if (uncached) arch_dma_uncached((paddr_t)first << 12, (unsigned long)npages * PAGE_SIZE);
   for (i = 0; i < npages; i++) {
     pte_t * pte = arch_pte(LP_ADDR(start + i));
-    pmem_set(first + i);
-    pte_set(pte, ((paddr_t)(first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+    uint32_t page = scattered ? pmem_findAFreePhysicalPage() : first + i;
+    if (uncached) arch_dma_uncached((paddr_t)page << 12, PAGE_SIZE);
+    pmem_set(page);
+    pte_set(pte, ((paddr_t)page << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
                  PF_NX | (uncached ? PF_UNCACHED : 0));
     INVALIDATE_THE_CACHE(LP_ADDR(start + i));
   }
   kbzero((void *)(LP_ADDR(start)), npages * PAGE_SIZE);
-  *phys = ARCH_BUS_ADDR((paddr_t)first << 12);   /* as the device sees it */
   return (void *)(LP_ADDR(start));
 }
 
@@ -787,7 +790,9 @@ static void deniedAccess(vaddr_t addr, uint32_t errcode, unsigned long * frame, 
   printk("kernel page fault at ");
   print_ulong_hex(addr);
   printk(", process ");
-  print_ulong(CURRPID);
+  /* (none yet at boot: CURRPID read through NULL, a fault in this report,
+     the report again, for ever, the first one scrolled away) */
+  print_ulong(processTable[currProcess] ? CURRPID : 0);
   print_char('\n');
   KPANIC(pte ? "page fault" : "page fault (?)");
 }

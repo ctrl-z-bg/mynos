@@ -129,7 +129,13 @@ LOCALPATCHES=	/t/localpatches
 # MyNOS's display and sound drivers (ports/sdl3, doc/decisions/sdl3.md), none
 # of Linux's; and X's (mynos-7wqy.60), taken when DISPLAY names a server that
 # answers: in MyNOX's X session a program's window is among the others
+# (OpenGL: MyNOS's own mesa, which the i386 has not; for X programs, through
+# libGL loaded when one asks; mynos-ysxl)
+.if ${CROSS_MACHINE_ARCH:Ux86_64} == "i386"
 PKG_OPTIONS.SDL3=	-alsa -dbus -jack -opengl -libusb -pulseaudio x11 -libdrm -wayland
+.else
+PKG_OPTIONS.SDL3=	-alsa -dbus -jack opengl -libusb -pulseaudio x11 -libdrm -wayland
+.endif
 CMAKE_CONFIGURE_ARGS+=	-DSDL_MYNOS=ON -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_OFFSCREEN=OFF
 CMAKE_CONFIGURE_ARGS+=	-DSDL_OSS=OFF -DSDL_DISKAUDIO=OFF -DSDL_SNDIO=OFF -DSDL_PIPEWIRE=OFF
 CMAKE_CONFIGURE_ARGS+=	-DSDL_CAMERA=OFF -DSDL_HIDAPI=OFF -DSDL_LIBUDEV=OFF -DSDL_IBUS=OFF
@@ -187,4 +193,25 @@ CONFIGURE_ARGS.MyNOS+=	--with-pkg-install=${PREFIX}/sbin
 .if ${PKGPATH:U} == "shells/bash"
 CONFIGURE_ENV+=		CC_FOR_BUILD=${NATIVE_CC:Q}
 CONFIGURE_ARGS+=	--without-bash-malloc
+.endif
+
+# SDL 1.2's programs: sdl12-compat, over MyNOS's SDL2, which it loads with
+# dlopen (mynos-ysxl)
+SDL12_TYPE=	compat
+.if ${PKGPATH:U} == "devel/sdl12-compat"
+DEPENDS+=	SDL2>=2.32:../../devel/sdl2-compat
+.endif
+# (their configures look in PATH for the -config programs, the cross root's,
+# and run a program of SDL's)
+.if ${PKGPATH:U} == "audio/SDL_mixer" || ${PKGPATH:U} == "multimedia/smpeg" || ${PKGPATH:U} == "games/tuxracer"
+CONFIGURE_ENV+=		SDL_CONFIG=${CROSS_DESTDIR}${CROSS_LOCALBASE}/bin/sdl-config
+CONFIGURE_ENV+=		LIBMIKMOD_CONFIG=${CROSS_DESTDIR}${CROSS_LOCALBASE}/bin/libmikmod-config
+CONFIGURE_ARGS+=	--disable-sdltest
+# (C of 2001 to 2012: errors since gcc 14)
+CFLAGS+=	-Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration
+CFLAGS+=	-Wno-error=implicit-int -Wno-error=int-conversion
+.endif
+.if ${PKGPATH:U} == "games/tuxracer"
+# (it reads tclConfig.sh: the cross root's, given after its recipe's)
+CONFIGURE_ARGS.MyNOS+=	--with-tcl-libs=${CROSS_DESTDIR}${CROSS_LOCALBASE}/lib --with-tcl-lib-name=tcl86
 .endif

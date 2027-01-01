@@ -183,6 +183,14 @@ programs and packages need no rebuild: they are linked at 1 GB, the
 kernel's calls stay, and a program's memory stays from 1 GB unless it asks
 for lower. After 64-bit programs run.
 
+**The segments (the owner, 2026-12-31, mynos-m3mx.31): Wine's macOS way.**
+Wine's Linux path wants Linux's GDT order (a 32-bit code segment at
+0x23), `set_thread_area` through `int 0x80` and three TLS entries per
+thread in the GDT. Its macOS path puts the 32-bit code segment and each
+thread's TEB segment in the process's LDT, through one call. Chosen: the
+LDT (`modify_ldt`, 154, `arch/x86_64/ldt.c`), with FS kept per thread;
+MyNOS's GDT and entry path stay. Done in 11.0nb3, below.
+
 ## The phases
 
 0. **Prototype, measure (days, not weeks).** Build Wine 11.0.x for MyNOS
@@ -329,7 +337,7 @@ and the alternate stack of mynos-m3mx.21 (a thread suspended in a wait).
 - the first `wineboot` takes over two minutes (the prefix: a registry of
   thousands of keys, written through wineserver);
 - 32-bit programs: `wineboot` cannot start `syswow64\rundll32.exe`
-  (mynos-m3mx.10 and the segments it needs);
+  (mynos-m3mx.10 and the segments it needs; done in 11.0nb3, below);
 - the X extensions Wine loads when they are there (Xrandr, XInput, Xcursor,
   Xfixes, Xcomposite, Xinerama, Xxf86vm): ports/xlibs has none of them, so
   no mode changes, X's own cursor, no raw input;
@@ -434,7 +442,7 @@ change to soundd or sound/1.
   time.
 - *Not there:* MIDI (no synthesizer: no devices, mmdevapi's MIDI load
   refused so no thread waits on it), the aux mixer, WoW64's thunks (with
-  32-bit programs, mynos-m3mx.31).
+  32-bit programs, mynos-m3mx.31: 11.0nb3).
 - *Checks* (`ports/wine/check-sound.sh`, PKGSRC; `tests/sound.c`,
   `tests/tones.py`): with 11.0nb1 no device, nothing on the card; with
   11.0nb2 "MyNOS sound" and "MyNOS microphone", waveOut 440 Hz, WASAPI 660
@@ -446,6 +454,70 @@ change to soundd or sound/1.
   run for 0.2 to 1.7 s (a 9 ms sleep, a wineserver call, even work in
   memory), while soundd goes on: a gap in its sound. Not the driver's (its
   warnings, `WINEDEBUG=warn+soundd`, say which step waited).
+
+**11.0nb3** (2026-12-31, mynos-m3mx.31): 32-bit programs, WoW64. The
+kernel's part first, on next (df1a9256): a process's LDT (`modify_ldt`),
+FS, DS, ES per thread, faults in 32-bit code handed to 64-bit code with
+the 32-bit FS in the record (JOURNAL-next). Wine's:
+- *Build:* `--enable-archs=i386,x86_64` (llvm-mingw's i686): 747 i386 PE
+  DLLs beside x86_64's, one Unix half; 125 MB packed (66 before).
+- *Patch* (`patch-dlls_ntdll_unix_signal__x86__64.c`, `WINE_MYNOS`): the
+  macOS path, `cs32_sel` and each thread's `fs` in the LDT through
+  `ldt_alloc_entry`, `fs32_sel` 0; `modify_ldt` as a plain syscall 154.
+  And: the Unix side's own TLS kept for a WoW64 thread (`pthread_teb`,
+  recorded only with `fs32_sel` on Linux): without it a 32-bit process
+  died before its first DLL, libc's TLS read through the 32-bit TEB.
+- *Sound:* WoW64's thunks in `winesoundd.drv` (wineoss's, the refusals
+  answered in 32-bit structures).
+- No `min_mynos`: MyNOS is installed nowhere yet; packages assume next's
+  kernel for the coming weeks (the owner).
+- *Checks:* `check-sound.sh WOW64=1`: `tests/hello32.c` (its TEB read
+  through %fs, 8 threads, RaiseException and a division by zero caught by
+  a vectored handler), 32-bit waveOut 550 Hz and DirectSound 770 Hz clean
+  on the card, after the 64-bit tones; `check-x11.sh APP=` the 32-bit
+  notepad, its window on Xmynos, typed into; Cave Story (Studio Pixel's
+  freeware, 2004), its title and first scene drawn (DirectDraw, Wine's
+  renderer without OpenGL), its music on the card the whole run, held keys
+  (`HOLD`) starting a game.
+- *Not there:* display mode changes (Xmynos's RandR has one mode: a game
+  asking 640x480 stays that size in a corner), MIDI, Direct3D.
+
+**11.0nb4** (2027-01-01, mynos-rawl.17): OpenGL and Direct3D, through
+the mesa package (26.3.3-2), which the package now depends on.
+- *Build:* `--with-opengl`, pkgsrc's MesaLib buildlink pointing at
+  graphics/mynos-mesa; `CROSSCFLAGS="-g -O2 -DWINE_MYNOS"`, so that the
+  Windows side's patches compile too (without it the CSMT default below
+  compiled to nothing).
+- *Patches* (`WINE_MYNOS`): winex11's `use_egl` FALSE (Wine would try
+  EGL on X first; mesa's EGL has no X platform); GLX asked through
+  VirtualGL's own `XQueryExtension`, found by `dlsym` on Wine's libGL
+  handle (Wine's call is libX11's, and Xmynos has no GLX: VirtualGL says
+  it is there), which also gives the GLX opcode; the GL extension string
+  copied (`strdup`): Wine kept a pointer into a context it destroyed, and
+  `ChoosePixelFormat` then found no format (found with a debug build);
+  wined3d's command thread (CSMT) off by default: a frame's hand-over
+  between two threads takes so long on MyNOS that Direct3D 9 drew 0-1
+  frames a second with it, 42 without (mynos-5xe5 for the hand-over).
+- *mesa 26.3.3-2* (`ports/mesa`): VirtualGL finds `dlopen` by
+  `RTLD_DEFAULT` when `RTLD_NEXT` finds nothing (a libGL that was itself
+  `dlopen`ed); `libOpenGL`'s functions asked of libEGL by its handle
+  (Wine's win32u loads libEGL before libGL); VirtualGL's own
+  `glXCreateContextAttribsARB` under EGL (its optional one was a bad
+  pointer, and wined3d hung).
+- *Checks* (`tests/gl.c`, `check-x11.sh GL=1`, `GL=32`): a WGL triangle
+  and a Direct3D 9 one, each read back, in QEMU with KVM on the processor:
+  WGL 54-59 frames a second, 64-bit and 32-bit; Direct3D 9 about 81 (the
+  CSMT default and libmynos's stdio buffers both in). With 11.0nb3 no
+  pixel format, and `Direct3DCreate9` failed. Cave Story again, with its
+  music (DirectDraw, now through OpenGL).
+- *The pauses of mynos-m3mx.36:* two causes. Whole-VM pauses are the
+  host's (seen only while aleforce2 was busy, at the same second its own
+  vmstat skipped). Wine's own: wineserver's first registry save writes
+  `system.reg`, 3.1 MB, through musl's stdio with fdopen's 1 KB buffer,
+  3100 writes on ext2, 730 ms in which no program's call was answered.
+  libmynos now gives any stdio FILE on a regular file a 16 KB buffer
+  (next 73721866): 86 ms (`tests/wsstall.c`, `tests/writecost.c`).
+- *Not there:* Vulkan, CSMT, display mode changes, MIDI.
 
 ## X's extensions (2026-12-30, mynos-m3mx.25)
 

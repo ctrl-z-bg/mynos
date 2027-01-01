@@ -46,6 +46,9 @@ vaddr_t fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t er
   r.error = error;
   r.addr = addr;
   kmemcpy(&r.regs, f, sizeof r.regs);
+#ifdef ARCH_FAULT_RECORD
+  ARCH_FAULT_RECORD(&r.regs);                  /* (x86-64: the 32-bit FS, ldt.c) */
+#endif
   if (copy_to_user((void *)sp, &r, sizeof r) < 0) return 0;
   arch_fault_enter(f, entry, sp);
   return sp;
@@ -178,6 +181,11 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
     if (copy_from_user(&r, (void *)a, sizeof r) < 0) return MYNOS_ERR_INVALID;
     /* (an address no program has would fault on the way out, in the kernel) */
     if (FRAME_PC(&r.regs) < USER_AREA_START || FRAME_PC(&r.regs) >= USER_AREA_END) return MYNOS_ERR_INVALID;
+#ifdef ARCH_FAULT_CHECK
+    /* (x86-64: its segments, a program's LDT's too, which an iretq would
+       fault on in the kernel, ldt.c) */
+    if (!ARCH_FAULT_CHECK(&r.regs)) return MYNOS_ERR_INVALID;
+#endif
     /* the last signal record handed, resumed: handled. Left set, a thread
        that took it without a handler (sigwait: no MYNOS_FAULTS_ACCEPT)
        and later slept a little deeper on its stack seemed still in it to

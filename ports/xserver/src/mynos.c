@@ -396,17 +396,26 @@ in_grabbed(void)
     return m && m->deviceGrab.grab != NULL;
 }
 
+/* The pointer at x, y, the mouse gone dx, dy. Two events: XInput 2's raw
+   ones say the distance, as of a mouse (its axes are relative: SDL's games
+   that look round with the mouse), and no more; the others the place. */
 void
-in_motion(int x, int y)
+in_motion(int x, int y, int dx, int dy)
 {
     ValuatorMask mask;
 
     if (!mouse)
         return;
+    if (dx || dy) {
+        valuator_mask_zero(&mask);
+        valuator_mask_set(&mask, 0, dx);
+        valuator_mask_set(&mask, 1, dy);
+        QueuePointerEvents(mouse, MotionNotify, 0, POINTER_RELATIVE | POINTER_RAWONLY, &mask);
+    }
     valuator_mask_zero(&mask);
     valuator_mask_set(&mask, 0, x);
     valuator_mask_set(&mask, 1, y);
-    QueuePointerEvents(mouse, MotionNotify, 0, POINTER_ABSOLUTE | POINTER_SCREEN, &mask);
+    QueuePointerEvents(mouse, MotionNotify, 0, POINTER_ABSOLUTE | POINTER_SCREEN | POINTER_NORAW, &mask);
 }
 
 void
@@ -451,6 +460,7 @@ in_buttons(int now)
 static void
 input_ready(int fd, int ready, void *data)
 {
+    static int was_x, was_y;
     struct ev e[64];
     ssize_t n = read(fd, e, sizeof e);
     int i;
@@ -462,7 +472,9 @@ input_ready(int fd, int ready, void *data)
         }
         switch (e[i].kind) {
         case E_MOUSE:
-            in_motion(e[i].a, e[i].b);
+            in_motion(e[i].a, e[i].b, e[i].a - was_x, e[i].b - was_y);
+            was_x = e[i].a;
+            was_y = e[i].b;
             in_buttons(e[i].c);
             break;
         case E_WHEEL:
@@ -640,8 +652,16 @@ static miPointerSpriteFuncRec sprite_funcs = {
     cursor_ok, cursor_ok, set_cursor, move_cursor, cursor_init, cursor_done
 };
 
+static void
+warp_cursor(DeviceIntPtr dev, ScreenPtr screen, int x, int y)
+{
+    miPointerWarpCursor(dev, screen, x, y);
+    if (!rooted)
+        windows_warp(x, y);
+}
+
 static miPointerScreenFuncRec pointer_funcs = {
-    cursor_off_screen, cross_screen, miPointerWarpCursor
+    cursor_off_screen, cross_screen, warp_cursor
 };
 
 static Bool

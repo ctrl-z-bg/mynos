@@ -40,6 +40,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "own_alloc.h"
 
 #define PAGE 4096
 #define ROUND(n) (((n) + PAGE - 1) & ~(size_t)(PAGE - 1))

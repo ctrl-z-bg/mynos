@@ -29,6 +29,8 @@ name pkg_install  system
 name zlib         libraries
 name py313-mynos  programming
 name swi-prolog-lite programming
+name bash         system
+name busybox      system
 
 # 2. pkgsrc's categories, all of them (pkgsrc-2026Q3)
 pkgsrc lang         programming

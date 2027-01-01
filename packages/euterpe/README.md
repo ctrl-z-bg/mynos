@@ -10,7 +10,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe song.eut             a project saved before
     euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.6.2)
+## What it does (version 0.6.3)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -254,7 +254,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
 
 ## Keys
 
-Space plays and stops; Home goes to the start; Ctrl+Z, Ctrl+Y undo and
+Space plays and stops; Home goes to the start, End to the end, Ctrl+Left
+and Ctrl+Right a bar back and on (these in an effects window too, which
+stays above the main one: adjust while listening); Ctrl+Z, Ctrl+Y undo and
 redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
 S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
 the selection; L measures its loudness; M adds a marker, PgUp and PgDn

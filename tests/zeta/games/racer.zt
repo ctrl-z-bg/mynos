@@ -44,10 +44,11 @@
 # expect log: checkpoint score 50
 # scenario: zx wreck
 # Steering into the trees: a wreck, the car again at a stop, three times,
-# then the title.
+# then the title. (Steering held on: with the 128K's contention,
+# mynos-frmu, a straight run from 600 let the fuel run out after two.)
 # on: zx
 # frames: 2400
-# input: 30:SPACE 40: 100:UP 400:UP+LEFT 600:UP
+# input: 30:SPACE 40: 100:UP 400:UP+LEFT
 # expect log: crash lives 2
 # expect log: respawn
 # expect log: crash lives 0

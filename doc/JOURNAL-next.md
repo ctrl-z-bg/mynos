@@ -7562,3 +7562,194 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   after `uniq -c | sort -rn` hides warnings that differ by their numbers.
   Still open: Wine threads not run for up to 1.7 s now and then
   (mynos-m3mx.36).
+
+## 2026-12-31 — gpud on Intel: the GT awake and fast while there is work (mynos-rawl.5)
+
+- **What:** forcewake let go 25 ms after its last use, the GT's highest
+  clock asked for until then, a batch waited for by its expected length.
+  doc/decisions/gpu.md, Intel. TravelMate: a small job after a pause 351 us
+  -> 5, 2 MB copied in 1239 us -> 410. Still behind `/etc/drivers/gpublt`.
+- **Trap:** the first try measured no gain at all: the clock was up, but
+  gpud slept in 1 ms ticks past the copy's end, and the probe's "after a
+  pause" was the first wake-up of all.
+- **A PC's trial from its disk, once:** the files in `/boot/trial`, a menu
+  entry with `--id trial`, and GRUB's environment block (`load_env`,
+  `save_env`) with trial=1, which GRUB sets to 0 before it starts it.
+
+## 2026-12-31 — H.264 by Intel's media engine (mynos-rawl.6)
+
+- **What:** gpud decodes H.264 for mediad on Intel (`gpumfx`): 1080p in
+  3.9 ms a picture on the TravelMate, openh264's 20.7. doc/decisions/gpu.md,
+  "The media engine".
+- **First on a PC:** the code that makes the commands knows nothing of the
+  system, so it ran on a PC's GPU under Linux against FFmpeg first: right
+  there on 100 streams, then right on Ivy Bridge at its first try.
+- **Symptom:** 343 of 360 pictures differed from openh264's. **Cause:**
+  openh264's were the wrong ones (mynos-dfgr): FFmpeg's checksums say so. The
+  same small differences on a Pi 400 had been taken for its rounding.
+  **Lesson:** H.264 is exact: a difference is somebody's error, and two
+  decoders do not say whose.
+- **Symptom:** "the ring not taken", every register 0, at one `gpud again`
+  in several. **Cause:** the GT asleep between the blitter's end and the
+  engine's start. **Fix:** kept awake over an engine's start and stop.
+- **Trap:** three test programs at once, their files in /tmp (memory, on
+  that PC): it ran out and restarted.
+
+## 2026-12-31 — 3D by Intel's GPU, Ivy Bridge (mynos-359e, mynos-qeov)
+
+- **What:** gpud's render/1 has a second backend, and Mesa's crocus draws
+  on it: glxgears on Xmynos 240 to 258 frames a second on the TravelMate.
+  On by itself there. doc/decisions/gpu.md, "Intel's render engine".
+- **Symptom:** Mesa's Intel driver would not build without LLVM. **Cause:**
+  its own small shaders are OpenCL C, compiled at build time. **Fix:** those
+  compilers run in the build container only; nothing of LLVM on MyNOS.
+- **Trap:** the first jobs were all lost: the gpud running was older than
+  the third word of a job. After a protocol's change, the service first.
+- **A check that can fail:** that the registers are cleared is not taken
+  from the clearing having run: the self-test leaves a pattern, finds it
+  with a shader that looks at registers it never wrote, clears, looks again.
+
+## 2026-12-31 — Tux Racer from pkgsrc, drawn by the TravelMate's GPU (mynos-ysxl, mynos-d743)
+
+- **What:** pkgsrc's `games/tuxracer` 0.61, unchanged, on Xmynos: SDL 1.2
+  by sdl12-compat, over MyNOS's SDL2 and SDL3 (now with OpenGL, for X),
+  OpenGL from `ports/mesa`. A race at 800x600, watched through vncd: 57 to
+  101 frames a second, the median 85 (VirtualGL's own count, one second at a
+  time; the game's figure jumps between 100 and 500). Its music plays.
+- **Symptom:** "VirtualGL extensions not found on X display". **Cause:**
+  SDL loads libX11 with `dlopen`, so VirtualGL never sees the display opened.
+  **Fix:** our `libGL` makes such a display ready at the first GLX call on
+  it, and hears of its windows' sizes by a connection of its own.
+- **Symptom:** then out of the 8 MB of stack. **Cause:** VirtualGL keeps
+  its tables in the display's list under the numbers 3 and 4, sure that its
+  extensions are the first there; SDL's display had others, the table was
+  never found again, and making it asks for it. **Fix:** the numbers it looks
+  them up by. **Lesson:** a function with a 137 KB frame jumps over the
+  stack's last pages: the first words above the fault say nothing, those
+  above that frame do.
+- **Symptom:** no music, no window's title. **Cause:** SDL_mixer's configure
+  looks for `libmikmod-config` in PATH; without libX11's
+  `share/X11/locale` (left out of a copy by hand) SDL sets no title.
+- **Trap:** glxgears at 105 frames a second after the change, 245 before:
+  not the change, the game still running beside it. (Tux Racer does not
+  listen to its window's close button; Esc, then Quit.)
+
+## 2026-12-31 — x86-64: a process's LDT, segment registers per thread, faults in 32-bit code (mynos-m3mx.31)
+
+- **What:** the kernel's part of Wine's 32-bit Windows programs (WoW64), by
+  Wine's macOS way (the owner's choice): its 32-bit code segment and each
+  thread's 32-bit TEB in the process's LDT. `arch/x86_64/ldt.c`: Linux's
+  `modify_ldt` (154), 8192 entries, user code and data only, a fork's
+  child a copy, exec and the end free it, each processor's LDT slot in the
+  GDT; FS, DS, ES kept per thread at each switch (checked before they are
+  loaded again), `arch_prctl`'s FS clearing %fs; a fault in 32-bit code
+  handed to 64-bit code with the thread's TLS in FS, the 32-bit FS in the
+  record's cs word (bits 32-47, Linux's sigcontext's place), a resumed
+  record's cs, ss, rip checked; a fault at the `iretq` back to a program
+  (its LDT changed under it) the program's, not the kernel's. libmynos's
+  contexts carry cs, fs, ss both ways. i386 and AArch64 unchanged.
+- **Checks:** `tests/smp/compat32` (lane f), failing first on next's kernel
+  (modify_ldt -38); x3: 8 threads in 32-bit loops, 3.2 billion reads
+  through %fs right, ~800 signals into them handled and resumed; a code
+  segment cleared under a running 32-bit thread: that thread's fault. bench
+  before/after: thread switch 7.6-7.8 us both, no slowdown. The x86-64
+  suite on aleforce2's host (tree in /dev/shm): its failures not the
+  branch's (users' ext2 convert fails on next too with the host's umask
+  0002; ipcunimport and one thsig stall passed again in their lanes).
+- **Traps:** a tree's programs keep the libmynos they were linked with: after
+  a libmynos fix, a partial rebuild left posix and dyn with the old one (the
+  kernel rightly refused their records); run-tests-all.sh's container has
+  no KVM on aleforce2: run-tests.sh on the host there. Not tested: exec
+  dropping the LDT (lane f boots no file system; Wine will).
+
+## 2026-12-31 — Wine 11.0nb3: 32-bit Windows programs, WoW64 (mynos-m3mx.31)
+
+- **What:** Wine's 32-bit half on the kernel's LDT (the entry above): built
+  `--enable-archs=i386,x86_64`, its segments in the LDT by Wine's macOS
+  path (patch `signal_x86_64.c`, `WINE_MYNOS`), WoW64 thunks in
+  `winesoundd.drv`. doc/decisions/wine.md, "11.0nb3". No `min_mynos`
+  (MyNOS installed nowhere yet: the owner).
+- **Checks:** `check-sound.sh WOW64=1` (`tests/hello32.c`: TEB through
+  %fs, 8 threads, exceptions; 32-bit waveOut and DirectSound tones on the
+  card); `check-x11.sh APP=` the 32-bit notepad, and Cave Story (freeware):
+  DirectDraw, its music, keys held (`HOLD`, new, with `EXTRA`, `KEYS`,
+  `CLICK`).
+- **Traps:** the first 32-bit processes died before their first DLL: Wine's
+  Unix side found its TLS through the 32-bit TEB, recorded on Linux only
+  when `fs32_sel` is set (0 on the macOS path); found with a kernel print of
+  the faulting region (libc's `gettid`, `__tls_get_addr`). A game reading
+  its keys once a frame misses QEMU's quick taps: keys held 300 ms.
+- **Left open:** mynos-m3mx.36 (threads not run for up to 1.7 s now and
+  then, a gap in the sound): measured on aleforce2 tonight.
+
+## 2027-01-01 — Luanti from pkgsrc, on the HD 4000 and the Pi 500 (mynos-9td1)
+
+- **What:** pkgsrc's `games/luanti` 5.17.0 with Minetest Game (put there by
+  hand), on Xmynos, by `ports/mesa`. The same world, place and view at
+  1024x700, the medians of 12 seconds, frames a second:
+
+  | | HD 4000 (TravelMate) | V3D 7.1 (Pi 500) |
+  |---|---|---|
+  | light, 60 nodes seen | 51 | 39 |
+  | light, 200 nodes | 58 | 37 |
+  | bloom, exposure, reflections, volumetric light; 60 | 18.6 | 21.3 |
+  | the same, and shadows of 1024 | 5.9 | 12.5 |
+
+- **Symptom:** zstd's build stood still for hours. **Cause:** its checks give
+  the compiler `-x c -`, and our wrapper's libraries came after: each was
+  read as C, 13 minutes a check, and the check failed. **Fix:** `-x none`
+  before them (`tooldir.sh`).
+- **Symptom:** the view spun up to the sky; then turned right whichever way
+  the mouse went. **Cause:** two in Xmynos, doc/decisions/xserver.md.
+- **Symptom:** with shadows the game ended at a null pointer, after the
+  machine had been up 15 hours. **Cause:** the GPU's memory is asked for in
+  16 MB pieces, and no free piece was larger than 6 MB, of 3 GB. After a
+  restart it runs. Open: mynos-9t3u.
+- **Trap:** with shadows of 2048 both machines gave good figures, and both
+  were wrong: the map is over the 16 MB a buffer may have, was never made,
+  and the scene was all dark. Seen only by the same view with and without.
+  **Lesson:** look at the picture beside the figure.
+- **Symptom:** no sound. **Cause:** OpenAL had only OSS. With SDL 3 it still
+  failed, with no error: the game has SDL 2 loaded, both have an
+  `SDL_InitSubSystem`, and our loader knows no symbol versions, so OpenAL got
+  SDL 2's, whose 0 means done. **Fix:** OpenAL through SDL 2. It opens and
+  plays to soundd; nobody has listened yet.
+
+## 2027-01-01 — Wine 11.0nb4 and mesa 26.3.3-2: OpenGL and Direct3D in Windows programs (mynos-rawl.17)
+
+- **What:** Wine built `--with-opengl` on the mesa package's `libGL.so.1`
+  (VirtualGL over Mesa); four winex11/wined3d patches (`WINE_MYNOS`, now
+  on the Windows side too by `CROSSCFLAGS`) and three fixes to mesa's
+  VirtualGL and libOpenGL. doc/decisions/wine.md, "11.0nb4".
+- **Checks:** `tests/gl.c` by `check-x11.sh GL=1` and `GL=32`: WGL
+  triangle 54-59 frames a second (64 and 32-bit), Direct3D 9 about 81,
+  both read back; 11.0nb3 found no pixel format. Cave Story with music.
+- **Traps:** a `-DWINE_MYNOS` in CFLAGS only reaches the Unix side; the
+  PE side needs CROSSCFLAGS. A pkgsrc package rebuilt for a debug build
+  was not: a stale `.packages` archive. Each `pkg-build-native.sh` call
+  rewrites the test repository's index: one call for all the packages.
+- **Left open:** mynos-5xe5 (thread hand-over, CSMT off till then);
+  mynos-ivkf (ext2's cost per KB written).
+
+## 2027-01-01 — The GPU's memory in single pages (mynos-9t3u)
+
+- **What:** `dmaAlloc` has `MYNOS_DMA_SCATTERED` (any free pages, each one's
+  address); gpud takes the programs' buffers, and all of Intel's memory, that
+  way, up to 64 MB a buffer, and gives the programs' back when none draws.
+  Why and how: doc/decisions/device-memory.md, its last section.
+- **Checked:** `tests/smp/dmapages` on the three architectures; lanes a, b, d
+  (x86-64) and j (AArch64). On the TravelMate, its memory broken up on
+  purpose (nearly all taken, every other page let go): Luanti with shadows of
+  1024 and of 2048 (7.5 and 6.1 frames a second, no job lost; light settings,
+  memory whole: 55), films of 720 and 1080 lines equal to FFmpeg's to the
+  bit. On the Pi 500: shadows of 2048 9.8, light settings 41.
+- **Cost:** the kernel is held while it zeroes the pages: 3 to 4 ms for 16 MB,
+  as the old call was, 12 to 14 for 64 (both machines). A buffer that large
+  is rare; soundd's blocks are 46 ms.
+- **Trap:** the first version still asked for the GPU's page table in one
+  piece, 1 MB. With memory broken up it was refused, and Mesa drew with the
+  processor: a picture, 16 frames a second, no error. Seen only because
+  gpud counted no jobs. **Lesson:** make the failure's condition on the
+  machine, and ask the GPU whether it worked.
+- **Trap:** the shadows of 2048 stayed dark after gpud's limit was lifted:
+  `ports/mesa/mynos_drm_i915.h` had the 16 MB a second time.

@@ -90,6 +90,7 @@ type _ request =
   | Lock : unit request
   | Next_events : int list * int -> (int * event) request
   | Physical : (int * int) request
+  | Keep_above : int * int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -181,6 +182,7 @@ let place_r = Wire.(pair (field "x" int) (field "y" int))
 let pointer_image_args =
   Wire.(pair (triple window_f (field "x" int) (field "y" int)) (pair size_codec (field "pixels" string)))
 let raise_args = Wire.(pair window_f (field "focus" bool))
+let keep_above_args = Wire.(pair window_f (field "over" int))
 let drag_args = Wire.(pair window_f (field "resize" bool))
 
 let raw_keys_args = Wire.(pair window_f (field "on" bool))
@@ -464,7 +466,12 @@ module Protocol = struct
         "The screen's picture size in millimetres, from its EDID (its first detailed timing, else its \
          size in centimetres); 0 x 0 where not known (no EDID read here, a projector, a TV giving only \
          its aspect ratio). With the session's size, its pixels' density: what text's size follows."
-        Wire.unit physical_r ]
+        Wire.unit physical_r;
+      request 68 "keep_above"
+        "Keep a window just above another of the caller's (over; 0: no more): raised with it, never \
+         under it; still focused, moved and closed as any (a tool window: an effect's controls above \
+         the program playing)."
+        keep_above_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -540,6 +547,7 @@ module Protocol = struct
     | Lock -> case 65; Wire.write w Wire.unit ()
     | Next_events (ws, t) -> case 66; Wire.write w events_args (ws, t)
     | Physical -> case 67
+    | Keep_above (i, o) -> case 68; Wire.write w keep_above_args (i, o)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -613,6 +621,7 @@ module Protocol = struct
     | 65 -> Wire.read r Wire.unit; Request Lock
     | 66 -> let ws, t = Wire.read r events_args in Request (Next_events (ws, t))
     | 67 -> Request Physical
+    | 68 -> let i, o = Wire.read r keep_above_args in Request (Keep_above (i, o))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -684,6 +693,7 @@ module Protocol = struct
     | Lock -> Wire.unit
     | Next_events _ -> Wire.(pair (field "window" int) (field "event" event_codec))
     | Physical -> physical_r
+    | Keep_above _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -960,6 +970,9 @@ let resize win w h =
   { win with pixels }
 
 let set_resizable win w h = call win.display (Resizable (win.id, w, h))
+
+let keep_above win over =
+  call win.display (Keep_above (win.id, match over with Some o -> o.id | None -> 0))
 let raw_keys win on = call win.display (Raw_keys (win.id, on))
 let fullscreen win on = call win.display (Fullscreen (win.id, on))
 

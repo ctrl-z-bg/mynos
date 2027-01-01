@@ -528,6 +528,14 @@ and bin8 op t a b =
       when wide st && not (is_fix st) && n >= 1 && n <= 7 && m >= 0 && m < 1 lsl (8 - n) ->
       { k = B (">>", { k = Cast x; t = U8 }, { k = K n; t = U8 }); t = U8 }
     | _ -> a in
+  (* a in A, b in E (rt_mul8's, rt_div8's): b a constant straight into E,
+     a light a (A, H and L alone) after b, else through the stack
+     (mynos-luds) *)
+  let a_e a b =
+    match b.k with
+    | K n -> gen8 a; emit "ld e,%d" (n land 0xFF)
+    | _ when light a -> gen8 b; emit "ld e,a"; gen8 a
+    | _ -> gen8 a; emit "push af"; gen8 b; emit "ld e,a"; emit "pop af" in
   let both () =
     if simple a then (gen8 b; emit "ld b,a"; gen8 a)
     else if simple b then (gen8 a; emit "ld d,a"; gen8 b; emit "ld b,a"; emit "ld a,d")
@@ -547,7 +555,7 @@ and bin8 op t a b =
     (match b.k with
      | K n when is_pow2 n -> gen8 a; for _ = 1 to log2 n do emit "add a,a" done
      | K 0 -> emit "xor a"
-     | _ -> use "rt_mul8"; gen8 a; emit "push af"; gen8 b; emit "ld e,a"; emit "pop af"; emit "call rt_mul8"; emit "ld a,l")
+     | _ -> use "rt_mul8"; a_e a b; emit "call rt_mul8"; emit "ld a,l")
   | "//" | "%" ->
     (match b.k with
      | K n when is_pow2 n && not (signed t) ->
@@ -556,7 +564,7 @@ and bin8 op t a b =
      | _ ->
        let r = if signed t then "zt_fdiv8" else "rt_div8" in
        use r;
-       gen8 a; emit "push af"; gen8 b; emit "ld e,a"; emit "pop af"; emit "call %s" r;
+       a_e a b; emit "call %s" r;
        if op = "%" then emit "ld a,h")
   | "<<" | ">>" ->
     let step () = if op = "<<" then emit "add a,a" else if signed t then emit "sra a" else emit "srl a" in
@@ -1254,7 +1262,22 @@ and for_loop marked s lo hi step incl body =
        loops := (next, out) :: !loops; if marked then emit ";@body"; stmts body; if marked then emit ";@endbody"; loops := List.tl !loops;
        label next; bump (); jp_ "" top; label out)
 
-and at x y = gen8 x; emit "push af"; gen8 y; emit "ld c,a"; emit "pop af"; emit "ld e,a"
+(* a text position: column in E, row in C (rt_txt_at's; A free after);
+   a constant straight into its register, not through A and the stack
+   (mynos-luds: 4 bytes and 21 T less a constant) *)
+and at x y =
+  match x.k, y.k with
+  | K a, K b -> emit "ld e,%d" (a land 0xFF); emit "ld c,%d" (b land 0xFF)
+  | K a, _ -> gen8 y; emit "ld c,a"; emit "ld e,%d" (a land 0xFF)
+  | _, K b -> gen8 x; emit "ld e,a"; emit "ld c,%d" (b land 0xFF)
+  | _ -> gen8 x; emit "push af"; gen8 y; emit "ld c,a"; emit "pop af"; emit "ld e,a"
+
+(* color's ink in A, paper in B (zt_color's, zc_color's): a constant paper
+   straight into B (mynos-luds) *)
+and ink_paper ink paper =
+  match paper.k with
+  | K b -> gen8 ink; emit "ld b,%d" (b land 0xFF)
+  | _ -> gen8 paper; emit "push af"; gen8 ink; emit "pop bc"
 
 and command = function
   | Screen m when zx () ->
@@ -1356,11 +1379,11 @@ and command = function
   | Color (ink, paper, border) when !cells ->
     (* the cells (msxcell.asm): the Spectrum's attribute, as zt_color *)
     use "zc_color";
-    gen8 paper; emit "push af"; gen8 ink; emit "pop bc"; emit "call zc_color";
+    ink_paper ink paper; emit "call zc_color";
     (match border with Some b -> use "zt_border"; gen8 b; emit "call zt_border" | None -> ())
   | Color (ink, paper, border) when zx () ->
     use "zt_color";
-    gen8 paper; emit "push af"; gen8 ink; emit "pop bc"; emit "call zt_color";
+    ink_paper ink paper; emit "call zt_color";
     (match border with Some b -> use "zt_border"; gen8 b; emit "call zt_border" | None -> ())
   | Border c ->
     use "rt_wrvdp";

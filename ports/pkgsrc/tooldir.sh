@@ -49,7 +49,7 @@ for a; do
   case \$a in -I/usr/include|-L/usr/lib) ;; -lc) [ -n "\$link" ] || set -- "\$@" "\$a" ;; *) set -- "\$@" "\$a" ;; esac
 done
 if [ -n "\$link" ]; then
-  exec $X-$c $TARGET_CPPFLAGS "\$@" $TARGET_LDFLAGS $TARGET_LIBS
+  exec $X-$c $TARGET_CPPFLAGS "\$@" -x none $TARGET_LDFLAGS $TARGET_LIBS
 else
   exec $X-$c $TARGET_CPPFLAGS "\$@"
 fi
@@ -88,11 +88,11 @@ done
 # own, musl's, come before the cross root's otherwise)
 # (-nostdlib given: libtool's, which names them itself, as it saw them here)
 if [ -n "\$link" ] && [ -n "\$own" ]; then
-  exec $X-$c -fPIC $TARGET_CPPFLAGS "\$@" $ssp $DYNLINK
+  exec $X-$c -fPIC $TARGET_CPPFLAGS "\$@" -x none $ssp $DYNLINK
 elif [ -n "\$link" ] && [ -z "\$shared" ]; then
-  exec $X-$c -fPIC $TARGET_CPPFLAGS -pie -nostdlib $L/Scrt1.o $L/crti.o $CRTB "\$@" $xl $DYNEND
+  exec $X-$c -fPIC $TARGET_CPPFLAGS -pie -nostdlib $L/Scrt1.o $L/crti.o $CRTB "\$@" -x none $xl $DYNEND
 elif [ -n "\$link" ]; then
-  exec $X-$c -fPIC $TARGET_CPPFLAGS -nostdlib $L/crti.o $CRTB "\$@" $xl $DYNEND
+  exec $X-$c -fPIC $TARGET_CPPFLAGS -nostdlib $L/crti.o $CRTB "\$@" -x none $xl $DYNEND
 else
   exec $X-$c -fPIC $TARGET_CPPFLAGS "\$@"
 fi

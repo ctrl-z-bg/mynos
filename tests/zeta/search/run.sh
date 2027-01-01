@@ -25,9 +25,9 @@ cp -r ../../../../../packages/zeta/runtime .
 ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml zx0.ml tiled.ml lib.ml controls.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
 for f in retro/z80 msx/vdp_cmd msx/vdp msx/rtc msx/scc msx/cartridge msx/msx_keys msx/msx retro/ay8910; do
   cp ../../../../../packages/$f.mli ../../../../../packages/$f.ml .; done
-cp ../../../../../packages/retro/png.ml ../../../run_rom.ml .
+cp ../../../../../packages/retro/png.ml ../../../../../packages/msx/z80_config.ml ../../../run_rom.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
-ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml \
+ocamlc z80_config.ml z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml \
   rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml run_rom.ml -o run_rom.byte
 cd ..
 g=/mynos/tests/zeta/games/$game.zt
@@ -46,11 +46,11 @@ offset=$(cat "$root/tests/zeta/search/_b/offset.txt")
 game='"$game"'
 cd tests/zeta/search/_b && mkdir -p native && cd native
 for f in z80 ay8910 vdp_cmd vdp rtc scc cartridge msx_keys msx emu_proto; do cp ../tools/$f.mli .; cp ../tools/$f.ml .; done
-cp ../../common.ml ../../$game.ml .
-/opt/ocaml-musl-native/bin/ocamlopt.opt -O3 z80.mli z80.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml \
+cp ../../common.ml ../../$game.ml ../tools/z80_config.ml .
+/opt/ocaml-musl-native/bin/ocamlopt.opt -O3 z80_config.ml z80.mli z80.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml \
   vdp.mli vdp.ml rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml \
   common.ml $game.ml -o search 2>/dev/null ||
-/opt/ocaml-musl-native/bin/ocamlopt.opt z80.mli z80.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml \
+/opt/ocaml-musl-native/bin/ocamlopt.opt z80_config.ml z80.mli z80.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml \
   vdp.mli vdp.ml rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml \
   common.ml $game.ml -o search
 cd ..

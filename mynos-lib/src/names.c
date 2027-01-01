@@ -41,6 +41,7 @@
 #include <sys/xattr.h>
 #include <time.h>
 #include <utime.h>
+#include "own_alloc.h"
 
 /* (the memory copied, not lent: a child may do more than POSIX lets it) */
 pid_t vfork(void)
@@ -258,15 +259,24 @@ static int is_own_exe(const char * path)
   return !strcmp(path, own);
 }
 
+/* the program's own file, if path is /proc/self/exe or its pid's: ld-mynos
+   says which (AT_EXECFN), spawn to a static one (MYNOS_SELF); NULL if
+   path is not, or it is not known. Another's is not told (procfs) */
+const char * __mynos_own_exe(const char * path)
+{
+  const char * exe;
+  if (strncmp(path, "/proc/", 6) || !is_own_exe(path)) return NULL;
+  exe = (const char *)getauxval(AT_EXECFN);
+  if (!exe || exe[0] != '/') exe = self_file;
+  return exe && exe[0] == '/' ? exe : NULL;
+}
+
 ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
 {
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
-  /* the program's own file: ld-mynos says which (AT_EXECFN), spawn to a
-     static one (MYNOS_SELF). Another's is not told (procfs) */
   if (!strncmp(path, "/proc/", 6) && is_own_exe(path)) {
-    const char * exe = (const char *)getauxval(AT_EXECFN);
-    if (!exe || exe[0] != '/') exe = self_file;
-    size_t len = exe && exe[0] == '/' ? strlen(exe) : 0;
+    const char * exe = __mynos_own_exe(path);
+    size_t len = exe ? strlen(exe) : 0;
     if (len == 0) { errno = ENOENT; return -1; }
     if (len > n) len = n;
     memcpy(buf, exe, len);

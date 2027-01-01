@@ -5,7 +5,21 @@ written from this MyNOS, with the profiles of the PC's imager
 (`tools/mynos-imager.sh`; the profile's words: doc/guides/imager.md).
 
     imager devices
+    imager install
     imager [-n] [--yes] PROFILE DEVICE [--from self | --from release TAG | --from FILE.img]
+
+`imager install` opens **the installer's window**: MyNOS put on this PC's
+own disk from the stick it runs from, step by step (the welcome window
+offers it on a stick's MyNOS). It asks the keyboard (changed at once) and
+the computer's name; the network (a cable, or a Wi-Fi network joined
+there and kept on the installed MyNOS); the first user and its password
+(only bcrypt's hash leaves the window); sshd and packages of the
+published index; the disk (this PC's own: never a stick, a card or the
+one MyNOS started from). The answers make a profile; the summary shows
+the plan (as `-n`), or why the disk is not written (e.g. no
+`/etc/drivers/ahciwrite` naming it); after "Erase everything on..." it
+installs, with the progress, then offers to restart. A PC only.
+`tests/imager/wizard.sh` drives it under QEMU.
 
 `imager devices` lists the block devices (`usb1`, `ahci0`...): their size,
 their model, the one MyNOS started from, those mounted.
@@ -30,7 +44,10 @@ a SATA disk (`ahci0`) only if its driver takes writes. Without `--yes`, the
 device's name is typed to write it; `-n` shows the plan and writes nothing.
 
 **A machine's own disk** (`ahci0`, `ata0`, `nvme0`...: not a stick nor a card)
-gets MyNOS **installed**, as a UEFI PC starts it (mynos-85gq, `install.ml`):
+gets MyNOS **installed**, as this machine starts: GRUB says how it started
+the stick (`firmware=` on init's line: `pc`, a BIOS; `efi`, UEFI), or the
+profile says `partitions mbr` or `partitions gpt` (mynos-85gq, mynos-hxql,
+`install.ml`). Started by UEFI:
 
 - a GPT: a protective MBR, the primary table, one EFI system partition from
   1 MB, the backup table at the disk's end; the rest unallocated. New disk
@@ -39,7 +56,15 @@ gets MyNOS **installed**, as a UEFI PC starts it (mynos-85gq, `install.ml`):
   they were, its FATs grown): 4 GB, or the profile's `size MB` (the system's
   size at least, the disk's at most). The firmware starts
   `\EFI\BOOT\BOOTX64.EFI` (GRUB), the path it tries on any disk when no boot
-  entry names another: MyNOS sets no EFI variable. Not for a BIOS;
+  entry names another: MyNOS sets no EFI variable.
+
+Started by a BIOS, the disk is laid out as the stick is: an MBR holding
+GRUB's boot code (the stick's), GRUB's core in the first MB, one FAT32
+partition from 1 MB, active, with the same volume, grown. A BIOS starts it
+on a 64-bit or a 32-bit PC; UEFI starts it too, from the partition's
+`\EFI\BOOT\BOOTX64.EFI`, as it starts the stick (`tests/imager/bios.sh`).
+In both:
+
 - all the disk held is lost: before anything its tables are made invalid;
   the first and last MB of each old partition are zeroed (their file
   systems' signatures), everything written is read back, the tables last;

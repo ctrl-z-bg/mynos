@@ -178,7 +178,8 @@ windows opened, sized and closed at random.
 - **Key to screen:** 21 to 23 ms, the medians of three runs of 20 with `xterm`, as
   in phase 0 (21).
 
-**Limits.** A program cannot move the pointer (X's warp); the X screen keeps
+**Limits.** A program moves the pointer (X's warp) only while it hides it
+("A pointer moved by a program"); the X screen keeps
 the size it had when the server started; a window not a rectangle has white
 corners; a window is sized by its lower right corner only; X's old bitmap fonts
 are not there but `fixed` (xfig says so; mynos-1vvg.7). The pointer's
@@ -319,3 +320,13 @@ nothing then, and the arrow stayed over the game: now it gives displayd a
 picture of one clear pixel. X still cannot move displayd's pointer
 (`XWarpPointer`): after a program that does (Doom, leaving the mouse), the
 arrow is where X thinks only at the mouse's next motion.
+
+**A pointer moved by a program** (2027-01-01, mynos-9td1). A game that looks
+round with the mouse hides the pointer and puts it back in the middle at each
+picture. displayd's cannot be moved, so while the pointer is hidden X's is
+apart from it: it goes from where the program put it as far as the mouse
+goes, until the pointer is seen again or is over another window. And XInput 2's
+raw events carry the distance, as the mouse's axes say (relative); they
+carried the place, which SDL took for a distance. Left: displayd's pointer
+stops at the screen's edge, and the turning with it (mynos-ep9e: displayd
+lets a program hold the pointer).

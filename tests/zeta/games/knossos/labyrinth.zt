@@ -1245,11 +1245,15 @@ proc labyrinth() bank 0:
         jr z,.hx
         ld ({&hecate_room}),a
         .hx:
-    # honey_k = (base >> 12) & 3; (the drowned hall 2 x 2 sections, as
-    # the pool above is 2 x 2 cells, the owner's: the ring in any but the
-    # first, on any cell of its floor) ring_sec = 1 + (base >> 5) % 3,
-    # ring_x = 1 + (base >> 7) % 5, ring_y = 1 + (base >> 10) % 5; foe =
-    # (base >> 4) & 3. (In assembly: bank 0 full)
+    # honey_k = ((base >> 12) ^ base) & 3; (the drowned hall 2 x 2
+    # sections, as the pool above is 2 x 2 cells, the owner's: the ring in
+    # any but the first, on any cell of its floor) ring_sec = 1 + (base >>
+    # 5) % 3, ring_x = 1 + (base >> 7) % 5, ring_y = 1 + (base >> 1) % 5;
+    # foe = (base >> 4) & 3. (The low bits in each: base is the frames
+    # since start-up, under 4096 for a game begun in its first 80 s or so,
+    # where the honey was always in jar 0, its seal the tablet's X, and the
+    # ring never on the fifth row: the owner's, 2027-01-01, mynos-1h96. In assembly:
+    # bank 0 full)
     asm:
         ld hl,({&base})
         ld a,h
@@ -1257,6 +1261,7 @@ proc labyrinth() bank 0:
         rrca
         rrca
         rrca
+        xor l
         and 3
         ld ({&honey_k}),a
         ld a,l
@@ -1272,7 +1277,7 @@ proc labyrinth() bank 0:
         ld bc,0x0705
         call .m
         ld ({&ring_x}),a
-        ld bc,0x0A05
+        ld bc,0x0105
         call .m
         ld ({&ring_y}),a
         jr .e

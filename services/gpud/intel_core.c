@@ -44,6 +44,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#include <sys/mman.h>
 #include <mynos.h>
 #include "intel_int.h"
 #include "intel_regs.h"
@@ -280,11 +281,91 @@ static void fw_hw_put(void)
   else if (fw_mode == 2) raw_w(FORCEWAKE, 0);
 }
 
+/* The GT's clock: the firmware leaves its lowest asked for (350 of 1000
+   MHz on the TravelMate, 200 on the Y11). While there is work its highest
+   is asked, as i915's gen6_rps_set does; the one found, once idle. The
+   request counts only with RP_CONTROL's enable: i915's value if it was off
+   (fw_lk held, and forcewake, for both). */
+#define RP_CONTROL_I915 0x592u                 /* media with the GT, enabled, up by busy, down by idle averages */
+static unsigned int clk_was;
+static int clk_high, clk_off;                  /* clk_off: gpubltslow, or no highest known */
+
+static void clock_up(void)
+{
+  unsigned int top, req;
+  static int told;
+  if (clk_high || clk_off) return;
+  if (info.gen >= 9) {                         /* (in 50/3 MHz: Atom's caps too, the others' in 50) */
+    top = info.lp ? ig_rreg(BXT_RP_STATE_CAP) >> 16 & 0xFF : (ig_rreg(GEN6_RP_STATE_CAP) & 0xFF) * 3;
+    req = top << 23;
+  } else {
+    top = ig_rreg(GEN6_RP_STATE_CAP) & 0x7F;
+    req = top << 25;
+  }
+  if (!top) { clk_off = 1; rc_say("the GT's clock: its highest not known: left as found\n"); return; }
+  if (!(ig_rreg(GEN6_RP_CONTROL) & 0x80)) ig_wreg(GEN6_RP_CONTROL, RP_CONTROL_I915);
+  clk_was = raw_r(GEN6_RPNSWREQ);
+  raw_w(GEN6_RPNSWREQ, req);
+  clk_high = 1;
+  if (!told++) rc_say("the GT's clock: %u MHz asked while there is work (RPNSWREQ %08x, found %08x)\n",
+                      info.gen >= 9 ? top * 50 / 3 : top * 50, req, clk_was);
+}
+
+static void clock_down(void)
+{
+  if (clk_high) raw_w(GEN6_RPNSWREQ, clk_was);
+  clk_high = 0;
+}
+
+void ig_clock_up(void)
+{
+  pthread_mutex_lock(&fw_lk);
+  if (fw_count) clock_up();
+  pthread_mutex_unlock(&fw_lk);
+}
+
+/* Forcewake let go only FW_HOLD_US after its last use: waking the GT from
+   RC6 takes 225 to 350 us, a small batch 5 to 20 (rounds 31 and 42). Longer
+   than a frame at 60 Hz: awake while something moves, asleep on a still
+   screen. */
+#define FW_HOLD_US 25000
+static int fw_hold = FW_HOLD_US, fw_lingers, fw_holder_on;
+static long long fw_idle_since;
+static pthread_cond_t fw_cv = PTHREAD_COND_INITIALIZER;
+
+static void fw_let_go(void) { clock_down(); fw_hw_put(); fw_lingers = 0; }
+
+static void * fw_holder(void * arg)
+{
+  (void)arg;
+  mynos_threadName("gpud-idle");
+  pthread_mutex_lock(&fw_lk);
+  for (;;) {
+    long long left;
+    while (!fw_lingers) pthread_cond_wait(&fw_cv, &fw_lk);
+    left = fw_idle_since + fw_hold - ig_now_us();
+    if (left <= 0) { fw_let_go(); continue; }
+    pthread_mutex_unlock(&fw_lk);
+    mynos_sleep((unsigned int)left);
+    pthread_mutex_lock(&fw_lk);
+  }
+  return NULL;
+}
+
+void ig_fw_hold(int on)
+{
+  pthread_mutex_lock(&fw_lk);
+  fw_hold = on ? FW_HOLD_US : 0;
+  if (!on && fw_lingers) fw_let_go();
+  pthread_mutex_unlock(&fw_lk);
+}
+
 int ig_fw_get(void)
 {
   int r = 0;
   pthread_mutex_lock(&fw_lk);
-  if (!fw_count && (r = fw_hw_get()) < 0) { pthread_mutex_unlock(&fw_lk); return -1; }
+  if (fw_lingers) fw_lingers = 0;              /* (still awake) */
+  else if (!fw_count && (r = fw_hw_get()) < 0) { pthread_mutex_unlock(&fw_lk); return -1; }
   fw_count++;
   pthread_mutex_unlock(&fw_lk);
   return r;
@@ -293,14 +374,24 @@ int ig_fw_get(void)
 void ig_fw_put(void)
 {
   pthread_mutex_lock(&fw_lk);
-  if (fw_count > 0 && !--fw_count) fw_hw_put();
+  if (fw_count > 0 && !--fw_count) {
+    if (fw_hold && !fw_holder_on) {
+      pthread_t t;
+      if (pthread_create(&t, NULL, fw_holder, NULL) == 0) { pthread_detach(t); fw_holder_on = 1; }
+    }
+    if (fw_hold && fw_holder_on) {
+      fw_lingers = 1;
+      fw_idle_since = ig_now_us();
+      pthread_cond_signal(&fw_cv);
+    } else fw_let_go();
+  }
   pthread_mutex_unlock(&fw_lk);
 }
 
 static void fw_put_all(void)
 {
   pthread_mutex_lock(&fw_lk);
-  if (fw_count) { fw_count = 0; fw_hw_put(); }
+  if (fw_count || fw_lingers) { fw_count = 0; fw_let_go(); }
   pthread_mutex_unlock(&fw_lk);
 }
 
@@ -620,18 +711,44 @@ static void win_flush(unsigned int at, unsigned int n)
   ig_gtt_flush();
 }
 
-int ig_win_map(unsigned long phys, unsigned int npages, int cached, unsigned long long * gpu)
+/* npages from phys, or each where pages says */
+static int win_map(unsigned long phys, const unsigned long * pages, unsigned int npages, int cached, unsigned long long * gpu)
 {
   int at;
   unsigned int i;
   if (!win_on || !npages || (phys & 4095)) return -1;
   pthread_mutex_lock(&lk);
   if ((at = win_alloc(npages)) < 0) { pthread_mutex_unlock(&lk); rc_say("the window: no room for %u pages\n", npages); return -1; }
-  for (i = 0; i < npages; i++) win_set((unsigned)at + i, (unsigned long long)phys + (unsigned long long)i * 4096, cached);
+  for (i = 0; i < npages; i++) win_set((unsigned)at + i, pages ? pages[i] : (unsigned long long)phys + (unsigned long long)i * 4096, cached);
   win_flush((unsigned)at, npages);
   pthread_mutex_unlock(&lk);
   *gpu = (unsigned long long)(info.win_first + (unsigned)at) * 4096;
   return 0;
+}
+
+int ig_win_map(unsigned long phys, unsigned int npages, int cached, unsigned long long * gpu)
+{
+  return win_map(phys, NULL, npages, cached, gpu);
+}
+
+int ig_win_words(unsigned int n)
+{
+  int at;
+  if (!win_on || info.pte_bytes != 4) return -1;
+  pthread_mutex_lock(&lk);
+  at = win_alloc(n + 15);                     /* (15 more: its start on 64 bytes) */
+  pthread_mutex_unlock(&lk);
+  return at < 0 ? -1 : (int)((info.win_first + (unsigned)at + 15) & ~15u);
+}
+void ig_win_word(unsigned int entry, unsigned int v)
+{
+  if (win_on && entry >= info.win_first && entry < info.win_first + WIN) gtt_write(win_gtt, win_skip + entry - info.win_first, v);
+}
+void ig_win_words_done(unsigned int last)
+{
+  if (!win_on || last < info.win_first || last >= info.win_first + WIN) return;
+  (void)gtt_read(win_gtt, win_skip + last - info.win_first);
+  ig_gtt_flush();
 }
 
 void ig_win_unmap(unsigned long long gpu, unsigned int npages)
@@ -650,33 +767,40 @@ void ig_win_unmap(unsigned long long gpu, unsigned int npages)
 
 /* ---- memory ---- */
 
-#define SMAX 32
-static struct { void * cpu; unsigned long phys, bytes; int used; } spool[SMAX];
+/* (any free pages, in order by the GTT: a machine hours up has no large
+   pieces, mynos-9t3u; phys: the first's, the memory's name) */
+#define SMAX 192                                /* (a decoder's: 37 pieces; the programs' 3D contexts: 65) */
+static struct { void * cpu; unsigned long phys, bytes, * pages; int used; } spool[SMAX];
 static int nspool;
 
 int ig_alloc(unsigned long bytes, const char * who, struct ig_mem * m)
 {
   int i, k = -1;
   void * p = NULL;
-  unsigned long phys = 0;
+  unsigned long phys = 0, * pages = NULL;
   bytes = (bytes + 4095) & ~4095ul;
   pthread_mutex_lock(&lk);
   for (i = 0; i < nspool; i++)
-    if (!spool[i].used && spool[i].bytes == bytes) { k = i; spool[i].used = 1; p = spool[i].cpu; phys = spool[i].phys; break; }
+    if (!spool[i].used && spool[i].bytes == bytes) { k = i; spool[i].used = 1; p = spool[i].cpu; phys = spool[i].phys; pages = spool[i].pages; break; }
   pthread_mutex_unlock(&lk);
   if (k < 0) {
-    if (bytes / 4096 > 4096 || !(p = mynos_dmaAlloc((int)(bytes / 4096), &phys))) {
-      rc_say("memory: no %lu KB in one piece for %s\n", bytes >> 10, who);
+    if (bytes / 4096 > 4096 || !(pages = calloc(bytes / 4096, sizeof *pages)) ||
+        !(p = mynos_dmaAlloc((int)(bytes / 4096) | MYNOS_DMA_SCATTERED, pages))) {
+      free(pages);
+      rc_say("memory: no %lu KB for %s\n", bytes >> 10, who);
       return -1;
     }
+    phys = pages[0];
     pthread_mutex_lock(&lk);
-    if (nspool < SMAX) { k = nspool++; spool[k].cpu = p; spool[k].phys = phys; spool[k].bytes = bytes; spool[k].used = 1; }
+    if (nspool < SMAX) { k = nspool++; spool[k].cpu = p; spool[k].phys = phys; spool[k].pages = pages; spool[k].bytes = bytes; spool[k].used = 1; }
     pthread_mutex_unlock(&lk);
   } else memset(p, 0, bytes);
   ig_clflush(p, bytes);
   m->cpu = p; m->phys = phys; m->bytes = bytes;
-  if (ig_win_map(phys, (unsigned)(bytes / 4096), 1, &m->gpu) < 0) { ig_free(m); return -1; }
-  rc_trace("memory: %lu KB at %lx (GTT %llx) for %s\n", bytes >> 10, phys, m->gpu, who);
+  i = win_map(phys, pages, (unsigned)(bytes / 4096), 1, &m->gpu);
+  if (k < 0) free(pages);                       /* (not in the pool: full) */
+  if (i < 0) { ig_free(m); return -1; }
+  rc_trace("memory: %lu KB from %lx (GTT %llx) for %s\n", bytes >> 10, phys, m->gpu, who);
   return 0;
 }
 
@@ -688,6 +812,18 @@ void ig_free(struct ig_mem * m)
   for (i = 0; i < nspool; i++) if (spool[i].used && spool[i].phys == m->phys) spool[i].used = 0;
   pthread_mutex_unlock(&lk);
   m->cpu = NULL; m->gpu = 0;
+}
+
+void ig_free_back(struct ig_mem * m)
+{
+  int i;
+  void * cpu = (void *)m->cpu;
+  unsigned long bytes = m->bytes, phys = m->phys;
+  ig_free(m);
+  pthread_mutex_lock(&lk);
+  for (i = 0; i < nspool; i++)
+    if (spool[i].phys == phys && !spool[i].used) { free(spool[i].pages); spool[i] = spool[--nspool]; munmap(cpu, bytes); break; }
+  pthread_mutex_unlock(&lk);
 }
 
 /* ---- imports ---- */
@@ -810,7 +946,8 @@ void ig_power_log(const char * when)
    each its own switch, so one round compares them: gpubltspin (waits spun
    longer), gpubltfw (forcewake held while the blitter is up: intel_blt.c),
    gpubltrc6 (RC6 off while gpud's engines are up), gpubltpg (Gen9: the
-   render's and media's power gating off) */
+   render's and media's power gating off), gpubltslow (as before the hold
+   and the clock: forcewake let go at once, the clock as found) */
 static char variant[160];
 
 const char * ig_variant(void) { return variant; }
@@ -819,13 +956,17 @@ static void variants_read(void)
 {
   char w[16];
   int n = 0;
+  int slow = mynos_switch("gpubltslow", NULL, 0) != NULL;
   ig_spin_us = 400;
+  ig_fw_hold(!slow);
+  clk_off = slow;
   variant[0] = 0;
   if (mynos_switch("gpubltspin", w, sizeof w)) {
     long v = strtol(w, NULL, 10);
     ig_spin_us = v > 0 && v <= 100000 ? (unsigned int)v : 5000;
     n += snprintf(variant + n, sizeof variant - (size_t)n, "gpubltspin %u us", ig_spin_us);
   }
+  if (slow) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltslow", n ? ", " : "");
   if (mynos_switch("gpubltfw", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltfw", n ? ", " : "");
   if (mynos_switch("gpubltrc6", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltrc6", n ? ", " : "");
   if (mynos_switch("gpubltpg", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltpg", n ? ", " : "");
@@ -852,12 +993,18 @@ static void variants_apply(void)
 
 void ig_up(void)
 {
-  int gtt = mynos_switch("gpugtt", NULL, 0) != NULL, blt = mynos_switch("gpublt", NULL, 0) != NULL;
+  int gtt = mynos_switch("gpugtt", NULL, 0) != NULL, blt = mynos_switch("gpublt", NULL, 0) != NULL,
+      mfx, r3d;
+  char w[16];
   long long t0 = ig_now_us();
+  /* the media engine: on Ivy Bridge by itself, unless its switch says
+     "off"; on Gen9 with its switch (not tried there yet, mynos-rawl.6) */
+  mfx = mynos_switch("gpumfx", w, sizeof w) ? strcmp(w, "off") != 0 : info.gen == 7;
+  r3d = mynos_switch("gpu3d", w, sizeof w) ? strcmp(w, "off") != 0 : info.gen == 7;
   up_gtt = 0; gtt_tested = -2;
-  if (blt) gtt = 1;
+  if (blt || mfx || r3d) gtt = 1;
   variants_read();
-  rc_say("switches: gpugtt %s, gpublt %s%s%s\n", gtt ? "on" : "off", blt ? "on" : "off", variant[0] ? "; " : "", variant);
+  rc_say("switches: gpugtt %s, gpublt %s, gpumfx %s, gpu3d %s%s%s\n", gtt ? "on" : "off", blt ? "on" : "off", mfx ? "on" : "off", r3d ? "on" : "off", variant[0] ? "; " : "", variant);
   if (!gtt) { rc_say("up: nothing asked (the GPU found and logged only)\n"); return; }
   if (ig_fw_get() < 0) return;
   probe_engine_regs("with forcewake");
@@ -889,13 +1036,17 @@ void ig_up(void)
   rc_say("up in %lld ms: in hardware: %s\n", (ig_now_us() - t0) / 1000,
          ig_blt_live() ? "copies, fills (the blitter: no scaling, no YUV, no blending)" : "nothing");
   if (ig_blt_live()) ig_blt_probe();
+  if (up_gtt && mfx && ig_fw_get() == 0) { ig_mfx_up(); ig_fw_put(); }
+  if (up_gtt && r3d) ig_render_up();
 }
 
 void ig_down(void)
 {
   if (!mmio) return;
-  if (!njournal && !win_on && !bme_set && !fw_count) return;     /* (nothing written: the probe's alone) */
+  if (!njournal && !win_on && !bme_set && !fw_count && !fw_lingers) return;     /* (nothing written: the probe's alone) */
   ig_fw_get();
+  ig_render_down();
+  ig_mfx_down();
   ig_blt_down();
   ig_win_down();
   give_back_regs();
@@ -924,17 +1075,19 @@ void ig_name(char * out, int n) { snprintf(out, (size_t)n, "Intel %s (8086:%04x)
 
 void ig_engines(char * out, int n)
 {
-  snprintf(out, (size_t)n, "%s%s", up_gtt ? "the GTT's window; " : "", ig_blt_live() ? "the blitter" : "");
+  snprintf(out, (size_t)n, "%s%s%s", up_gtt ? "the GTT's window; " : "", ig_blt_live() ? "the blitter; " : "", ig_mfx_live() ? "the media engine" : "");
 }
 
 void ig_status(char * out, int n)
 {
-  char b[900];
+  char b[900], v[200], r[500];
   ig_blt_status(b, sizeof b);
-  snprintf(out, (size_t)n, "Intel %s 8086:%04x, the GTT %u entries, stolen %lu MB, the window %u-%u\nGTT: %s\n%s\n",
+  ig_mfx_status(v, sizeof v);
+  ig_render_status(r, sizeof r);
+  snprintf(out, (size_t)n, "Intel %s 8086:%04x, the GTT %u entries, stolen %lu MB, the window %u-%u\nGTT: %s\n%s\n%s\n%s\n",
            info.family, info.device, info.gtt_entries, info.stolen_bytes >> 20, info.win_first,
            info.win_first + info.win_entries - 1,
-           up_gtt ? (gtt_tested ? "up (its test left out)" : "up (its test right)") : gtt_tested == -1 ? "its test wrong" : "off (no /etc/drivers/gpugtt nor gpublt)", b);
+           up_gtt ? (gtt_tested ? "up (its test left out)" : "up (its test right)") : gtt_tested == -1 ? "its test wrong" : "off (no engine asked for: /etc/drivers/gpugtt, gpublt, gpumfx, gpu3d)", b, v, r);
 }
 
 #else   /* the Intel backend is x86_64's, as displayd's igfx.c */

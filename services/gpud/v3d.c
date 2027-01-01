@@ -234,6 +234,7 @@ struct mem { volatile unsigned char * cpu; unsigned long phys, bytes; unsigned i
 #define PTE_WRITE (1u << 29)
 #define PTE_VALID (1u << 28)
 static struct mem table, scratch, lists, bins, picture;
+static int drawn;                           /* its caches may hold a program's writes */
 static unsigned long table_now;             /* the page table in use: its physical address */
 static unsigned int next_page = 256;         /* (from 1 MB: 0 means none to it) */
 
@@ -512,11 +513,11 @@ static int r_identity(unsigned int * out, int max)
   return 7;
 }
 
-static void r_map(volatile void * t, unsigned long long gpu, unsigned long phys, unsigned int n)
+static void r_map(volatile void * t, unsigned long long gpu, const unsigned long * phys, unsigned int n)
 {
   volatile unsigned int * p = (volatile unsigned int *)t + (gpu >> 12);
   unsigned int i;
-  for (i = 0; i < n; i++) p[i] = phys ? PTE_WRITE | PTE_VALID | (unsigned int)((phys >> 12) + i) : 0;
+  for (i = 0; i < n; i++) p[i] = phys ? PTE_WRITE | PTE_VALID | (unsigned int)(phys[i] >> 12) : 0;
   barrier();
 }
 
@@ -611,9 +612,10 @@ static int r_run(unsigned long table, int dirty, int engine, const unsigned int 
     table_now = table;
     r = core_up();
   } else r = dirty ? mmu_flush() : 0;
-  if (r == 0) r = r_job(engine, w, n, more, session);
+  if (r == 0) { drawn = 1; r = r_job(engine, w, n, more, session); }
   if (r == 0) return 0;
   if (said++ < 20) failure(engine == ENGINE_CL ? "a drawing" : engine == ENGINE_TFU ? "a texture's layout" : "a computation");
+  drawn = 0;
   if (again() < 0) say("it does not come back from its reset\n");
   return -1;
 }
@@ -652,6 +654,9 @@ static void off(void)
 {
   if (!clocked) return;
   watchdog(1);
+  /* (the programs' memory may be anybody's next: nothing written late) */
+  if (drawn && cleaned() < 0) say("its caches do not empty\n");
+  drawn = 0;
   if (pi5) { SMS(SMS_TEE_CS) = 1u << 30; barrier(); wait_for(&SMS(SMS_TEE_CS), 15, 13, 100000); }
   if (!pi5) { bridge(0x08, 0); bridge(0x0C, 0); }   /* (closed before the reset, as Linux does: left open, the
                                                          next read of a register never ends) */

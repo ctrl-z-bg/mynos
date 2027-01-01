@@ -176,6 +176,8 @@ static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   desc->pid = pid;
   desc->ppid = ppid;
   desc->privileges = privileges;
+  desc->archLdt = NULL;                /* (x86-64's LDT: none, ldt.c) */
+  desc->archLdtUsed = 0;
   {                                    /* the parent's namespace */
     process_descriptor_t * parent = proc(ppid);
     desc->ns = parent ? parent->ns : 0;
@@ -514,6 +516,9 @@ static int execBecome(process_descriptor_t * self) {
   self->sigHandled = self->sigPending = 0;
   self->faultEntry = 0;
   self->foreignLo = self->foreignHi = 0;   /* (a new program: its own foreign calls none) */
+#ifdef ARCH_HAS_LDT
+  arch_ldt_drop(self);                     /* (nor the old one's LDT, x86-64) */
+#endif
   self->sigByThread = 0;
   self->sigSem = -1;
   TRACE(TRACE_SPAWN, self->ppid, pid, -1, 0, 0, self->name, kstrlen(self->name));
@@ -796,6 +801,9 @@ void reapZombies(void) {
     *pz = z->nextZombie;
 
     freeAddressSpace(z);
+#ifdef ARCH_HAS_LDT
+    arch_ldt_drop(z);
+#endif
     for (t = z->tss; t; t = next) { next = t->next; kfree(t); }
     for (t = z->deadThreads; t; t = next) { next = t->next; kfree(t); }
     z->tss = z->deadThreads = NULL;

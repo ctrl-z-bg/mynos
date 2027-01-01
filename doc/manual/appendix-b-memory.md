@@ -455,7 +455,14 @@ their physical address for the device. virtio's queues and buffers live
 there (`vblkd`, appendix E). The pages are found in the physical memory
 bitmap as a run of free ones, marked once each: the driver's mapping is
 their only reference, so they go back to the free pages when the driver
-ends, whatever the way it ends.
+ends, whatever the way it ends, or earlier if it unmaps them (`munmap`):
+the driver sees to it that the device is done with them.
+
+A device with page tables of its own (a GPU) needs no piece:
+`MYNOS_DMA_SCATTERED` gives up to 16384 pages (64 MB) from anywhere, taken
+as ordinary pages are, with each one's physical address, all of them or
+none. Memory long in use has free pages when it has no large free piece
+(`doc/decisions/device-memory.md`).
 
 ## B.10 Pointers from processes
 

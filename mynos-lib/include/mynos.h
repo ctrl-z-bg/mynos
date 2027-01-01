@@ -640,7 +640,8 @@ void * mynos_dmaArea(unsigned long * phys);
 /* npages (1 to 4096: 16 MB) of RAM in one physical piece, zeroed, mapped here,
    for a device that reads and writes memory by itself (virtio): its
    address, its physical address in *phys; NULL if there is no such
-   piece. Drivers only. Freed when the process ends. */
+   piece. Drivers only. Freed when the process ends, or by munmap (once
+   the device is done with it). */
 void * mynos_dmaAlloc(int npages, unsigned long * phys);
 /* in npages: the pages mapped uncached, for a device that does not see the
    processor's caches and writes the same structures as the driver (a
@@ -648,6 +649,11 @@ void * mynos_dmaAlloc(int npages, unsigned long * phys);
    right by hand (dc cvac, dc civac). AArch64's only: elsewhere ignored
    (x86's DMA is coherent) */
 #define MYNOS_DMA_UNCACHED 0x10000
+/* in npages: not in one piece, but any free pages, up to 16384 (64 MB):
+   phys is an array, each page's physical address in it. For a device with
+   page tables of its own (a GPU): memory long in use has free pages when
+   it has no large free piece. All of them, or NULL */
+#define MYNOS_DMA_SCATTERED 0x20000
 /* the same, from an ELF image in memory */
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp);
 

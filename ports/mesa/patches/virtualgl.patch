@@ -1,11 +1,301 @@
 --- a/server/fakerconfig.cpp
 +++ b/server/fakerconfig.cpp
-@@ -183,7 +183,7 @@
+@@ -183,7 +183,9 @@
  	fconfig.guikey = XK_F9;
  	fconfig.guimod = ShiftMask | ControlMask;
  	fconfig.interframe = 1;
 -	strncpy(fconfig.localdpystring, ":0", MAXSTR);
 +	strncpy(fconfig.localdpystring, "egl", MAXSTR); fconfig.egl = true;
++	strncpy(fconfig.x11lib, "libX11.so.6", MAXSTR);  // (not RTLD_NEXT: a program may have it before this one)
++	strncpy(fconfig.egllib, "libEGL.so.1", MAXSTR);
  	fconfig.np = 1;
  	fconfig.port = -1;
  	fconfig.probeglx = -1;
+--- a/server/backend.cpp
++++ b/server/backend.cpp
+@@ -1189,15 +1189,15 @@
+ 		// 3D application is well within its rights to ask whether the GLX
+ 		// extension is present and then not use it.  (It could, for instance, use
+ 		// EGL/X11 instead.)
++		// MyNOS: Xmynos has none, and this library is the program's GLX all the
++		// same (SDL asks first): numbers no extension of Xmynos has, for the
++		// errors sendGLXError() makes here.
+ 		if(!retval)
+ 		{
+-			static bool alreadyWarned = false;
+-			if(!alreadyWarned)
+-			{
+-				if(fconfig.verbose)
+-					vglout.print("[VGL] WARNING: The EGL back end requires a 2D X server with a GLX extension.\n");
+-				alreadyWarned = true;
+-			}
++			if(majorOpcode) *majorOpcode = 255;
++			if(eventBase) *eventBase = 110;
++			if(errorBase) *errorBase = 240;
++			retval = True;
+ 		}
+ 		return retval;
+ 	}
+--- a/server/faker.cpp
++++ b/server/faker.cpp
+@@ -306,6 +306,12 @@
+ 
+ extern "C" {
+ 
++int freeMark(XExtData *extData)
++{
++	if(extData) free(extData->private_data);
++	return 0;
++}
++
+ int deleteCS(XExtData *extData)
+ {
+ 	if(extData) delete (util::CriticalSection *)extData->private_data;
+@@ -332,6 +338,9 @@
+ 		{
+ 			dlerror();  // Clear error state
+ 			__dlopen = (_dlopenType)dlsym(RTLD_NEXT, "dlopen");
++			// MyNOS: none after this library when a program took it with
++			// dlopen() (Wine): the program's own, the C library's
++			if(!__dlopen) __dlopen = (_dlopenType)dlsym(RTLD_DEFAULT, "dlopen");
+ 			char *err = dlerror();
+ 			if(!__dlopen)
+ 			{
+--- a/server/faker.h
++++ b/server/faker.h
+@@ -83,6 +83,45 @@
+ 
+ 	extern bool isDisplayStringExcluded(char *name);
+ 
++	// MyNOS: a program (SDL) that takes libX11 with dlopen() opens its display
++	// without this library's XOpenDisplay().  Such a display is made ready at
++	// the first GLX call on it ("late"), other extensions perhaps in it
++	// already: ours are found by the first one's free_private.  Its windows'
++	// sizes come from a connection of ours (VirtualWin), as its events are
++	// not seen.
++	struct DisplayMark { bool excluded, late; };
++	extern "C" int freeMark(XExtData *extData);
++	extern "C" void setupLateDisplay(Display *dpy);
++
++	INLINE XExtData *findMark(Display *dpy)
++	{
++		XEDataObject obj = { dpy };
++		XExtData *extData = *XEHeadOfExtensionList(obj);
++
++		while(extData && extData->free_private != freeMark)
++			extData = extData->next;
++		return extData;
++	}
++
++	INLINE int extensionBase(Display *dpy)
++	{
++		XExtData *extData = findMark(dpy);
++
++		if(!extData)
++		{
++			setupLateDisplay(dpy);
++			if(!(extData = findMark(dpy))) THROW("X display not ready");
++		}
++		return extData->number;
++	}
++
++	INLINE bool isDisplayLate(Display *dpy)
++	{
++		XExtData *extData = findMark(dpy);
++
++		return extData && ((DisplayMark *)extData->private_data)->late;
++	}
++
+ 	INLINE bool isDisplayExcluded(Display *dpy)
+ 	{
+ 		XEDataObject obj = { dpy };
+@@ -91,16 +130,13 @@
+ 		if(!dpy) return false;
+ 		// The 3D X server may have its own extensions that conflict with ours.
+ 		if(!fconfig.egl && dpy == dpy3D) return true;
+-		int minExtensionNumber =
+-			XFindOnExtensionList(XEHeadOfExtensionList(obj), 0) ? 0 : 1;
++		int minExtensionNumber = extensionBase(dpy);
+ 		extData = XFindOnExtensionList(XEHeadOfExtensionList(obj),
+ 			minExtensionNumber);
+ 		if(!extData || !extData->private_data)
+-			THROW("VirtualGL extensions not found on X display.  If the 3D\n"
+-				"[VGL]    application uses dlopen()/dlsym() to load X11 functions, then\n"
+-				"[VGL]    VirtualGL's dlopen() interposer must be preloaded.");
++			THROW("VirtualGL extensions not found on X display");
+ 
+-		return *(bool *)extData->private_data;
++		return ((DisplayMark *)extData->private_data)->excluded;
+ 	}
+ 
+ 	extern "C" int deleteCS(XExtData *extData);
+@@ -113,14 +149,11 @@
+ 		// The 3D X server may have its own extensions that conflict with ours.
+ 		if(!fconfig.egl && dpy == dpy3D)
+ 			THROW("faker::getDisplayCS() called with 3D X server handle (this should never happen)");
+-		int minExtensionNumber =
+-			XFindOnExtensionList(XEHeadOfExtensionList(obj), 0) ? 0 : 1;
++		int minExtensionNumber = extensionBase(dpy);
+ 		extData = XFindOnExtensionList(XEHeadOfExtensionList(obj),
+ 			minExtensionNumber + 1);
+ 		if(!extData || !extData->private_data)
+-			THROW("VirtualGL extensions not found on X display.  If the 3D\n"
+-				"[VGL]    application uses dlopen()/dlsym() to load X11 functions, then\n"
+-				"[VGL]    VirtualGL's dlopen() interposer must be preloaded.");
++			THROW("VirtualGL extensions not found on X display");
+ 
+ 		return *(util::CriticalSection *)extData->private_data;
+ 	}
+--- a/server/faker-x11.cpp
++++ b/server/faker-x11.cpp
+@@ -502,7 +502,19 @@
+ }
+ 
+ 
+-static void setupXDisplay(Display *dpy)
++// (X11/Xlibint.h's)
++extern int (*XESetCloseDisplay(Display *, int, int (*)(Display *, XExtCodes *)))
++	(Display *, XExtCodes *);
++
++// (its XCloseDisplay() is not ours either)
++static int lateDisplayClosed(Display *dpy, XExtCodes *codes)
++{
++	if(!faker::deadYet) WINHASH.remove(dpy);
++	return 0;
++}
++
++
++static void setupXDisplay(Display *dpy, bool late = false)
+ {
+ 	XExtCodes *codes;
+ 	XEDataObject obj = { dpy };
+@@ -512,10 +524,13 @@
+ 	// Extension code 1 stores the excluded status for a Display.
+ 	if(!(codes = XAddExtension(dpy))
+ 		|| !(extData = (XExtData *)calloc(1, sizeof(XExtData)))
+-		|| !(extData->private_data = (XPointer)malloc(sizeof(bool))))
++		|| !(extData->private_data = (XPointer)malloc(sizeof(faker::DisplayMark))))
+ 		THROW("Memory allocation error");
+-	*(bool *)extData->private_data = excludeDisplay;
++	((faker::DisplayMark *)extData->private_data)->excluded = excludeDisplay;
++	((faker::DisplayMark *)extData->private_data)->late = late;
++	extData->free_private = faker::freeMark;
+ 	extData->number = codes->extension;
++	if(late) XESetCloseDisplay(dpy, codes->extension, lateDisplayClosed);
+ 	XAddToExtensionList(XEHeadOfExtensionList(obj), extData);
+ 
+ 	// Extension code 2 stores the mutex for a Display.
+@@ -562,6 +577,26 @@
+ }
+ 
+ 
++namespace faker
++{
++
++void setupLateDisplay(Display *dpy)
++{
++	static util::CriticalSection mutex;
++	util::CriticalSection::SafeLock l(mutex);
++
++	if(findMark(dpy)) return;
++	faker::init();
++	long level = getFakerLevel();
++	setFakerLevel(level + 1);
++	try { setupXDisplay(dpy, true); }
++	catch(...) { setFakerLevel(level);  throw; }
++	setFakerLevel(level);
++}
++
++}
++
++
+ // This is normally where VirtualGL initializes, unless a GLX function is
+ // called first.
+ 
+--- a/server/glxvisual.cpp
++++ b/server/glxvisual.cpp
+@@ -44,8 +44,7 @@
+ 	XExtData *extData; \
+ 	\
+ 	obj.screen = XScreenOfDisplay(dpy, screen); \
+-	int minExtensionNumber = \
+-		XFindOnExtensionList(XEHeadOfExtensionList(obj), 0) ? 0 : 1; \
++	int minExtensionNumber = faker::extensionBase(dpy); \
+ 	extData = XFindOnExtensionList(XEHeadOfExtensionList(obj), \
+ 		minExtensionNumber + 2); \
+ 	if(!extData) \
+@@ -60,8 +59,7 @@
+ 	XExtData *extData; \
+ 	\
+ 	obj.screen = XScreenOfDisplay(dpy, screen); \
+-	int minExtensionNumber = \
+-		XFindOnExtensionList(XEHeadOfExtensionList(obj), 0) ? 0 : 1; \
++	int minExtensionNumber = faker::extensionBase(dpy); \
+ 	extData = XFindOnExtensionList(XEHeadOfExtensionList(obj), \
+ 		minExtensionNumber + 3); \
+ 	if(!extData) \
+@@ -219,8 +217,7 @@
+ 	{
+ 		CriticalSection::SafeLock l(faker::getDisplayCS(dpy));
+ 
+-		int minExtensionNumber =
+-			XFindOnExtensionList(XEHeadOfExtensionList(obj), 0) ? 0 : 1;
++		int minExtensionNumber = faker::extensionBase(dpy);
+ 		extData = XFindOnExtensionList(XEHeadOfExtensionList(obj),
+ 			minExtensionNumber + 2);
+ 		if(extData && extData->private_data) return true;
+@@ -308,7 +305,7 @@
+ 		if(!(extData = (XExtData *)calloc(1, sizeof(XExtData))))
+ 			THROW("Memory allocation error");
+ 		extData->private_data = (XPointer)va;
+-		extData->number = 3;
++		extData->number = minExtensionNumber + 2;
+ 		XAddToExtensionList(XEHeadOfExtensionList(obj), extData);
+ 	}
+ 	catch(...)
+@@ -461,8 +458,7 @@
+ 	{
+ 		CriticalSection::SafeLock l(faker::getDisplayCS(dpy));
+ 
+-		int minExtensionNumber =
+-			XFindOnExtensionList(XEHeadOfExtensionList(obj), 0) ? 0 : 1;
++		int minExtensionNumber = faker::extensionBase(dpy);
+ 		extData = XFindOnExtensionList(XEHeadOfExtensionList(obj),
+ 			minExtensionNumber + 3);
+ 		if(extData && extData->private_data) return;
+@@ -602,7 +598,7 @@
+ 		if(!(extData = (XExtData *)calloc(1, sizeof(XExtData))))
+ 			THROW("Memory allocation error");
+ 		extData->private_data = (XPointer)ca;
+-		extData->number = 4;
++		extData->number = minExtensionNumber + 3;
+ 		XAddToExtensionList(XEHeadOfExtensionList(obj), extData);
+ 
+ 		for(int i = 0; i < nConfigs; i++)
+--- a/server/VirtualWin.cpp
++++ b/server/VirtualWin.cpp
+@@ -71,7 +71,8 @@
+ 	XWindowAttributes xwa;
+ 	if(!XGetWindowAttributes(dpy, win, &xwa) || !xwa.visual)
+ 		throw(Error(__FUNCTION__, "Invalid window", -1));
+-	if(!fconfig.wm && !(xwa.your_event_mask & StructureNotifyMask))
++	if(!fconfig.wm && (!(xwa.your_event_mask & StructureNotifyMask)
++		|| faker::isDisplayLate(dpy)))
+ 	{
+ 		if(!(eventdpy = _XOpenDisplay(DisplayString(dpy))))
+ 			THROW("Could not clone X display connection");
+--- a/server/faker-glx.cpp
++++ b/server/faker-glx.cpp
+@@ -1413,7 +1413,11 @@
+ 		CHECK_FAKED(glXGetProcAddress)
+ 
+ 		// GLX_ARB_create_context
+-		CHECK_OPT_FAKED(glXCreateContextAttribsARB)
++		// MyNOS: with the EGL back end there is no real one to need: this one
++		// makes the EGL context (Wine asks for it by name; GLX_ARB_create_context
++		// is in the extensions said)
++		if(fconfig.egl) { CHECK_FAKED(glXCreateContextAttribsARB) }
++		else { CHECK_OPT_FAKED(glXCreateContextAttribsARB) }
+ 
+ 		// GLX_ARB_get_proc_address
+ 		CHECK_FAKED(glXGetProcAddressARB)

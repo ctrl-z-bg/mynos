@@ -369,8 +369,10 @@ val spawn : ?args:string list -> string -> unit
 
 type sub
 
-val open_window : ?title:string -> ?resizable:int * int -> int -> int -> sub
-(** A second window of that size (resizable down to the size given). *)
+val open_window : ?title:string -> ?resizable:int * int -> ?above:ui -> int -> int -> sub
+(** A second window of that size (resizable down to the size given);
+    [~above]: kept just above that window (the main one's [ui]: a tool
+    window, never under it; displayd's keep_above). *)
 
 val window_frame : sub -> (ui -> unit) -> bool
 (** [window_frame s draw], at each of the main window's frames: its events

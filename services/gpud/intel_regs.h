@@ -46,7 +46,8 @@
 #define GEN6_GT_THREAD_STATUS  0x13805C        /* 2:0: the GT's threads not yet awake */
 
 /* ---- the GT's power and clock: read (the probe of a batch's phases);
-   GEN6_RC_CONTROL and GEN9_PG_ENABLE written only by the gpubltrc6 and
+   GEN6_RPNSWREQ (and RP_CONTROL if off) written while there is work,
+   GEN6_RC_CONTROL and GEN9_PG_ENABLE only by the gpubltrc6 and
    gpubltpg switches, journaled, given back at the end ---- */
 #define GEN6_RPNSWREQ          0xA008          /* the frequency asked (Gen9: 31:23; Gen6/7: 31:25) */
 #define GEN6_RPSTAT1           0xA01C          /* CAGF, the actual (Gen9: 31:23 x 50/3 MHz; Gen7: 14:8 x 50 MHz) */
@@ -117,6 +118,36 @@
 #define RING_CONTEXT_STATUS_PTR(b) ((b) + 0x3A0)
 #define RING_CTX_TIMESTAMP(b)  ((b) + 0x3A8)
 #define BLT_HWS_PGA_GEN7       0x4280
+/* the video engine's: at 0x12000 */
+#define BSD_RING_BASE          0x12000
+#define BSD_HWS_PGA_GEN7       0x4180
+#define GEN6_GRDOM_MEDIA       (1u << 2)
+#define GEN6_RING_FAULT_VCS    0x4194
+#define GEN6_BSD_SLEEP_PSMI_CONTROL 0x12050
+#define GEN6_BSD_SLEEP_MSG_DISABLE  (1u << 0)
+#define GEN6_BSD_SLEEP_INDICATOR    (1u << 3)
+#define GEN6_BSD_RNCID         0x12198
+
+/* the render engine's (Gen7): at 0x2000 */
+#define RENDER_RING_BASE       0x2000
+#define RENDER_HWS_PGA_GEN7    0x4080
+#define GEN6_GRDOM_RENDER      (1u << 1)
+#define GEN6_RING_FAULT_RCS    0x4094
+#define RING_PP_DIR_DCLV(b)    ((b) + 0x220)
+#define PP_DIR_DCLV_2G         0xFFFFFFFFu
+#define RING_PP_DIR_BASE(b)    ((b) + 0x228)
+#define GEN7_CXT_SIZE          0x21A8
+#define GAM_ECOCHK             0x4090
+#define ECOCHK_PPGTT_GFDT_IVB  (1u << 4)
+#define ECOCHK_PPGTT_LLC_IVB   (1u << 3)
+#define GAC_ECO_BITS           0x14090
+#define ECOBITS_PPGTT_CACHE64B (3u << 8)
+
+#define GEN7_L3SQCREG1         0xB010
+#define GEN7_L3CNTLREG2        0xB020
+#define GEN7_L3CNTLREG3        0xB024
+#define INSTPM_CONST_OFFSET_DISABLE (1u << 6)
+#define INSTPM_FORCE_ORDERING  (1u << 7)
 
 #define RING_VALID             1u
 #define RING_NR_PAGES          0x001FF000u
@@ -181,12 +212,46 @@
 #define MI_FLUSH_DW            MI_INSTR(0x26, 1)        /* Gen6/7: 3 dwords; Gen8+: + 1 (4) */
 #define MI_FLUSH_DW_STORE_INDEX (1u << 21)
 #define MI_INVALIDATE_TLB      (1u << 18)
+#define GEN9_MFX0_MOCS(i)      (0xC900 + (i) * 4)
+#define TILECTL                0x101000        /* (Gen6/7) the tiles' bit 6 swizzled by the memory's channels, */
+#define TILECTL_SWZCTL         (1u << 0)
+#define ARB_MODE               0x4030          /* and the GT told so */
+#define ARB_MODE_SWIZZLE_IVB   (1u << 5)
+#define MI_INVALIDATE_BSD      (1u << 7)
+#define MI_BATCH_BUFFER_START  MI_INSTR(0x31, 0)        /* Gen7: 2 dwords, the global GTT; Gen8+ + 1 (3) */
+#define MI_BATCH_BUFFER_END    MI_INSTR(0x0A, 0)
+#define MI_BATCH_PPGTT         (1u << 8)
 #define MI_FLUSH_DW_OP_STOREDW (1u << 14)
 #define MI_FLUSH_DW_USE_GTT    (1u << 2)
 #define MI_STORE_DWORD_IMM_GEN4 MI_INSTR(0x20, 2)       /* 4 dwords: Gen4-7 (0, address), Gen8+ (address lo, hi) */
 #define MI_USE_GGTT            (1u << 22)
 #define MI_LOAD_REGISTER_IMM(n) MI_INSTR(0x22, 2 * (n) - 1)
 #define MI_STORE_REGISTER_MEM  MI_INSTR(0x24, 1)        /* Gen7: 3 dwords (register, address); Gen8+ + 1 (4: address lo, hi) */
+#define MI_ARB_ON_OFF          MI_INSTR(0x08, 0)        /* + 1: on */
+#define MI_SET_CONTEXT         MI_INSTR(0x18, 0)
+#define MI_MM_SPACE_GTT        (1u << 8)
+#define MI_SAVE_EXT_STATE_EN   (1u << 3)
+#define MI_RESTORE_EXT_STATE_EN (1u << 2)
+#define MI_RESTORE_INHIBIT     (1u << 0)
+#define PIPE_CONTROL_4         (3u << 29 | 3u << 27 | 2u << 24 | 2)     /* 4 dwords: flags, address, value */
+#define PC_GLOBAL_GTT          (1u << 24)
+#define PC_CS_STALL            (1u << 20)
+#define PC_TLB_INVALIDATE      (1u << 18)
+#define PC_MEDIA_STATE_CLEAR   (1u << 16)
+#define PC_QW_WRITE            (1u << 14)
+#define PC_RT_FLUSH            (1u << 12)
+#define PC_INSTR_INVALIDATE    (1u << 11)
+#define PC_TEX_INVALIDATE      (1u << 10)
+#define PC_FLUSH_ENABLE        (1u << 7)
+#define PC_DC_FLUSH            (1u << 5)
+#define PC_VF_INVALIDATE       (1u << 4)
+#define PC_CONST_INVALIDATE    (1u << 3)
+#define PC_STATE_INVALIDATE    (1u << 2)
+#define PC_STALL_SCOREBOARD    (1u << 1)
+#define PC_DEPTH_FLUSH         (1u << 0)
+#define PC_FLUSH_ALL           (PC_RT_FLUSH | PC_DEPTH_FLUSH | PC_DC_FLUSH | PC_FLUSH_ENABLE)
+#define PC_INVALIDATE_ALL      (PC_TLB_INVALIDATE | PC_INSTR_INVALIDATE | PC_TEX_INVALIDATE | PC_VF_INVALIDATE | PC_CONST_INVALIDATE | \
+                                PC_STATE_INVALIDATE | PC_MEDIA_STATE_CLEAR)
 #define MI_LRI_FORCE_POSTED    (1u << 12)
 #define XY_SRC_COPY_BLT        (2u << 29 | 0x53u << 22) /* + 6 (8 dwords), Gen8+ + 8 (10) */
 #define XY_COLOR_BLT           (2u << 29 | 0x50u << 22) /* + 4 (6 dwords), Gen8+ + 5 (7) */

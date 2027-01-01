@@ -144,7 +144,9 @@ void switchTo(tss_t * old, tss_t * new)
   fpu_save(old);
   fpu_load(new->fpu_valid ? FPU_AREA(new->fpu_area) : FPU_AREA(fpu_clean));
   gdt_set_rsp0(new->rsp0);
-  wrmsr(0xC0000100, new->fs_base);      /* FS's base: the thread's TLS */
+  /* FS (its base: the thread's TLS), DS, ES, and the LDT of its process:
+     32-bit code's (ldt.c, mynos-m3mx.31) */
+  arch_segs_switch(old, new);
   /* GS's for user mode (in MSR_KERNEL_GS_BASE until swapgs on the way
      out), which has the old thread's: written only when the two differ,
      so nothing more for programs that never set it (all but Wine's) */

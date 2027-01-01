@@ -3,8 +3,14 @@
 (* the logo: the 2003 website's drawing (gui/make-logo.sh), as a mask *)
 let logo = try Some (Gfx.load_mask "/share/mynos-logo.pgm") with _ -> None
 
+(* the installer (the package imager's window, mynos-85gq.1), offered on a
+   PC's system that is not an installed one (a stick's); a Raspberry Pi's
+   card has the imager too, and no disk of its own to install on *)
+let installer = "/usr/local/pkg/imager/imager.byte"
+let offer = Machine.name () <> "aarch64" && Sys.file_exists installer && not (Sys.file_exists "/etc/installed")
+
 let () =
-  Gui.run ~title:"Welcome to MyNOS" ~tick:2.0 ~direct:true 520 394 () (fun ui () ->
+  Gui.run ~title:"Welcome to MyNOS" ~tick:2.0 ~direct:true 520 (if offer then 446 else 394) () (fun ui () ->
       let g = ui.Gui.g in
       (* a banner: the logo, light on blue, and the name *)
       Gfx.fill g 0 0 520 128 0x1B3A57;
@@ -27,6 +33,14 @@ let () =
         (Printf.sprintf "%d processes, %d threads, %d MB free, up %.0f s"
            st.Mynos.processes st.threads (st.free_pages / 256) (Mynos.uptime ()));
       let y = y + 84 in
+      let y =
+        if not offer then y
+        else begin
+          Gui.panel ~colour:0xFFF4E5 ui 24 (y - 6) 472 42;
+          Gui.label ui 36 (y + 6) "Put MyNOS on this computer's own disk:";
+          if Gui.button ui (496 - 8 - 96) (y + 2) 96 "Install..." then Gui.spawn ~args:[ "install" ] installer;
+          y + 52
+        end in
       List.iteri (fun i (label, program) ->
           if Gui.button ui (24 + i * 96) y 88 label then
             match program with Some p -> Gui.spawn p | None -> raise Gui.Quit)

@@ -111,6 +111,12 @@ void pit_handler() {
   random_event(0);
 
   x86_tick_eoi();
+  /* no thread yet: a tick of the boot's, counted, nothing to schedule.
+     The local APIC's tick (a PIT that does not count: the BMAX Y11's)
+     comes from init_pit on, before the first process; sched() read
+     currThread->pid through NULL, which page 0 hid until the kernel left
+     the low half (mynos-m3mx.10): a kernel page fault at 0x28 at boot */
+  if (!currThread) return;
 
   /* a new round every SCHED_TICKS; in between, only to wake a thread
      whose sleep is over, or when the idle thread runs (a round's first

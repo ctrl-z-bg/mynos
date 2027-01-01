@@ -15,8 +15,14 @@
    (FUSE's contend_read, contend_write, contend_read_no_mreq, its
    contend_port_early and _late, cycle for cycle: its tests.expected
    lists them), and an instruction's T-states are [now]'s advance, its
-   constant plus the delays. Without it (the MSX, CP/M) a cycle costs a
-   test of a flag. *)
+   constant plus the delays. Without it a cycle costs a test of a flag;
+   a machine that never has it (the MSX) builds the core with
+   Z80_config.contention = false (its own z80_config.ml), and ocamlopt
+   drops the tests: they cost msx 2.16 2% (mynos-frmu.1). *)
+
+(* false: the core built without contention (the tests below folded
+   away by ocamlopt; set_contention refused) *)
+let contention = Z80_config.contention
 
 type bus = {
   fetch : int -> int;
@@ -121,15 +127,18 @@ let set_hidden t v =
 let tstates t = t.tstates
 let set_tstates t n = t.tstates <- n
 
+let no_contention () = invalid_arg "Z80: built without contention (z80_config.ml)"
 let set_contention t ~mem ~io_early ~io_late =
+  if not contention then no_contention ();
   t.ct <- true; t.chook <- true; t.cmem <- mem; t.cio1 <- io_early; t.cio2 <- io_late
 let set_contention_table t ~delays ~pages ~io_early ~io_late =
+  if not contention then no_contention ();
   t.ct <- true; t.chook <- false; t.ctab <- delays; t.cpages <- pages;
   t.cio1 <- io_early; t.cio2 <- io_late
 let set_contended_pages t p = t.cpages <- p
 let set_contention_base t b = t.cbase <- b
 let clear_contention t = t.ct <- false
-let now t = if t.ct then t.now else t.tstates
+let now t = if contention && t.ct then t.now else t.tstates
 
 (* ---- memory, the stack, operands ---- *)
 
@@ -150,7 +159,7 @@ let cyc t a n =
 (* (ct) n cycles of one T-state each with address a on the bus and no
    memory request (FUSE's contend_read_no_mreq): the instructions'
    internal T-states, contended on the Spectrum as its ULA sees the
-   address. Called only with contention ([if t.ct then nomreq ...]):
+   address. Called only with contention ([if contention && t.ct then nomreq ...]):
    without, not even a call *)
 let nomreq t a n =
   if t.chook || (t.cpages lsr ((a lsr 14) land 3)) land 1 <> 0 then
@@ -173,15 +182,15 @@ let cyc3 t a =
   if t.chook || (t.cpages lsr (a lsr 14)) land 1 <> 0 then cyc t a 3
   else t.now <- t.now + 3
 
-let rd t a = let a = a land 0xFFFF in if t.ct then cyc3 t a; t.read_ a
-let wr t a v = let a = a land 0xFFFF in if t.ct then cyc3 t a; t.write_ a (v land 0xFF)
+let rd t a = let a = a land 0xFFFF in if contention && t.ct then cyc3 t a; t.read_ a
+let wr t a v = let a = a land 0xFFFF in if contention && t.ct then cyc3 t a; t.write_ a (v land 0xFF)
 let rd16 t a = let lo = rd t a in let hi = rd t (a + 1) in lo lor (hi lsl 8)
 let wr16 t a v = wr t a v; wr t (a + 1) (v lsr 8)
 
 (* a port's read and write (4 T-states: the first, then the access, then
    three) *)
 let port_in t p =
-  if t.ct then begin
+  if contention && t.ct then begin
     t.now <- t.cio1 t.now p;
     let v = t.input_ p in
     t.now <- t.cio2 t.now p;
@@ -189,7 +198,7 @@ let port_in t p =
   end else t.input_ p
 
 let port_out t p v =
-  if t.ct then begin
+  if contention && t.ct then begin
     t.now <- t.cio1 t.now p;
     t.output_ p v;
     t.now <- t.cio2 t.now p
@@ -199,7 +208,7 @@ let inc_r t = t.r <- (t.r + 1) land 0x7F
 
 (* an opcode's fetch (M1): R counts it *)
 let fetch_op t =
-  if t.ct then begin
+  if contention && t.ct then begin
     if t.chook || (t.cpages lsr (t.pc lsr 14)) land 1 <> 0 then cyc t t.pc 4
     else t.now <- t.now + 4
   end;
@@ -209,7 +218,7 @@ let fetch_op t =
   v
 
 let imm8 t =
-  if t.ct then cyc3 t t.pc;
+  if contention && t.ct then cyc3 t t.pc;
   let v = t.read_ t.pc in
   t.pc <- (t.pc + 1) land 0xFFFF;
   v
@@ -376,7 +385,7 @@ let exec_cb t =
   if z = 6 then begin
     let a = hl t in
     let v = rd t a in
-    if t.ct then nomreq t a 1;
+    if contention && t.ct then nomreq t a 1;
     match x with
     | 0 -> wr t a (rot t y v); 15
     | 1 -> bit t y v (t.memptr lsr 8); 12
@@ -397,12 +406,12 @@ let exec_cb t =
 let exec_xycb t base =
   let d = disp t in
   let op = imm8 t in
-  if t.ct then nomreq t (t.pc - 1) 2;
+  if contention && t.ct then nomreq t (t.pc - 1) 2;
   let a = (base + d) land 0xFFFF in
   t.memptr <- a;
   let x = op lsr 6 and y = (op lsr 3) land 7 and z = op land 7 in
   let v = rd t a in
-  if t.ct then nomreq t a 1;
+  if contention && t.ct then nomreq t a 1;
   if x = 1 then begin bit t y v (a lsr 8); 20 end
   else begin
     let r = match x with
@@ -435,8 +444,8 @@ let exec_ed t =
     port_out t port (if n = 6 then 0 else get_r t n);
     t.memptr <- (port + 1) land 0xFFFF;
     12
-  | 0x42 | 0x52 | 0x62 | 0x72 -> if t.ct then nomreq_ir t 7; sbc16 t (get_rp t ((op lsr 4) land 3)); 15
-  | 0x4A | 0x5A | 0x6A | 0x7A -> if t.ct then nomreq_ir t 7; adc16 t (get_rp t ((op lsr 4) land 3)); 15
+  | 0x42 | 0x52 | 0x62 | 0x72 -> if contention && t.ct then nomreq_ir t 7; sbc16 t (get_rp t ((op lsr 4) land 3)); 15
+  | 0x4A | 0x5A | 0x6A | 0x7A -> if contention && t.ct then nomreq_ir t 7; adc16 t (get_rp t ((op lsr 4) land 3)); 15
   | 0x43 | 0x53 | 0x63 | 0x73 ->
     let a = imm16 t in
     wr16 t a (get_rp t ((op lsr 4) land 3));
@@ -456,22 +465,22 @@ let exec_ed t =
   | 0x46 | 0x4E | 0x66 | 0x6E -> t.im <- 0; 8
   | 0x56 | 0x76 -> t.im <- 1; 8
   | 0x5E | 0x7E -> t.im <- 2; 8
-  | 0x47 -> if t.ct then nomreq_ir t 1; t.i <- t.a; 9
-  | 0x4F -> if t.ct then nomreq_ir t 1; t.r <- t.a land 0x7F; t.r7 <- t.a land 0x80; 9
+  | 0x47 -> if contention && t.ct then nomreq_ir t 1; t.i <- t.a; 9
+  | 0x4F -> if contention && t.ct then nomreq_ir t 1; t.r <- t.a land 0x7F; t.r7 <- t.a land 0x80; 9
   | 0x57 ->
-    if t.ct then nomreq_ir t 1;
+    if contention && t.ct then nomreq_ir t 1;
     t.a <- t.i;
     setf t @@ (t.f land fc) lor sz53.(t.a) lor (if t.iff2 then fv else 0);
     9
   | 0x5F ->
-    if t.ct then nomreq_ir t 1;
+    if contention && t.ct then nomreq_ir t 1;
     t.a <- t.r lor t.r7;
     setf t @@ (t.f land fc) lor sz53.(t.a) lor (if t.iff2 then fv else 0);
     9
   | 0x67 ->                                       (* RRD *)
     let a = hl t in
     let v = rd t a in
-    if t.ct then nomreq t a 4;
+    if contention && t.ct then nomreq t a 4;
     wr t a ((t.a lsl 4) lor (v lsr 4));
     t.a <- (t.a land 0xF0) lor (v land 0x0F);
     setf t @@ (t.f land fc) lor sz53p.(t.a);
@@ -480,7 +489,7 @@ let exec_ed t =
   | 0x6F ->                                       (* RLD *)
     let a = hl t in
     let v = rd t a in
-    if t.ct then nomreq t a 4;
+    if contention && t.ct then nomreq t a 4;
     wr t a ((v lsl 4) lor (t.a land 0x0F));
     t.a <- (t.a land 0xF0) lor (v lsr 4);
     setf t @@ (t.f land fc) lor sz53p.(t.a);
@@ -494,14 +503,14 @@ let exec_ed t =
     set_bc t n;
     let d = de t in
     wr t d v;
-    if t.ct then nomreq t d 2;
+    if contention && t.ct then nomreq t d 2;
     set_de t ((d + step) land 0xFFFF);
     set_hl t ((hl t + step) land 0xFFFF);
     let v = (v + t.a) land 0xFF in
     setf t @@ (t.f land (fc lor fz lor fs)) lor (if n <> 0 then fv else 0)
            lor (v land f3) lor (if v land 0x02 <> 0 then f5 else 0);
     if op >= 0xB0 && n <> 0 then begin
-      if t.ct then nomreq t d 5;
+      if contention && t.ct then nomreq t d 5;
       t.pc <- (t.pc - 2) land 0xFFFF;
       t.memptr <- (t.pc + 1) land 0xFFFF;
       21
@@ -511,7 +520,7 @@ let exec_ed t =
     let step = if op land 8 = 0 then 1 else -1 in
     let h0 = hl t in
     let v = rd t h0 in
-    if t.ct then nomreq t h0 5;
+    if contention && t.ct then nomreq t h0 5;
     let r = (t.a - v) land 0xFF in
     let lookup = ((t.a land 0x08) lsr 3) lor ((v land 0x08) lsr 2) lor ((r land 0x08) lsr 1) in
     set_hl t ((h0 + step) land 0xFFFF);
@@ -523,7 +532,7 @@ let exec_ed t =
     setf t @@ t.f lor (r land f3) lor (if r land 0x02 <> 0 then f5 else 0);
     t.memptr <- (t.memptr + step) land 0xFFFF;
     if op >= 0xB0 && t.f land (fv lor fz) = fv then begin
-      if t.ct then nomreq t h0 5;
+      if contention && t.ct then nomreq t h0 5;
       t.pc <- (t.pc - 2) land 0xFFFF;
       t.memptr <- (t.pc + 1) land 0xFFFF;
       21
@@ -531,7 +540,7 @@ let exec_ed t =
   (* INI IND INIR INDR *)
   | 0xA2 | 0xAA | 0xB2 | 0xBA ->
     let step = if op land 8 = 0 then 1 else -1 in
-    if t.ct then nomreq_ir t 1;
+    if contention && t.ct then nomreq_ir t 1;
     let port = bc t in
     let v = port_in t port land 0xFF in
     let h0 = hl t in
@@ -543,12 +552,12 @@ let exec_ed t =
     setf t @@ (if v land 0x80 <> 0 then fn else 0) lor (if v2 > 0xFF then fh lor fc else 0)
            lor parity.(((v2 land 0xFF) land 0x07) lxor t.b) lor sz53.(t.b);
     if op >= 0xB0 && t.b <> 0 then begin
-      if t.ct then nomreq t h0 5; t.pc <- (t.pc - 2) land 0xFFFF; 21
+      if contention && t.ct then nomreq t h0 5; t.pc <- (t.pc - 2) land 0xFFFF; 21
     end else 16
   (* OUTI OUTD OTIR OTDR *)
   | 0xA3 | 0xAB | 0xB3 | 0xBB ->
     let step = if op land 8 = 0 then 1 else -1 in
-    if t.ct then nomreq_ir t 1;
+    if contention && t.ct then nomreq_ir t 1;
     let v = rd t (hl t) in
     t.b <- (t.b - 1) land 0xFF;
     let port = bc t in
@@ -559,7 +568,7 @@ let exec_ed t =
     setf t @@ (if v land 0x80 <> 0 then fn else 0) lor (if v2 > 0xFF then fh lor fc else 0)
            lor parity.(((v2 land 0xFF) land 0x07) lxor t.b) lor sz53.(t.b);
     if op >= 0xB0 && t.b <> 0 then begin
-      if t.ct then nomreq t (bc t) 5; t.pc <- (t.pc - 2) land 0xFFFF; 21
+      if contention && t.ct then nomreq t (bc t) 5; t.pc <- (t.pc - 2) land 0xFFFF; 21
     end else 16
   | _ -> 8                                        (* a NOP of 8 T-states *)
 
@@ -585,7 +594,7 @@ let addr_m t xy =
   if xy = 0 then hl t
   else begin
     let a = (get_xy t xy + disp t) land 0xFFFF in
-    if t.ct then nomreq t (t.pc - 1) 5;
+    if contention && t.ct then nomreq t (t.pc - 1) 5;
     t.memptr <- a;
     a
   end
@@ -640,21 +649,21 @@ and exec_low t op xy =
   | 0x0A -> let a = bc t in t.a <- rd t a; t.memptr <- (a + 1) land 0xFFFF; 7
   | 0x1A -> let a = de t in t.a <- rd t a; t.memptr <- (a + 1) land 0xFFFF; 7
   | 0x03 | 0x13 | 0x33 ->
-    if t.ct then nomreq_ir t 2; let n = op lsr 4 in set_rp t n ((get_rp t n + 1) land 0xFFFF); 6
+    if contention && t.ct then nomreq_ir t 2; let n = op lsr 4 in set_rp t n ((get_rp t n + 1) land 0xFFFF); 6
   | 0x0B | 0x1B | 0x3B ->
-    if t.ct then nomreq_ir t 2; let n = op lsr 4 in set_rp t n ((get_rp t n - 1) land 0xFFFF); 6
-  | 0x23 -> if t.ct then nomreq_ir t 2; set_hlx t xy ((get_hlx t xy + 1) land 0xFFFF); 6
-  | 0x2B -> if t.ct then nomreq_ir t 2; set_hlx t xy ((get_hlx t xy - 1) land 0xFFFF); 6
+    if contention && t.ct then nomreq_ir t 2; let n = op lsr 4 in set_rp t n ((get_rp t n - 1) land 0xFFFF); 6
+  | 0x23 -> if contention && t.ct then nomreq_ir t 2; set_hlx t xy ((get_hlx t xy + 1) land 0xFFFF); 6
+  | 0x2B -> if contention && t.ct then nomreq_ir t 2; set_hlx t xy ((get_hlx t xy - 1) land 0xFFFF); 6
   | 0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x3C ->
     let n = op lsr 3 in set_rx t xy n (inc8 t (get_rx t xy n)); 4
   | 0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x3D ->
     let n = op lsr 3 in set_rx t xy n (dec8 t (get_rx t xy n)); 4
   | 0x34 ->
     let a = addr_m t xy in
-    let v = rd t a in if t.ct then nomreq t a 1; wr t a (inc8 t v); if xy = 0 then 11 else 19
+    let v = rd t a in if contention && t.ct then nomreq t a 1; wr t a (inc8 t v); if xy = 0 then 11 else 19
   | 0x35 ->
     let a = addr_m t xy in
-    let v = rd t a in if t.ct then nomreq t a 1; wr t a (dec8 t v); if xy = 0 then 11 else 19
+    let v = rd t a in if contention && t.ct then nomreq t a 1; wr t a (dec8 t v); if xy = 0 then 11 else 19
   | 0x06 | 0x0E | 0x16 | 0x1E | 0x26 | 0x2E | 0x3E ->
     let n = op lsr 3 in set_rx t xy n (imm8 t); 7
   | 0x36 ->
@@ -662,7 +671,7 @@ and exec_low t op xy =
     else begin
       let d = disp t in
       let v = imm8 t in
-      if t.ct then nomreq t (t.pc - 1) 2;
+      if contention && t.ct then nomreq t (t.pc - 1) 2;
       let a = (get_xy t xy + d) land 0xFFFF in
       t.memptr <- a;
       wr t a v;
@@ -689,27 +698,27 @@ and exec_low t op xy =
   | 0x09 | 0x19 | 0x29 | 0x39 ->
     let n = op lsr 4 in
     let v = if n = 2 then get_hlx t xy else get_rp t n in
-    if t.ct then nomreq_ir t 7;
+    if contention && t.ct then nomreq_ir t 7;
     set_hlx t xy (add16 t (get_hlx t xy) v);
     11
   | 0x10 ->
-    if t.ct then nomreq_ir t 1;
+    if contention && t.ct then nomreq_ir t 1;
     t.b <- (t.b - 1) land 0xFF;
     if t.b <> 0 then begin
       let d = disp t in
-      if t.ct then nomreq t (t.pc - 1) 5;
+      if contention && t.ct then nomreq t (t.pc - 1) 5;
       t.pc <- (t.pc + d) land 0xFFFF; t.memptr <- t.pc; 13
-    end else begin (if t.ct then cyc t t.pc 3); t.pc <- (t.pc + 1) land 0xFFFF; 8 end
+    end else begin (if contention && t.ct then cyc t t.pc 3); t.pc <- (t.pc + 1) land 0xFFFF; 8 end
   | 0x18 ->
     let d = disp t in
-    if t.ct then nomreq t (t.pc - 1) 5;
+    if contention && t.ct then nomreq t (t.pc - 1) 5;
     t.pc <- (t.pc + d) land 0xFFFF; t.memptr <- t.pc; 12
   | 0x20 | 0x28 | 0x30 | 0x38 ->
     if cond t ((op lsr 3) land 3) then begin
       let d = disp t in
-      if t.ct then nomreq t (t.pc - 1) 5;
+      if contention && t.ct then nomreq t (t.pc - 1) 5;
       t.pc <- (t.pc + d) land 0xFFFF; t.memptr <- t.pc; 12
-    end else begin (if t.ct then cyc t t.pc 3); t.pc <- (t.pc + 1) land 0xFFFF; 7 end
+    end else begin (if contention && t.ct then cyc t t.pc 3); t.pc <- (t.pc + 1) land 0xFFFF; 7 end
   | 0x22 ->
     let a = imm16 t in
     wr16 t a (get_hlx t xy); t.memptr <- (a + 1) land 0xFFFF; 16
@@ -747,16 +756,16 @@ and exec_low t op xy =
 and exec_high t op xy =
   match op with
   | 0xC0 | 0xC8 | 0xD0 | 0xD8 | 0xE0 | 0xE8 | 0xF0 | 0xF8 ->
-    if t.ct then nomreq_ir t 1;
+    if contention && t.ct then nomreq_ir t 1;
     if cond t ((op lsr 3) land 7) then begin t.pc <- pop16 t; t.memptr <- t.pc; 11 end
     else 5
   | 0xC9 -> t.pc <- pop16 t; t.memptr <- t.pc; 10
   | 0xC1 | 0xD1 -> set_rp t ((op lsr 4) land 3) (pop16 t); 10
   | 0xE1 -> set_hlx t xy (pop16 t); 10
   | 0xF1 -> let v = pop16 t in t.a <- v lsr 8; t.f <- v land 0xFF; 10
-  | 0xC5 | 0xD5 -> if t.ct then nomreq_ir t 1; push16 t (get_rp t ((op lsr 4) land 3)); 11
-  | 0xE5 -> if t.ct then nomreq_ir t 1; push16 t (get_hlx t xy); 11
-  | 0xF5 -> if t.ct then nomreq_ir t 1; push16 t ((t.a lsl 8) lor t.f); 11
+  | 0xC5 | 0xD5 -> if contention && t.ct then nomreq_ir t 1; push16 t (get_rp t ((op lsr 4) land 3)); 11
+  | 0xE5 -> if contention && t.ct then nomreq_ir t 1; push16 t (get_hlx t xy); 11
+  | 0xF5 -> if contention && t.ct then nomreq_ir t 1; push16 t ((t.a lsl 8) lor t.f); 11
   | 0xC2 | 0xCA | 0xD2 | 0xDA | 0xE2 | 0xEA | 0xF2 | 0xFA ->
     let a = imm16 t in
     t.memptr <- a;
@@ -767,14 +776,14 @@ and exec_high t op xy =
     let a = imm16 t in
     t.memptr <- a;
     if cond t ((op lsr 3) land 7) then begin
-      if t.ct then nomreq t (t.pc - 1) 1; push16 t t.pc; t.pc <- a; 17
+      if contention && t.ct then nomreq t (t.pc - 1) 1; push16 t t.pc; t.pc <- a; 17
     end else 10
   | 0xCD ->
-    let a = imm16 t in t.memptr <- a; if t.ct then nomreq t (t.pc - 1) 1; push16 t t.pc; t.pc <- a; 17
+    let a = imm16 t in t.memptr <- a; if contention && t.ct then nomreq t (t.pc - 1) 1; push16 t t.pc; t.pc <- a; 17
   | 0xC6 | 0xCE | 0xD6 | 0xDE | 0xE6 | 0xEE | 0xF6 | 0xFE ->
     alu t ((op lsr 3) land 7) (imm8 t); 7
   | 0xC7 | 0xCF | 0xD7 | 0xDF | 0xE7 | 0xEF | 0xF7 | 0xFF ->
-    if t.ct then nomreq_ir t 1; push16 t t.pc; t.pc <- op land 0x38; t.memptr <- t.pc; 11
+    if contention && t.ct then nomreq_ir t 1; push16 t t.pc; t.pc <- op land 0x38; t.memptr <- t.pc; 11
   | 0xCB ->
     if xy = 0 then exec_cb t
     else exec_xycb t (get_xy t xy) - 4             (* (its 4 counted by [prefixed]) *)
@@ -795,15 +804,15 @@ and exec_high t op xy =
     4
   | 0xE3 ->                                       (* EX (SP),HL: the high byte written first *)
     let v = rd16 t t.sp in
-    if t.ct then nomreq t (t.sp + 1) 1;
+    if contention && t.ct then nomreq t (t.sp + 1) 1;
     let w = get_hlx t xy in
     wr t (t.sp + 1) (w lsr 8);
     wr t t.sp w;
-    if t.ct then nomreq t t.sp 2;
+    if contention && t.ct then nomreq t t.sp 2;
     set_hlx t xy v; t.memptr <- v;
     19
   | 0xE9 -> t.pc <- get_hlx t xy; 4
-  | 0xF9 -> if t.ct then nomreq_ir t 2; t.sp <- get_hlx t xy; 6
+  | 0xF9 -> if contention && t.ct then nomreq_ir t 2; t.sp <- get_hlx t xy; 6
   | 0xEB -> let v = de t in set_de t (hl t); set_hl t v; 4
   | 0xF3 -> t.iff1 <- false; t.iff2 <- false; 4
   | 0xFB -> t.iff1 <- true; t.iff2 <- true; t.ei_just <- true; 4
@@ -838,14 +847,14 @@ let step t =
   t.ei_just <- false;
   t.last_q <- t.q;
   t.fw <- false;
-  if t.ct then t.now <- t.tstates;
+  if contention && t.ct then t.now <- t.tstates;
   let op = fetch_op t in
   let n =
     match op with
     | 0xDD -> prefixed t 1 4
     | 0xFD -> prefixed t 2 4
     | _ -> exec t op 0 in
-  let n = if t.ct then t.now - t.tstates else n in
+  let n = if contention && t.ct then t.now - t.tstates else n in
   t.q <- (if t.fw then t.f else 0);
   t.tstates <- t.tstates + n;
   n
@@ -857,7 +866,7 @@ let interrupt t data =
     t.iff1 <- false; t.iff2 <- false;
     inc_r t;
     (* its acknowledge, 7 T-states (FUSE's), then the pushes *)
-    if t.ct then t.now <- t.tstates + 7;
+    if contention && t.ct then t.now <- t.tstates + 7;
     push16 t t.pc;
     let n = match t.im with
       | 2 ->
@@ -865,7 +874,7 @@ let interrupt t data =
         t.pc <- rd16 t v; 19
       | 0 when data land 0xC7 = 0xC7 -> t.pc <- data land 0x38; 13
       | _ -> t.pc <- 0x38; 13 in
-    let n = if t.ct then t.now - t.tstates else n in
+    let n = if contention && t.ct then t.now - t.tstates else n in
     t.memptr <- t.pc;
     t.tstates <- t.tstates + n;
     n
@@ -875,10 +884,10 @@ let nmi t =
   if t.halted then begin t.halted <- false; t.pc <- (t.pc + 1) land 0xFFFF end;
   t.iff1 <- false;
   inc_r t;
-  if t.ct then t.now <- t.tstates + 5;
+  if contention && t.ct then t.now <- t.tstates + 5;
   push16 t t.pc;
   t.pc <- 0x66; t.memptr <- t.pc;
-  let n = if t.ct then t.now - t.tstates else 11 in
+  let n = if contention && t.ct then t.now - t.tstates else 11 in
   t.tstates <- t.tstates + n;
   n
 

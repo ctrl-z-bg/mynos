@@ -55,6 +55,7 @@
 #include "fdhooks.h"
 #include "syscall.h"
 #include "inside.h"
+#include "own_alloc.h"
 
 #define NSIG_ 32
 #define BIT(s) (1u << (s))
@@ -1162,7 +1163,7 @@ static ssize_t sfd_read(void * of, void * buf, size_t n, int nonblock)
   return -1;
 }
 
-static const struct mynos_source sfd_source = { sfd_ready, sfd_read, free, NULL, NULL };
+static const struct mynos_source sfd_source = { sfd_ready, sfd_read, __mynos_free, NULL, NULL };
 
 int signalfd(int fd, const sigset_t * set, int flags)
 {

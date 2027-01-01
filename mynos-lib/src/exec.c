@@ -33,6 +33,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "fdhooks.h"
+#include "own_alloc.h"
 
 const char * mynos_cwd(void);
 

@@ -583,6 +583,19 @@ if [ -f tests/smp/gsbase ] && [ "${ARCH:-i386}" = x86_64 ]; then
         -- -display none -serial null -serial "file:$tmp/loggs" || true
     cat "$tmp/loggs" >> "$part"
 fi
+# 32-bit code in a 64-bit program: the process's LDT, %fs kept per thread, a
+# fault in 32-bit code (x86-64: Wine's 32-bit Windows programs, mynos-m3mx.31)
+if [ -f tests/smp/compat32 ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-60}" tools/run-qemu.sh tests/smp/compat32 \
+        -- -display none -serial null -serial "file:$tmp/logc32" || true
+    cat "$tmp/logc32" >> "$part"
+fi
+# devices' memory where no large piece is left (mynos-9t3u)
+if [ -f tests/smp/dmapages ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/dmapages \
+        -- -display none -serial null -serial "file:$tmp/logdp" || true
+    cat "$tmp/logdp" >> "$part"
+fi
 # signals sent to threads on four processors, under load: workers, short
 # threads, three senders and a child process, 15 s (x86-64, mynos-m3mx.9;
 # AArch64, mynos-m3mx.12)
@@ -1003,6 +1016,16 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
                 ssh -tt -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                     -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 2>&1 |
             tr -d '\r' >> "$tmp/logmx-ssh" || true
+        # what a client still sends when its command has ended is not the
+        # next session's input (mynos-2sfy): a client that never stops, then
+        # a session with no input, which must find none
+        mxssh() {
+            SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+                ssh -p 47622 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                    -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 "$@"
+        }
+        yes late 2>/dev/null | mxssh true || true
+        echo "mynox-late-$(mxssh 'cat; echo end' < /dev/null 2>&1 | head -c 20)" >> "$tmp/logmx-ssh"
     fi
     # MyNOX 1's tools, where built (build/mynox-tools): a C program
     # compiled and run, a project made (mynos-7wqy.4)
@@ -4291,6 +4314,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox: ssh: mynox-int-130"
     expect "mynox: ssh: mynox-no-ok-tty"
     expect "mynox: ssh: mynox-is-a-tty"
+    expect "mynox: ssh: mynox-late-end"                  # nothing of the session before
     if [ -x build/mynox-tools/usr/bin/tcc ]; then
         expect "mynox: ssh: mynox-cc-ok-2"
         expect "mynox: ssh: mynox-make-42"
@@ -4336,9 +4360,11 @@ if [ -f tests/smp/heap ]; then
     expect "argrace: ok"                        # spawn: arguments that change meanwhile
     case ${ARCH:-i386} in i386) n=20 ;; *) n=80 ;; esac
     expect "ipchigh: ok, $n messages"           # sent from above 4 GB too (mynos-85zk.13)
+    expect "dmapages: all checks passed"        # devices' memory, in one piece and scattered (mynos-9t3u)
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
+    [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi
 expect "abi: all checks passed"

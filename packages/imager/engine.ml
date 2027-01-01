@@ -264,7 +264,7 @@ let image_base s0 =
 
 let emptied = [ "etc/secrets"; "var/log"; "var/trace"; "var/cache"; "var/hwinfo"; "home" ]
 let removed = [ "etc/ipc/name"; "etc/ipc/peers"; "etc/keymap"; "etc/ntp"; "etc/hosts"; "etc/services";
-                "etc/users"; "etc/autostart"; "etc/drivers"; "local/pkg/firstboot"; "local/pkg/.part" ]
+                "etc/users"; "etc/autostart"; "etc/drivers"; "etc/installed"; "local/pkg/firstboot"; "local/pkg/.part" ]
 
 (* what [keep] names on the copy: its files' bytes, by their paths there *)
 let rec kept_files f =
@@ -383,6 +383,25 @@ let run ~say job =
    | Some (s, _) when s > t.sectors && not install -> bad "%s: %d MB, the image %d MB" t.name (t.sectors / 2048) (s / 2048)
    | _ -> ());
   let install_mb = Option.value p.size ~default:Install.default_mb in
+  (* the layout of a machine's own disk: as this machine starts (GRUB's
+     platform, MYNOS_FIRMWARE from init), or the profile's (mynos-hxql) *)
+  let layout, why = match p.partitions, Sys.getenv_opt "MYNOS_FIRMWARE" with
+    | Some "mbr", _ -> (Install.Mbr, "the profile's partitions mbr")
+    | Some _, _ -> (Install.Gpt, "the profile's partitions gpt")
+    | None, Some "pc" -> (Install.Mbr, "this machine was started by a BIOS")
+    | None, Some "efi" -> (Install.Gpt, "this machine was started by UEFI")
+    | None, _ -> (Install.Gpt, "how this machine was started is not known (a stick made before 2027-01-01): as UEFI") in
+  (* a BIOS's boot code, GRUB's: this MyNOS's disk's first MB (a stick's) *)
+  let self_boot_area () = match src_sectors with
+    | Some (_, boot) ->
+      let src = Disks.connect boot in
+      (match Disks.fat_volume src with
+       | Some (base, _) when base = Install.start -> ()
+       | _ -> bad "%s: its FAT volume does not start at 1 MB, as a stick of tools/make-usb-pc.sh's: no BIOS boot code to copy" boot);
+      (try Block.read src 0 Install.start with Failure e -> bad "%s: %s" boot e)
+    | None -> bad "no source" in
+  if install && layout = Install.Mbr && job.source = Self then
+    (try Install.check_boot_area (self_boot_area ()) with Install.Bad e -> bad "%s" e);
   (* the packages *)
   let pkgs = if p.packages = [] then None else begin
       let index = try Repo.read_index p.packages_from with Repo.Bad e -> bad "%s" e in
@@ -395,10 +414,17 @@ let run ~say job =
   if job.show_plan then begin
     say (Printf.sprintf "%s (%s) onto %s" m.m_name m.description summary);
     say ("its system: " ^ src_text);
-    if install then
-      say (Printf.sprintf "%s: MyNOS installed on it, as a UEFI PC starts it: a GPT, an EFI system partition of %d MB at most (FAT32, the system's files), the rest unallocated; all it holds lost%s"
-             t.name (min install_mb ((t.sectors - 34 - Install.start) / 2048))
-             (match target_serial with Some _ -> "; /etc/drivers/ahciwrite naming its serial on it" | None -> ""));
+    if install then begin
+      let ahci = match target_serial with Some _ -> "; /etc/drivers/ahciwrite naming its serial on it" | None -> "" in
+      let mb = min install_mb ((t.sectors - 34 - Install.start) / 2048) in
+      match layout with
+      | Install.Gpt ->
+        say (Printf.sprintf "%s: MyNOS installed on it, as a UEFI PC starts it (%s): a GPT, an EFI system partition of %d MB at most (FAT32, the system's files), the rest unallocated; all it holds lost%s"
+               t.name why mb ahci)
+      | Install.Mbr ->
+        say (Printf.sprintf "%s: MyNOS installed on it, as a BIOS starts it (%s): an MBR with GRUB's boot code, the stick's, one partition of %d MB at most (FAT32, active, the system's files), the rest unallocated; all it holds lost%s"
+               t.name why mb ahci)
+    end;
     say (Printf.sprintf "its name %s; keymap %s; Wi-Fi %s; ssh keys %d; services %s; filesystem %s%s"
            (Option.value p.name ~default:"(none: mynos)") (Option.value p.keymap ~default:"(the default)")
            (if Profile.wifi p then "on" else "none") (List.length p.ssh_keys)
@@ -507,7 +533,16 @@ let run ~say job =
                   end))
         | _ -> bad "no source" in
       let total = try Install.size_for (Disks.connect t.name) ~mb:install_mb bs with Install.Bad e -> bad "%s" e in
-      ignore (try Install.run ~say ~dev:t.name ~bs ~total produce_volume with Install.Bad e -> bad "%s" e)
+      let boot_area = if layout <> Install.Mbr then None else Some (match job.source with
+          | Self -> self_boot_area ()
+          | Image f ->
+            (try In_channel.with_open_bin f (fun ic -> really_input_string ic (Install.start * 512))
+             with End_of_file | Sys_error _ -> bad "%s: shorter than 1 MB" f)
+          | Release _ ->
+            (match !release_xz with
+             | Some xz -> (try String.sub (xz_head xz (4 lsl 20)) 0 (Install.start * 512) with Xz.Bad e | Failure e -> bad "%s: %s" xz e)
+             | None -> bad "no release")) in
+      ignore (try Install.run ~layout ?boot_area ~say ~dev:t.name ~bs ~total produce_volume with Install.Bad e -> bad "%s" e)
     end else
       write_image ~say t.name sectors
         (match job.source, src_sectors with
@@ -555,6 +590,9 @@ let run ~say job =
           write_file f (had ^ (if had = "" || had.[String.length had - 1] = '\n' then "" else "\n") ^ serial ^ "\n");
         say (Printf.sprintf "/etc/drivers/ahciwrite on it: %s, its own disk, writable by it" serial)) target_serial;
     if install then begin
+      (* the disk says it is one installed (the welcome window offers the
+         installer only on a system without it: mynos-85gq.1) *)
+      write_file (Filename.concat at "etc/installed") (Printf.sprintf "%s\n" t.name);
       let cfg = try In_channel.with_open_bin (Filename.concat at "boot/grub/grub.cfg") In_channel.input_all with Sys_error _ -> "" in
       let rec has i sub = i + String.length sub <= String.length cfg && (String.sub cfg i (String.length sub) = sub || has (i + 1) sub) in
       if not (has 0 "disk=$mynos_disk") then

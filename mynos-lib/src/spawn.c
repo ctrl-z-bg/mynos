@@ -27,6 +27,7 @@
 #include <mynos.h>
 #include "fdhooks.h"
 #include "syscall.h"
+#include "own_alloc.h"
 
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp)
 {
@@ -174,13 +175,16 @@ void * mynos_ramdisk(unsigned long * len) {
 }
 
 /* dmaAlloc (39): npages of RAM in one physical piece, mapped here, its
-   physical address in *phys; NULL if there is none (or without the io
+   physical address in *phys (MYNOS_DMA_SCATTERED: each page's in phys[]); NULL if there is none (or without the io
    privilege). Freed when the process ends. */
 void * mynos_dmaAlloc(int npages, unsigned long * phys) {
   unsigned long p = 0;
-  unsigned long r = (unsigned long)__mynos_syscall(39, npages, (long)&p, 0, 0, 0);
+  int all = (npages & MYNOS_DMA_SCATTERED) != 0;             /* (phys: an array) */
+  unsigned long r;
+  if (all && !phys) return NULL;
+  r = (unsigned long)__mynos_syscall(39, npages, (long)(all ? phys : &p), 0, 0, 0);
   if (r >= (unsigned long)-4096) return NULL;
-  if (phys) *phys = p;
+  if (phys && !all) *phys = p;
   return (void *)r;
 }
 
@@ -321,7 +325,11 @@ static char * path_var(const char * name, const char * path)
    its file to itself); NULL: *error */
 static char * load(const char * path, unsigned int * len, char ** exec_var, int * error)
 {
-  union { Ehdr align; char bytes[1024]; } head;
+  /* (the program headers where ld-mynos looks for them too: in the first
+     page. Claude Code's 21 end at byte 1904: with 1024 bytes read its
+     interpreter was not seen, and the kernel was given it as a static
+     program, which it refused: "cannot start (invalid)", mynos-n1kt.5) */
+  union { Ehdr align; char bytes[4096]; } head;
   char * image;
   char sys[256];
   int fd, n;

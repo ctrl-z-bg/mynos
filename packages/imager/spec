@@ -5,14 +5,16 @@
 # (tools/make-usb-pc.sh, tools/make-sd-raspi.sh: PKGS). pkg's index code
 # is pkg's own (pkg/pkgdb.ml, compiled in); the machines are the PC's table.
 NAME=imager
-VERSION=0.1
+VERSION=0.2
 DESCRIPTION='The MyNOS Imager: a card or a USB stick of MyNOS written from this one, from a release or an image file, with a profile (the machine, its name, Wi-Fi, keys, packages) as the PC imager has them; the device MyNOS started from never written, what is written read back'
 CATEGORY=system
 LICENSE=MIT
 SRC=packages/imager
-SOURCES='../../pkg/pkgdb.ml sha256.ml xz.ml profile.ml repo.ml disks.ml install.ml engine.ml imager.ml'
+SOURCES='../../pkg/pkgdb.ml sha256.ml xz.ml profile.ml repo.ml disks.ml install.ml engine.ml proto.ml wizard.ml imager.ml'
 EXTRA='tools/imager/machines:machines'
 DOC=packages/imager/README.md
+# the installer's window, from the Packages window too (mynos-85gq.1)
+RUN='imager install'
 # its service: the system's rights (a disk's sectors are the system's),
 # started by imager's command when an administrator asks
 MANUAL_SERVICES='imager imager.byte serve'
