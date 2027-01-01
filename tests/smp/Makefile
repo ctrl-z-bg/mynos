@@ -59,6 +59,10 @@ argrace: argrace.o ../../mynos-lib/lib/libmynos.a
 kcount: kcount.o ../../mynos-lib/lib/libmynos.a
 	$(CC) kcount.o -o kcount $(LDFLAGS)
 
+# which threads had the processors, every half second (mynos-5xe5)
+thtop: thtop.o ../../mynos-lib/lib/libmynos.a
+	$(CC) thtop.o -o thtop $(LDFLAGS)
+
 smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
