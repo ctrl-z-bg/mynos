@@ -19,6 +19,8 @@
              kernel flat out costs the others
      mem     B maps 256 KB, touches its pages and unmaps it, A asleep
      ymem    the same, A yielding
+     sys     B makes 2000 system calls (getppid), A asleep
+     ysys    the same, A yielding
 
    Lines "handoff: busy N  WHAT  X us each, worst Y ms"; "handoff: over". */
 #include <pthread.h>
@@ -63,8 +65,14 @@ static void pause_(void) { __asm__ volatile ("yield"); }
 static void fwait(volatile int * w, int v) { syscall(SYS_futex, w, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0); }
 static void fwake(volatile int * w) { syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0); }
 
-enum { SPIN, YIELD, FUTEX, CSMT, PIPE, RELAY, CALLS, YCALLS, MEM, YMEM, MODES };
-static const char * names[MODES] = { "spin", "yield", "futex", "csmt", "pipe", "relay", "calls", "ycalls", "mem", "ymem" };
+enum { SPIN, YIELD, FUTEX, CSMT, PIPE, RELAY, CALLS, YCALLS, MEM, YMEM, SYS, YSYS, MODES };
+static const char * names[MODES] = { "spin", "yield", "futex", "csmt", "pipe", "relay", "calls", "ycalls", "mem", "ymem", "sys", "ysys" };
+
+static void sys_work(void)
+{
+  int k;
+  for (k = 0; k < 2000; k++) getppid();
+}
 
 static void memory_work(void)
 {
@@ -99,7 +107,7 @@ static void * thread_b(void * v)
     switch (m) {
     case SPIN: while (work == seen && !quit) pause_(); break;
     case YIELD: while (work == seen && !quit) sched_yield(); break;
-    case FUTEX: case CALLS: case YCALLS: case MEM: case YMEM: while (work == seen && !quit) fwait(&work, seen); break;
+    case FUTEX: case CALLS: case YCALLS: case MEM: case YMEM: case SYS: case YSYS: while (work == seen && !quit) fwait(&work, seen); break;
     case CSMT: {
       int k;
       for (k = 0; k < 2000 && work == seen; k++) pause_();
@@ -116,8 +124,9 @@ static void * thread_b(void * v)
     seen = work;
     if (m == CALLS || m == YCALLS) kernel_work();
     if (m == MEM || m == YMEM) memory_work();
+    if (m == SYS || m == YSYS) sys_work();
     done = seen;
-    if (m == FUTEX || m == CALLS || m == MEM) fwake(&done);
+    if (m == FUTEX || m == CALLS || m == MEM || m == SYS) fwake(&done);
   }
 }
 
@@ -133,13 +142,13 @@ static void round_trip(int i)
     while ((d = done) != i) fwait(&done, d);
     break;
   }
-  case CALLS: case MEM: {
+  case CALLS: case MEM: case SYS: {
     int d;
     work = i; fwake(&work);
     while ((d = done) != i) fwait(&done, d);
     break;
   }
-  case YCALLS: case YMEM:
+  case YCALLS: case YMEM: case YSYS:
     work = i; fwake(&work);
     while (done != i) sched_yield();
     break;
