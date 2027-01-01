@@ -7,3 +7,6 @@
 wine              xserver
 # Tux Racer: OpenGL (GLX), in a window of X's
 tuxracer          mesa xserver
+# Luanti: the same; its worlds need a game too (Minetest Game...), which the
+# main menu fetches from content.luanti.org
+luanti            mesa xserver

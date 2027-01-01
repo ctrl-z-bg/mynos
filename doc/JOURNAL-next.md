@@ -7681,3 +7681,36 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   its keys once a frame misses QEMU's quick taps: keys held 300 ms.
 - **Left open:** mynos-m3mx.36 (threads not run for up to 1.7 s now and
   then, a gap in the sound): measured on aleforce2 tonight.
+
+## 2027-01-01 — Luanti from pkgsrc, on the HD 4000 and the Pi 500 (mynos-9td1)
+
+- **What:** pkgsrc's `games/luanti` 5.17.0 with Minetest Game (put there by
+  hand), on Xmynos, by `ports/mesa`. The same world, place and view at
+  1024x700, the medians of 12 seconds, frames a second:
+
+  | | HD 4000 (TravelMate) | V3D 7.1 (Pi 500) |
+  |---|---|---|
+  | light, 60 nodes seen | 51 | 39 |
+  | light, 200 nodes | 58 | 37 |
+  | bloom, exposure, reflections, volumetric light; 60 | 18.6 | 21.3 |
+  | the same, and shadows of 1024 | 5.9 | 12.5 |
+
+- **Symptom:** zstd's build stood still for hours. **Cause:** its checks give
+  the compiler `-x c -`, and our wrapper's libraries came after: each was
+  read as C, 13 minutes a check, and the check failed. **Fix:** `-x none`
+  before them (`tooldir.sh`).
+- **Symptom:** the view spun up to the sky; then turned right whichever way
+  the mouse went. **Cause:** two in Xmynos, doc/decisions/xserver.md.
+- **Symptom:** with shadows the game ended at a null pointer, after the
+  machine had been up 15 hours. **Cause:** the GPU's memory is asked for in
+  16 MB pieces, and no free piece was larger than 6 MB, of 3 GB. After a
+  restart it runs. Open: mynos-9t3u.
+- **Trap:** with shadows of 2048 both machines gave good figures, and both
+  were wrong: the map is over the 16 MB a buffer may have, was never made,
+  and the scene was all dark. Seen only by the same view with and without.
+  **Lesson:** look at the picture beside the figure.
+- **Symptom:** no sound. **Cause:** OpenAL had only OSS. With SDL 3 it still
+  failed, with no error: the game has SDL 2 loaded, both have an
+  `SDL_InitSubSystem`, and our loader knows no symbol versions, so OpenAL got
+  SDL 2's, whose 0 means done. **Fix:** OpenAL through SDL 2. It opens and
+  plays to soundd; nobody has listened yet.
