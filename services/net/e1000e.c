@@ -15,14 +15,13 @@
  * Dash F15's), and the 82574L, which QEMU has (-device e1000e). The same
  * calls as the RTL8168's (rtl8168.h): netd uses whichever card it finds.
  *
- * Written for MyNOS. How the card is started follows iPXE's intel.c
- * (GPL-2.0-or-later, Michael Brown), which drives these chips with
- * little: the MAC reset, never the PHY, which the firmware has set up and
- * which a reset would leave to be configured from the NVM; one ring each
- * way of 16-byte descriptors. What the I219 needs beside comes from
- * Intel's own driver as FreeBSD has it (sys/dev/e1000, BSD-3-Clause,
- * Copyright (c) 2001-2020 Intel Corporation), read as documentation: the
- * registers' names are kept, the code is ours.
+ * Written for MyNOS. One ring each way of 16-byte descriptors, as iPXE's
+ * intel.c (GPL-2.0-or-later, Michael Brown). How an I219 is started comes
+ * from Intel's own driver as FreeBSD and Linux have it (sys/dev/e1000,
+ * BSD-3-Clause, Copyright (c) 2001-2020 Intel Corporation; e1000e,
+ * GPL-2.0), read as documentation: the registers' names are kept, the code
+ * is ours. iPXE resets the MAC alone; on the ASUS, as its firmware leaves
+ * the chip, that was not enough: the link up, no frame received.
  *
  * What is done:
  *   - PCI: the card in D0, memory and bus mastering on, INTx off (netd
@@ -30,18 +29,18 @@
  *   - the I219 shares its PHY with the chipset's management engine (ME):
  *     each access under the software flag (EXTCNF_CTRL), taken and given
  *     back. The PHY brought out of its low power mode (ULP), by the ME if
- *     it runs, else by us; if it does not answer, the way to it changed
- *     (SMBus, then its power toggled, if the ME allows it);
+ *     it runs, else by us, its power toggled; then reset, if the ME allows
+ *     it, and given the settings that the NVM holds for it;
  *   - before each reset of an I219 its rings emptied if it says so (PCI
  *     configuration 0xE4): a reset with descriptors pending hangs it until
  *     the machine is turned off;
- *   - the MAC reset and started; its address the registers' (the chip
+ *   - the MAC reset, an I219's PHY with it, and started; its address the registers' (the chip
  *     loads it from the NVM);
  *   - every half second (e1k_check, netd's main loop): the link from
  *     STATUS; when it comes, the PHY's settings for its speed; a
  *     transmission that does not end in 2 s: the MAC started again.
  *
- * The NVM is never written, nor is any register that does it touched.
+ * The NVM is only read: its window's cycles are always set to a read.
  * Not done: interrupts, jumbo frames, checksums, pause frames sent (those
  * received are heeded), Energy Efficient Ethernet (turned off).
  *
@@ -78,9 +77,12 @@
 #define  CTRL_RST       0x04000000
 #define  CTRL_RFCE      0x08000000
 #define  CTRL_TFCE      0x10000000
+#define  CTRL_PHY_RST   0x80000000u
 #define STATUS          0x0008
 #define  STATUS_FD      0x00000001
 #define  STATUS_LU      0x00000002
+#define  STATUS_LAN_INIT_DONE 0x00000200
+#define  STATUS_PHYRA   0x00000400
 #define  STATUS_GIO_MASTER_ENABLE 0x00080000
 #define STRAP           0x000C
 #define CTRL_EXT        0x0018
@@ -94,12 +96,17 @@
 #define  MDIC_READ      0x08000000
 #define  MDIC_READY     0x10000000
 #define  MDIC_ERROR     0x40000000
+#define FEXTNVM6        0x0010
+#define  FEXTNVM6_K1_OFF 0x80000000u
 #define FEXTNVM4        0x0024
+#define FEXTNVM         0x0028
+#define  FEXTNVM_SW_CONFIG 0x08000000   /* the PHY's settings are the driver's to load */
 #define FEXTNVM3        0x003C
 #define ICR             0x00C0
 #define IMC             0x00D8
 #define FEXTNVM7        0x00E4
 #define  FEXTNVM7_DISABLE_SMB_PERST 0x00000020
+#define  FEXTNVM7_SIDE_CLK_UNGATE 0x00000004
 #define RCTL            0x0100
 #define  RCTL_EN        0x00000002
 #define  RCTL_MPE       0x00000010
@@ -111,6 +118,10 @@
 #define TIPG            0x0410
 #define EXTCNF_CTRL     0x0F00
 #define  EXTCNF_SWFLAG  0x00000020
+#define  EXTCNF_GATE_PHY_CFG 0x00000080
+#define EXTCNF_SIZE     0x0F08
+#define PHY_CTRL        0x0F10
+#define LEDCTL          0x0E00
 #define IOSFPC          0x0F28
 #define PBA             0x1000
 #define PBECCSTS        0x100C
@@ -151,7 +162,13 @@
 #define  FWSM_FW_VALID  0x00008000      /* the ME runs */
 #define FEXTNVM11       0x5BBC
 #define  FEXTNVM11_DISABLE_MULR_FIX 0x00002000
+#define FEXTNVM9        0x5BB4
 #define FFLT_DBG        0x5F04
+#define WUC             0x5800
+#define FLASH           0xE000          /* the NVM's window: read only, here */
+#define  HSFSTS         0x04
+#define  FADDR          0x08
+#define  FDATA0         0x10
 
 #define RING_STATUS     0xE4            /* PCI configuration, an I219's */
 #define  FLUSH_REQUIRED 0x100
@@ -164,6 +181,11 @@
 #define MII_ADV         4
 #define MII_LPA         5
 #define HV_OEM_BITS     768, 25
+#define HV_SMB_ADDR     768, 26
+#define HV_LED_CONFIG   768, 30
+#define PORT_GEN_CFG    769, 17
+#define I82577_CFG      0, 22
+#define I82577_CTRL2    0, 18
 #define  OEM_LPLU       0x0004
 #define  OEM_RESTART_AN 0x0400
 #define  OEM_GBE_DIS    0x0040
@@ -199,12 +221,14 @@ static const struct { unsigned short first, last; int gen; const char * name; } 
 struct desc {                           /* as the chip reads and writes it */
   uint64_t addr;
   uint16_t len;
-  uint8_t  flags, cmd;                  /* sent: 0x30 data; the command. Received: a checksum */
+  uint8_t  flags, cmd;                  /* sent: TX_DATA; the command. Received: a checksum */
   uint32_t status;                      /* bit 0 done, bit 1 the frame's end; bits 8-15 errors */
 };
 #define DONE      0x00000001
 #define RX_EOP    0x00000002
 #define RX_ERRORS 0x00009700            /* CRC, symbol, sequence, carrier, data */
+#define TX_DATA   0x10                  /* the descriptor's type 1, data: an I219 drops, and says
+                                           done, the frames of another (QEMU's 82574L does not) */
 #define CMD_SEND  (0x20 | 0x08 | 0x02 | 0x01)   /* extended, report, CRC added, the frame's end */
 
 static int pci_bus, pci_dev, pci_fn, pci_id, gen;
@@ -233,6 +257,7 @@ static long long now_ms(void)
 static volatile unsigned char * regs;
 #define R32(r)     (*(volatile uint32_t *)(regs + (r)))
 #define W32(r, v)  (R32(r) = (uint32_t)(v))
+#define R16(r)     (*(volatile uint16_t *)(regs + (r)))
 #define BARRIER()  __sync_synchronize()
 #define FLUSH()    ((void)R32(STATUS))
 
@@ -452,61 +477,181 @@ static uint32_t phy_id(void)
   return 0;
 }
 
-/* the I219's PHY awake and reached over PCIe (e1000_disable_ulp_lpt_lp,
-   e1000_init_phy_workarounds_pchlan, without its reset): its id, or 0 */
+/* whether the ME lets the PHY be reset (asked for 300 ms at most) */
+static int reset_allowed(void)
+{
+  int i;
+  for (i = 0; i < 30; i++) {
+    if (R32(FWSM) & FWSM_RSPCIPHY) return 1;
+    mdelay(10);
+  }
+  return 0;
+}
+
+/* the PHY's power toggled: it comes back on PCIe, not SMBus
+   (e1000_toggle_lanphypc_pch_lpt) */
+static void phy_power_toggle(void)
+{
+  int i;
+  W32(FEXTNVM3, (R32(FEXTNVM3) & ~0x0C000000u) | 0x08000000);
+  W32(CTRL, (R32(CTRL) | CTRL_LANPHYPC_OVERRIDE) & ~CTRL_LANPHYPC_VALUE);
+  FLUSH();
+  mdelay(1);
+  W32(CTRL, R32(CTRL) & ~CTRL_LANPHYPC_OVERRIDE);
+  FLUSH();
+  for (i = 0; i < 20 && !(R32(CTRL_EXT) & CTRL_EXT_LPCD); i++) mdelay(5);
+  mdelay(30);
+}
+
+/* a double word of the NVM, at a word's (16 bits) offset, by a read cycle
+   of its window: the cycle's kind is always set to a read. 0, or -1 */
+static int nvm_read32(unsigned int word, uint32_t * v)
+{
+  unsigned int st = R16(FLASH + HSFSTS), c;
+  int i;
+  if (!(st & 0x4000)) return -1;        /* (no valid descriptor) */
+  for (i = 0; i < 10000 && (R16(FLASH + HSFSTS) & 0x20); i++) udelay(1);
+  if (i == 10000) return -1;
+  W32(FLASH + HSFSTS, 0x0007);          /* done, error, log: cleared */
+  c = (R32(FLASH + HSFSTS) >> 16 & ~0x031Fu) | 3 << 8;   /* a read (0), 4 bytes, not yet gone */
+  W32(FLASH + HSFSTS, c << 16);
+  W32(FLASH + FADDR, (word * 2) & 0x00FFFFFC);
+  W32(FLASH + HSFSTS, (c | 1) << 16);
+  for (i = 0; i < 10000 && !(R16(FLASH + HSFSTS) & 1); i++) udelay(1);
+  if (i == 10000 || (R16(FLASH + HSFSTS) & 2)) return -1;
+  *v = R32(FLASH + FDATA0);
+  return 0;
+}
+
+/* the PHY's settings that the NVM holds, after a reset of it
+   (e1000_sw_lcd_config_ich8lan), if the chip leaves them to the driver */
+static void phy_from_nvm(void)
+{
+  uint32_t ext = R32(EXTCNF_CTRL), strap = R32(STRAP), d, sig, bank_words;
+  unsigned int n = R32(EXTCNF_SIZE) >> 16 & 0xFF, at = (ext >> 16 & 0xFFF) * 2, bank = 0, i;
+  unsigned int freq = strap >> 12 & 3;
+  int page = 0, v;
+  if (!(R32(FEXTNVM) & FEXTNVM_SW_CONFIG) || !n) { note("the PHY's settings: the chip's own doing"); return; }
+  if ((v = phy_read(HV_SMB_ADDR)) >= 0) {
+    v = (v & ~0x7F) | (strap >> 17 & 0x7F) | 0x0280;
+    if (freq--) v = (v & ~0x1100) | (freq & 1) << 8 | (freq & 2) << 11;
+    phy_write(HV_SMB_ADDR, v);
+  }
+  phy_write(HV_LED_CONFIG, R32(LEDCTL) & 0xFFFF);
+  bank_words = ((strap >> 1 & 0x1F) + 1) * 4096 / 4;     /* (half of it, in words) */
+  if (nvm_read32(0x12, &sig) < 0) { note("the NVM does not read: the PHY without its settings"); return; }
+  if ((sig >> 24 & 0xC0) != 0x80 && nvm_read32(bank_words + 0x12, &sig) == 0 && (sig >> 24 & 0xC0) == 0x80) bank = bank_words;
+  for (i = 0; i < n; i++) {
+    unsigned int reg, val;
+    if (nvm_read32(bank + at + i * 2, &d) < 0) break;
+    val = d & 0xFFFF;
+    reg = d >> 16;
+    if (reg == 0x1F) { page = val >> 5; continue; }
+    phy_write(page, reg & 0x1F, val);
+  }
+  note("the PHY's settings: %u of %u from the NVM (bank %s)", i, n, bank ? "1" : "0");
+}
+
+/* after a reset of the PHY (e1000_get_cfg_done_ich8lan,
+   e1000_post_phy_reset_ich8lan): its basic settings waited for, those of
+   the NVM, no waiting for a wake-up frame, its speeds as the machine on */
+static void phy_after_reset(void)
+{
+  int i, oem;
+  mdelay(10);
+  for (i = 0; i < 150 && !(R32(STATUS) & STATUS_LAN_INIT_DONE); i++) mdelay(1);
+  W32(STATUS, R32(STATUS) & ~(STATUS_LAN_INIT_DONE | STATUS_PHYRA));
+  mdelay(10);
+  if (flag_take() < 0) return;
+  phy_mod(PORT_GEN_CFG, 1 << 4, 0);
+  phy_from_nvm();
+  if ((oem = phy_read(HV_OEM_BITS)) >= 0) {
+    oem &= ~(OEM_GBE_DIS | OEM_LPLU);
+    if (R32(PHY_CTRL) & 0x40) oem |= OEM_GBE_DIS;
+    if (R32(PHY_CTRL) & 0x02) oem |= OEM_LPLU;
+    phy_write(HV_OEM_BITS, oem | OEM_RESTART_AN);
+  }
+  flag_give();
+}
+
+/* the PHY alone reset */
+static void phy_reset(void)
+{
+  uint32_t c;
+  if (!reset_allowed() || flag_take() < 0) return;
+  c = R32(CTRL);
+  W32(CTRL, c | CTRL_PHY_RST);
+  FLUSH();
+  udelay(100);
+  W32(CTRL, c);
+  FLUSH();
+  udelay(300);
+  flag_give();
+  phy_after_reset();
+}
+
+/* the I219's PHY out of its low power mode, reached over PCIe, and reset
+   (e1000_init_phy_workarounds_pchlan, e1000_disable_ulp_lpt_lp): its id,
+   or 0 */
 static uint32_t phy_wake(void)
 {
   uint32_t fwsm = R32(FWSM), id;
-  int i, v;
-  if (fwsm & FWSM_FW_VALID) {           /* the ME runs: asked to leave the low power mode */
+  int i, v, me = (fwsm & FWSM_FW_VALID) != 0;
+  W32(EXTCNF_CTRL, R32(EXTCNF_CTRL) | EXTCNF_GATE_PHY_CFG);
+  if (me) {                             /* the ME runs: asked to leave the low power mode */
     W32(H2ME, (R32(H2ME) & ~H2ME_ULP) | H2ME_ENFORCE_SETTINGS);
     for (i = 0; i < 250 && (R32(FWSM) & FWSM_ULP_CFG_DONE); i++) mdelay(10);
     W32(H2ME, R32(H2ME) & ~H2ME_ENFORCE_SETTINGS);
     note("the ME runs (FWSM %08x): low power mode left after %d ms%s", fwsm, i * 10, i == 250 ? ": NOT left" : "");
   }
   if (flag_take() < 0) return 0;
+  if (!me) phy_power_toggle();
   id = phy_id();
-  if (!id) {                            /* over SMBus first */
+  if (!id) {
     note("the PHY does not answer: SMBus tried");
     W32(CTRL_EXT, R32(CTRL_EXT) | CTRL_EXT_FORCE_SMBUS);
     mdelay(50);
     id = phy_id();
   }
-  if (!id && (R32(FWSM) & FWSM_RSPCIPHY)) {   /* its power toggled */
+  if (!id && reset_allowed()) {
     note("the PHY does not answer: its power toggled");
-    W32(FEXTNVM3, (R32(FEXTNVM3) & ~0x0C000000u) | 0x08000000);
-    W32(CTRL, (R32(CTRL) | CTRL_LANPHYPC_OVERRIDE) & ~CTRL_LANPHYPC_VALUE);
-    FLUSH();
-    mdelay(1);
-    W32(CTRL, R32(CTRL) & ~CTRL_LANPHYPC_OVERRIDE);
-    for (i = 0; i < 20 && !(R32(CTRL_EXT) & CTRL_EXT_LPCD); i++) mdelay(5);
-    mdelay(30);
+    phy_power_toggle();
     if (!(id = phy_id())) {
       W32(CTRL_EXT, R32(CTRL_EXT) & ~CTRL_EXT_FORCE_SMBUS);
       id = phy_id();
     }
   }
-  if (id && !(fwsm & FWSM_FW_VALID)) {  /* no ME: SMBus and the low power mode's settings undone by us */
+  if (id && !me) {                      /* no ME: SMBus and the low power mode's settings undone by us */
     phy_mod(CV_SMB_CTRL, 1, 0);
     W32(CTRL_EXT, R32(CTRL_EXT) & ~CTRL_EXT_FORCE_SMBUS);
-    if ((v = phy_read(ULP_CONFIG1)) > 0 && (v & ULP_BITS)) {
-      note("low power mode's settings %04x: undone", v);
-      phy_mod(HV_PM_CTRL, 0, 0x4000);
+    phy_mod(HV_PM_CTRL, 0, 0x4000);
+    if ((v = phy_read(ULP_CONFIG1)) >= 0) {
+      if (v & ULP_BITS) note("low power mode's settings %04x: undone", v);
       phy_write(ULP_CONFIG1, v & ~ULP_BITS);
       phy_write(ULP_CONFIG1, (v & ~ULP_BITS) | 1);
-      W32(FEXTNVM7, R32(FEXTNVM7) & ~FEXTNVM7_DISABLE_SMB_PERST);
     }
-  }
-  if (id) {
-    int oem = phy_read(HV_OEM_BITS), bmcr = phy_read(0, MII_BMCR);
-    note("PHY id %08x, BMCR %04x, OEM bits %04x", id, bmcr & 0xFFFF, oem & 0xFFFF);
-    /* gigabit allowed, full power: as with the machine on */
-    if (oem > 0 && (oem & (OEM_GBE_DIS | OEM_LPLU)))
-      phy_write(HV_OEM_BITS, (oem & ~(OEM_GBE_DIS | OEM_LPLU)) | OEM_RESTART_AN);
-    if (bmcr > 0 && (bmcr & 0x0C00)) phy_write(0, MII_BMCR, (bmcr & ~0x0C00) | 0x1200);   /* (powered down, isolated) */
+    W32(FEXTNVM7, R32(FEXTNVM7) & ~FEXTNVM7_DISABLE_SMB_PERST);
   }
   flag_give();
+  if (id) {
+    phy_reset();
+    mdelay(50);
+  }
+  note("PHY id %08x%s", id, reset_allowed() ? "" : "; the ME does not let it be reset");
   return id;
+}
+
+/* what the PHY says to its partner, and the two asked to agree again
+   (e1000_copper_link_setup_82577, e1000_copper_link_autoneg) */
+static void phy_link_start(void)
+{
+  if (flag_take() < 0) return;
+  phy_mod(I82577_CFG, 0, 1 << 15 | 3 << 10);
+  phy_mod(I82577_CTRL2, 0x0600, 0x0400);
+  phy_write(0, MII_ADV, 0x0DE1);        /* 10, 100, both duplexes, pauses */
+  phy_mod(0, 9, 0x0100, 0x0200);        /* 1000, full duplex */
+  phy_mod(0, MII_BMCR, 0x0C00, 0x1200);
+  flag_give();
 }
 
 /* ---------------------------------------------------------------- the MAC */
@@ -547,10 +692,10 @@ static void flush_rings(void)
   if (cfg16(RING_STATUS) & FLUSH_REQUIRED) say("the rings are still not empty (status %04x)", cfg16(RING_STATUS));
 }
 
-/* the MAC reset, the PHY and its link left alone */
+/* the MAC reset; an I219's PHY with it, if the ME allows it */
 static void chip_reset(void)
 {
-  int i, flag;
+  int i, flag, phy = gen != C82574 && reset_allowed();
   if (gen != C82574) {
     flush_rings();
     W32(PBA, 26);                       /* (KB for what is received; the rest for what is sent) */
@@ -564,12 +709,13 @@ static void chip_reset(void)
   mdelay(10);
   flag = flag_take();
   if (gen != C82574) W32(STRAP, cfg16(0));   /* (a configuration read done before the reset: a delay it needs) */
-  W32(CTRL, R32(CTRL) | CTRL_RST);      /* (no read right after: it hangs the chip) */
+  W32(CTRL, R32(CTRL) | CTRL_RST | (phy ? CTRL_PHY_RST : 0));   /* (no read right after: it hangs the chip) */
   mdelay(20);
   if (gen != C82574) W32(STRAP, cfg16(0));
   if (flag == 0) flag_give();
   for (i = 0; i < 100 && (R32(CTRL) & CTRL_RST); i++) mdelay(1);
   if (i == 100) say("the reset does not end (CTRL %08x)", R32(CTRL));
+  if (phy) phy_after_reset();
   W32(IMC, 0xFFFFFFFF);
   (void)R32(ICR);
 }
@@ -602,6 +748,9 @@ static void hw_start(void)
     W32(PBECCSTS, R32(PBECCSTS) | 0x00010000);          /* its memory's errors corrected */
     W32(CTRL, R32(CTRL) | CTRL_MEHE);
     W32(FEXTNVM11, R32(FEXTNVM11) | FEXTNVM11_DISABLE_MULR_FIX);
+    W32(FEXTNVM6, R32(FEXTNVM6) & ~FEXTNVM6_K1_OFF);
+    W32(FEXTNVM7, R32(FEXTNVM7) | FEXTNVM7_SIDE_CLK_UNGATE);   /* (as Linux without MSI) */
+    W32(FEXTNVM9, R32(FEXTNVM9) | 0x1800);
     if (gen >= TGP) W32(FFLT_DBG, R32(FFLT_DBG) | 1 << 12);   /* (its DMA clock always: frames lost) */
     if (gen == SPT) {                   /* (the I219's specification update, 1.5.4.5) */
       W32(IOSFPC, R32(IOSFPC) | 0x00010000);
@@ -610,8 +759,9 @@ static void hw_start(void)
   } else
     W32(TARC0, R32(TARC0) | 1 << 26);
   W32(CTRL_EXT, R32(CTRL_EXT) | CTRL_EXT_DRV_LOAD);     /* (the ME told that a driver is here) */
-  W32(RFCTL, 0x000000C0);               /* (plain descriptors; no NFS filters) */
+  W32(RFCTL, (R32(RFCTL) & ~0x8000u) | 0xC0);   /* (plain descriptors; no NFS filters) */
   W32(RXCSUM, 0);
+  W32(WUC, 0);
   W32(WUFC, 0);
 
   W32(RAL0, the_mac[0] | the_mac[1] << 8 | the_mac[2] << 16 | (uint32_t)the_mac[3] << 24);
@@ -678,7 +828,11 @@ static void restart(const char * why)
       why, st.resets, R32(CTRL), R32(STATUS), R32(TDBAL + xH), R32(TDBAL + xT));
   chip_reset();
   hw_start();
-  if (link_up == 1) link_settings();
+  if (gen != C82574) {                  /* (its PHY was reset too: the link comes again) */
+    phy_link_start();
+    link_up = 0;
+    link_since = now_ms();
+  } else if (link_up == 1) link_settings();
 }
 
 /* ---------------------------------------------------------------- the calls */
@@ -718,6 +872,7 @@ int e1k_init(unsigned char mac[6])
   say("%s %02x:%02x:%02x:xx:xx:xx", ok ? "MAC address" : "no MAC address in the chip: a made-up one,",
       mac[0], mac[1], mac[2]);
   hw_start();
+  if (gen != C82574) phy_link_start();
   if (gen == C82574 && flag_take() == 0) {
     id = phy_id();
     flag_give();
@@ -814,7 +969,7 @@ int e1k_send(const void * frame, unsigned int len)
   if (len < 60) { memset(txb + (unsigned long)i * BUF + len, 0, 60 - len); len = 60; }
   d->addr = txb_phys + (unsigned long)i * BUF;
   d->len = len;
-  d->flags = 0x30;
+  d->flags = TX_DATA;
   d->cmd = CMD_SEND;
   d->status = 0;
   BARRIER();

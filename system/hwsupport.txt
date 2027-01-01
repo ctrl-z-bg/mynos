@@ -110,7 +110,7 @@ pci 8086:0d4c-0d4f network partial   netd     Intel I219 Gigabit (Comet Lake) | 
 pci 8086:0d53 network partial   netd     Intel I219 Gigabit (Comet Lake) | netd (e1000e.c): polled; no jumbo frames, no checksums by the card; not tried on one yet: mynos-e8c3
 pci 8086:0d55 network partial   netd     Intel I219 Gigabit (Comet Lake) | netd (e1000e.c): polled; no jumbo frames, no checksums by the card; not tried on one yet: mynos-e8c3
 pci 8086:0dc5-0dc8 network partial   netd     Intel I219 Gigabit (Raptor Lake) | netd (e1000e.c): polled; no jumbo frames, no checksums by the card; not tried on one yet: mynos-e8c3
-pci 8086:1a1c-1a1f network partial   netd     Intel I219 Gigabit (Alder Lake) | netd (e1000e.c): polled; no jumbo frames, no checksums by the card; not tried on one yet: mynos-e8c3
+pci 8086:1a1c-1a1f network partial   netd     Intel I219 Gigabit (Alder Lake) | netd (e1000e.c): polled; no jumbo frames, no checksums by the card
 pci 15ad:0405 display partial     displayd VMware SVGA II | the firmware's framebuffer only (no driver of its own)
 pci 1013:00b8 display unsupported -        Cirrus CLGD 54xx | no driver (QEMU: -vga std or virtio)
 

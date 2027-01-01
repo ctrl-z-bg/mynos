@@ -6187,7 +6187,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   has that port's first, and its keyboard, sound and sticks on the chipset's. Lane c has a machine with two. Not tried on a real PC.
 - **2027-01-01** — netd drives Intel's I219 (the chipsets' from Skylake to Raptor Lake) and the 82574L, polled (mynos-e8c3:
   `services/net/e1000e.c`; `pccard.h`, the table of a PC's cards). Lane c: QEMU's e1000e, 3 MB each way, the cable out and in. Not
-  tried on an I219 yet.
+  tried on an I219 yet. The same day, on the ASUS TUF Dash F15's (lent to QEMU by VFIO): DHCP, 60 MB received, 20 MB each way the same.
 - **2027-01-01** — x86-64: up to 16 processors (8 before) and, under UEFI, up to 128 GB of RAM (13.6 before), ordinary pages from
   above 4 GB first so that devices of 32-bit DMA keep room (mynos-cdeq; measures in decisions/smp.md). Tried in QEMU with 48 GB
   (`tests/smp/bigpc.sh`), not on a real PC.

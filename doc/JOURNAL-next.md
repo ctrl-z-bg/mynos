@@ -7751,7 +7751,7 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
 
 - **Why:** the ASUS TUF Dash F15 has an I219-LM (8086:1a1e), and no PC's
   Intel card had a driver.
-- **How it starts a chip:** as iPXE's intel.c, which drives the I219 with
+- **How it started a chip at first:** as iPXE's intel.c, which drives the I219 with
   little: the MAC reset, never the PHY. Intel's own driver resets both, and
   must then configure the PHY from the NVM; the firmware has done it
   already. From Intel's (FreeBSD's copy) what the I219 cannot do without:
@@ -7762,8 +7762,24 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   this one, each with the same eight entries.
 - **Checked:** on QEMU's 82574L (`-device e1000e`), which has the rings and
   the MAC but no I219's PHY nor its reset: DHCP, 3 MB each way the same, the
-  cable out and in (lane c). **Not on an I219 yet**: what it says goes in
-  `/var/hwinfo/<processor>/e1000e.txt`.
+  cable out and in (lane c).
+- **The first start on the ASUS:** the link at 1000 Mb/s, and nothing either
+  way: the chip's own counts 0 sent, 0 received, though the descriptors of
+  the 5 frames sent came back done. Its record, `/var/hwinfo/.../e1000e.txt`,
+  had it all.
+- **Two causes.** A frame to send was described as type 3, which is the
+  82576's and later; data is type 1 here. QEMU's 82574L takes any, an I219
+  drops the frame and says done. And from the firmware's state the MAC's
+  reset alone leaves the receiver deaf: Intel's whole start is now done (the
+  PHY's power toggled, its reset, 22 settings from the NVM).
+- **How it was found in an hour:** the real chip lent to MyNOS in QEMU by
+  VFIO, on the same PC under Linux. From the state Linux leaves, the old
+  driver received and did not send: the two faults apart.
+- **Checked there:** the router's address by DHCP; 60 MB received, none lost;
+  20 MB each way twice the same, the chip started again in the middle, once
+  with 4 frames still in its ring. From the firmware's state: not yet.
+- **Lesson:** an emulator more tolerant than the chip hides a wrong
+  descriptor. "Done" is not "sent": the chip's own counts are in the record.
 
 ## 2027-01-01 — x86-64: all of a PC's RAM, sixteen processors (mynos-cdeq)
 
