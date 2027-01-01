@@ -1884,7 +1884,8 @@ fi
 sec_reboots() {
 # restarting again and again (shutdown -r): after a reset memory holds the
 # previous run's data, which the kernel once read as its own (a page given
-# twice at the third boot); four boots, each must reach the shell
+# twice at the third boot); four boots, each must reach the shell (a minute
+# each: without a disk login waits 10 s for one, mynos-zhrm)
 reboots_ok=
 if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     : > "$tmp/logr"
@@ -1897,7 +1898,7 @@ if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     k=1
     while [ $k -le 4 ]; do
         i=0
-        while [ $i -lt 60 ] && [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] &&
+        while [ $i -lt 120 ] && [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] &&
               ! grep -aq PANIC "$tmp/logr"; do
             sleep 0.5; i=$((i + 1))
         done
