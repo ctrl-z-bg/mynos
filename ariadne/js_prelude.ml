@@ -467,6 +467,13 @@ let source = {js|
     clock.n++;
     if (clock.styleWatched || (e[$ceState] === "custom" && e[$ceDef].observed.has("style"))) flushStyle();
   };
+  // (ARIADNE_NOTES=all: the page's errors and console warnings told to
+  // the system's log; asked once, at the first)
+  let notesAllV;
+  const pageNote = m => {
+    if (notesAllV === undefined) { try { notesAllV = D("notesAll")[0] === "1"; } catch (e) { notesAllV = false; } }
+    if (notesAllV) try { D("noteAll", String(m).slice(0, 400)); } catch (e) {}
+  };
   const D = (op, ...a) => {
     if (clock.style && !parseOps.has(op)) flushStyle();
     if (pendingSheets.size && !parseOps.has(op)) flushSheets();
@@ -548,8 +555,9 @@ let source = {js|
     // browsers' consoles show it
     const withStack = a => a.map(x => x instanceof Error && typeof x.stack === "string" ? String(x) + "\n" + x.stack : x);
     try {
-      Object.defineProperty(c, "error", { value: (...a) => error.apply(c, withStack(a)), writable: true, enumerable: true, configurable: true });
-      Object.defineProperty(c, "warn", { value: (...a) => warn.apply(c, withStack(a)), writable: true, enumerable: true, configurable: true });
+      const noteArgs = (k, a) => { try { pageNote("console." + k + ": " + a.map(x => x instanceof Error ? String(x) : typeof x === "object" ? Object.prototype.toString.call(x) : String(x)).join(" ")); } catch (e) {} };
+      Object.defineProperty(c, "error", { value: (...a) => { noteArgs("error", a); return error.apply(c, withStack(a)); }, writable: true, enumerable: true, configurable: true });
+      Object.defineProperty(c, "warn", { value: (...a) => { noteArgs("warn", a); return warn.apply(c, withStack(a)); }, writable: true, enumerable: true, configurable: true });
     } catch (e) {}
     def("debug", (...a) => log.apply(c, a));
     def("info", (...a) => log.apply(c, a));
@@ -6787,7 +6795,12 @@ let source = {js|
   Object.entries({ MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 }).forEach(([k, v]) => {
     Object.defineProperty(MediaError, k, { value: v, enumerable: true }); Object.defineProperty(MediaError.prototype, k, { value: v, enumerable: true }); });
   g.MediaError = MediaError;
-  const newMediaError = (code, message) => { const e = Object.create(MediaError.prototype); e[$code] = code; e[$message] = message || ""; return e; };
+  // (a media failure told to the system's log, one line: what a player
+  // met when it gave up, untraced; mynos-ra82)
+  const mediaNote = m => { try { D("mediaLog", String(m).slice(0, 180)); } catch (e) {} };
+  const newMediaError = (code, message) => {
+    mediaNote("MediaError " + code + (message ? ": " + message : ""));
+    const e = Object.create(MediaError.prototype); e[$code] = code; e[$message] = message || ""; return e; };
   Object.entries({ NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3, HAVE_NOTHING: 0,
                    HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 }).forEach(([k, v]) => {
     Object.defineProperty(media, k, { value: v, enumerable: true }); Object.defineProperty(media.prototype, k, { value: v, enumerable: true }); });
@@ -8365,7 +8378,7 @@ let source = {js|
       const now = M.el ? M.el.currentTime : 0;
       let room = 1;
       try { room = MS("sbEvict", [S.id, now, bytes.length])[0][0]; } catch (e) {}
-      if (!room) throw new QuotaExceededError("appendBuffer: the SourceBuffer is full");
+      if (!room) { mediaNote("appendBuffer refused: the SourceBuffer is full (" + bytes.length + " bytes at " + now.toFixed(1) + " s)"); throw new QuotaExceededError("appendBuffer: the SourceBuffer is full"); }
       bytes = bytes.slice();
       S.updating = true;
       const ticket = ++S.pending;
@@ -8452,6 +8465,7 @@ let source = {js|
   // updateend, then the end of stream with a decode error
   const sbAppendError = (sb, why) => {
     const S = sb[$s];
+    mediaNote("append error: " + why);
     S.updating = false;
     msFire(sb, "error");
     msFire(sb, "updateend");
@@ -8612,6 +8626,10 @@ let source = {js|
     if (!ms) return;
     s.msrc = null;
     const M = ms[$m];
+    // (told: where playback was, each SourceBuffer's ranges; at their
+    // end, it had run dry; a page's giving up shows here, untraced)
+    mediaNote("MediaSource detached at " + Number(s.official).toFixed(2) + " s, ready " + s.ready + (s.error ? ", error " + s.error[$code] : "")
+      + "; buffered " + M.sbs[$items].map(sb => (sb[$s].ranges || []).map(([a, b]) => a.toFixed(1) + "-" + b.toFixed(1)).join(",") || "none").join(" | "));
     M.el = null;
     M.readyState = "closed";
     M.duration = NaN;
@@ -11043,6 +11061,7 @@ let source = {js|
   }
   g.PromiseRejectionEvent = PromiseRejectionEvent;
   g[$unhandledRejection] = function (promise, reason) {
+    pageNote("unhandled rejection: " + String(reason) + (reason && reason.stack ? " | " + String(reason.stack).split("\n").slice(0, 3).join(" | ") : ""));
     const e = new PromiseRejectionEvent("unhandledrejection", { cancelable: true, promise, reason });
     if (g.dispatchEvent(e))
       console.error("Uncaught (in promise) " + String(reason) + (reason && reason.stack ? "\n" + reason.stack : ""));
@@ -11384,6 +11403,7 @@ let source = {js|
   g.reportError = function (e) {
     const ev = new Event("error", { cancelable: true });
     ev.error = e; ev.message = String(e && e.message || e); ev.filename = ""; ev.lineno = 0; ev.colno = 0;
+    pageNote("error: " + String(e) + (e && e.stack ? " | " + String(e.stack).split("\n").slice(0, 3).join(" | ") : ""));
     if (g.dispatchEvent(ev)) console.error(String(e) + (e && e.stack ? "\n" + e.stack : ""));
   };
   g[$reportError] = g.reportError;   // (jsd-v8's: a FinalizationRegistry's callback that threw)

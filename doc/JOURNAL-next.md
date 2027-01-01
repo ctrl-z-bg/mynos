@@ -7730,3 +7730,43 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   rewrites the test repository's index: one call for all the packages.
 - **Left open:** mynos-5xe5 (thread hand-over, CSMT off till then);
   mynos-ivkf (ext2's cost per KB written).
+
+## 2027-01-01 — The GPU's memory in single pages (mynos-9t3u)
+
+- **What:** `dmaAlloc` has `MYNOS_DMA_SCATTERED` (any free pages, each one's
+  address); gpud takes the programs' buffers, and all of Intel's memory, that
+  way, up to 64 MB a buffer, and gives the programs' back when none draws.
+  Why and how: doc/decisions/device-memory.md, its last section.
+- **Checked:** `tests/smp/dmapages` on the three architectures; lanes a, b, d
+  (x86-64) and j (AArch64). On the TravelMate, its memory broken up on
+  purpose (nearly all taken, every other page let go): Luanti with shadows of
+  1024 and of 2048 (7.5 and 6.1 frames a second, no job lost; light settings,
+  memory whole: 55), films of 720 and 1080 lines equal to FFmpeg's to the
+  bit. On the Pi 500: shadows of 2048 9.8, light settings 41.
+- **Cost:** the kernel is held while it zeroes the pages: 3 to 4 ms for 16 MB,
+  as the old call was, 12 to 14 for 64 (both machines). A buffer that large
+  is rare; soundd's blocks are 46 ms.
+- **Trap:** the first version still asked for the GPU's page table in one
+  piece, 1 MB. With memory broken up it was refused, and Mesa drew with the
+  processor: a picture, 16 frames a second, no error. Seen only because
+  gpud counted no jobs. **Lesson:** make the failure's condition on the
+  machine, and ask the GPU whether it worked.
+- **Trap:** the shadows of 2048 stayed dark after gpud's limit was lifted:
+  `ports/mesa/mynos_drm_i915.h` had the 16 MB a second time.
+
+## 2027-01-01 — gputop: is the GPU working, and for which programs (mynos-64qu)
+
+- **What:** the services that own an engine (gpud, vchiqd, hevcd) answer
+  `usage`; `gputop` in the package utils (1.8) shows engines, programs,
+  shares, jobs lost, and who was refused and why. Why so: doc/decisions/gpu.md,
+  "gputop".
+- **Checked on the TravelMate:** Luanti and a 1080p film at once: 3D 67 to 69%,
+  about 180 jobs a second, for luanti; H.264 6%, 30 pictures a second, for
+  orpheus (by mediad); a second decoder refused, listed with its reason.
+- **Checked on the Pi 500:** "not used yet" before the first program; Luanti and
+  a 720p HEVC film: 3D 25 to 27%, 86 jobs a second; HEVC 10%, 30 pictures a
+  second, for orpheus. A Pi 4's H.264 (vchiqd) only built: not tried there.
+- **Trap:** `usage.h` keeps the refusals per source file: gpud.c answered
+  from its own, empty, until render.c wrote its own.
+- **Trap:** the package utils' sources are listed twice, in its spec and in
+  `tests/ext2/Makefile`.

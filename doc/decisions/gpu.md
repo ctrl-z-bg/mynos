@@ -671,6 +671,11 @@ has mapped cannot be taken from it: the pages of a buffer it closed are
 its own to have again, and others' only after its end. (A child it forked
 keeps them mapped after it: known, not closed.)
 
+**Memory in single pages.** A buffer, up to 64 MB, is any free pages, which
+the GPU's page table puts in order: a machine hours up has no large pieces
+left (`device-memory.md`, mynos-9t3u). gpud takes them 4 MB at a time and
+gives them back when no program draws, once the engine is off.
+
 **A job that hangs** or faults (an address not its own; a second without
 progress; ten seconds in all): the engine is reset, the fence is done, the
 count of jobs lost rises: Mesa sees it as Linux's reset counter.
@@ -680,9 +685,7 @@ count of jobs lost rises: Mesa sees it as Linux's reset counter.
 an address the program chose, submit on a queue, fences): the same shape.
 What will be added when a backend needs it, not before: where a buffer
 lives (video memory or not) and whether it sees the processor's caches, as
-arguments of a new create; a buffer of several pieces of memory, over the
-16 MB one piece has now (inside gpud: the protocol says nothing of
-pieces); a queue for each engine, for which submit names the fences
+arguments of a new create; a queue for each engine, for which submit names the fences
 already. A GPU with no page table for each program (a Radeon Palm's
 generation, as far as known) cannot serve render/1 to every program: its
 commands would have to be checked, or its programs trusted.
@@ -775,8 +778,34 @@ TravelMate, 85 frames a second (the median; `doc/JOURNAL-next.md`,
 Luanti, from pkgsrc, by the same way, the same view on both backends at
 1024x700: the HD 4000 51 frames a second and the Pi 500 39 with light
 settings; 5.9 and 12.5 with every effect and shadows of 1024
-(`doc/JOURNAL-next.md`, 2027-01-01, mynos-9td1). Its shadows of 2048 need a
-buffer over render/1's 16 MB (mynos-9t3u).
+(`doc/JOURNAL-next.md`, 2027-01-01, mynos-9td1). Its shadows of 2048 need
+buffers over 16 MB: made since mynos-9t3u, 6.1 on the HD 4000, 167 MB of the
+GPU's memory.
+
+## gputop: is it working, and for whom (mynos-64qu)
+
+Mesa draws with the processor when the GPU refuses a program: a picture, no
+error, slow. The owner (2027-01-01): no notices, they would be intrusive; a
+`top` for the GPU, looked at when wanted. And a GPU feature is on by default as
+soon as it works: the switches only turn it off.
+
+- **The services say it, the command shows it.** Each service that owns an
+  engine answers the same question, `usage` (`services/gpud/usage.h`): its
+  engines (works, off, does not work, not used yet; the time at work so far),
+  the processes that have one open, those refused lately and why. gpu/1's
+  request 8 (gpud: 3D, copies), decode/1's 9 (the video decoders: gpud's,
+  vchiqd, hevcd). `gputop` (package utils) adds them up and knows no hardware:
+  a new GPU's backend is there without a change to it.
+- **Times that only grow**, no rates: whoever asks makes the share from two
+  answers, so two gputops do not disturb each other and nobody asking costs
+  nothing but two clock readings a job.
+- **Busy** is the time a job is in the engine, as gpud waits for it: on the
+  V3D a drawing's two halves with the emptying of the caches, on Intel a
+  batch. A Pi 4's H.264 decoder is its firmware's: not known, shown `-`.
+- **For whom:** mediad decodes for others, so decode/1's `open` has one more
+  field, the process it is for. Only shown, never trusted.
+- **Not seen:** a program that never asks for the GPU (no OpenGL, or a Mesa
+  that has no driver for it). Refusals are those of the services.
 
 ## Licences
 

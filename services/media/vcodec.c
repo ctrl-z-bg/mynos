@@ -575,7 +575,7 @@ static void hw_close(struct vdec * d)
 
 /* a driver's decoder for this stream, if one is registered and takes it:
    0, or -1 (H.264: openh264 then; HEVC: not played, *why) */
-static int hw_open(struct vdec * d, int w, int h, const unsigned char * config, size_t len, const char ** why)
+static int hw_open(struct vdec * d, int whom, int w, int h, const unsigned char * config, size_t len, const char ** why)
 {
   const char * e = getenv("MEDIA_HW"), * err;
   const int hevc = d->codec == VCODEC_HEVC;
@@ -601,6 +601,7 @@ static int hw_open(struct vdec * d, int w, int h, const unsigned char * config, 
   wire_put_int(&a, profile);
   wire_put_int(&a, level);
   wire_put_int(&a, 1 << D1_I420 | 1 << D1_NV12);
+  wire_put_int(&a, whom);
   rc = hw_call(d, D1_OPEN, &a, &r, &m, NULL, 0, 5000, &err);
   wire_writer_free(&a);
   if (rc < 0) {
@@ -895,13 +896,14 @@ static int h264_receive_after(struct vdec * d, struct vpicture * pic)
 #endif
 
 struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int width, int height, int threads,
-                        const char ** err)
+                        int whom, const char ** err)
 {
   struct vdec * d;
   const char * why = NULL;                      /* (why no driver's decoder) */
   int r;
   /* (VP8, VP9: no configuration; AV1's sequence header comes again in
      its key frames) */
+  (void)whom;                                   /* (no hardware in this build) */
   if (codec == VCODEC_RAW) {                    /* (a camera's: pictures as they are) */
     if (width < 2 || height < 2 || (width | height) & 1) { *err = "raw video: an odd size"; return NULL; }
     if (!(d = calloc(1, sizeof *d))) { *err = "mediad: out of memory"; return NULL; }
@@ -921,7 +923,7 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
   else if (codec == VCODEC_H264) {
     if (avcc(d, config, len) < 0) { *err = "mediad: out of memory"; r = -1; }
 #if MEDIA_HW
-    else if (hw_open(d, width, height, config, len, &why) == 0) r = 0;
+    else if (hw_open(d, whom, width, height, config, len, &why) == 0) r = 0;
 #endif
     else if (hw_mode == 2) { *err = "no hardware decoder takes this stream (vcodec_hw(2))"; r = -1; }
     else r = h264_start(d, err);
@@ -930,7 +932,7 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
     why = "HEVC: no decoder for it on this machine";
     r = hvcc(d, config, len, err);
 #if MEDIA_HW
-    if (r == 0 && hw_open(d, width, height, config, len, &why) < 0) { *err = why; r = -1; }
+    if (r == 0 && hw_open(d, whom, width, height, config, len, &why) < 0) { *err = why; r = -1; }
 #else
     if (r == 0) { *err = why; r = -1; }
 #endif

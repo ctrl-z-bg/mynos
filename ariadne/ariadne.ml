@@ -294,6 +294,8 @@ let () = if debug then Loader.cookie_ignored := (fun host name why ->
 let () = Media_element.log := (fun m -> trace "%s" m)
 
 let () = Dom_api.slow_query_log := (fun m -> trace "%s" m)
+let () = Dom_api.note_log := (fun m -> Mynos.log (Printf.sprintf "ariadne: %s\n" m))
+let () = Loader.note_hook := (fun m -> Mynos.log (Printf.sprintf "ariadne: request %s\n" m))
 
 (* a style sheet's text, fetched ([get]: the page's fetches begun ahead) *)
 (* the sheets' texts, by URL (a <link>'s CSSOM sheet is made from it) *)
@@ -1590,12 +1592,12 @@ let rec layout_at ?(snapping = true) l ~width ~height =
      | None -> ());
     Hashtbl.reset l.scrolled;
     let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
-    let cpu0 = Sys.time () in
+    let cpu0 = if debug then Dom_api.process_cpu () else 0. in
     let p = Layout.timed "layout" (fun () ->
         (* (the tree's changes all in the list: the page parsed, a session's
            restyle made it; Layout.prepare_cache) *)
         Layout.layout ~cache:l.lcache ?changed:!changed ~tracked:(l.session <> None && !restyled) ~scroll_of ~image:(pic_size l) ~natural:(pic_natural l) ~width ~height styles l.doc) in
-    let cpu = Sys.time () -. cpu0 in
+    let cpu = if debug then Dom_api.process_cpu () -. cpu0 else 0. in
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
     Layout.stats_replayed := 0; Layout.stats_dry_replayed := 0;
@@ -4833,6 +4835,8 @@ let last_clean = ref false and last_g : Gfx.t option ref = ref None and box_skip
 let box_parts : (int * int * int * int) list ref = ref []
 (* (ARIADNE_STATS: each thread's processor time at the last summary) *)
 let stats_threads : (int * string * int) list ref = ref []
+(* (and the collector's counters then) *)
+let stats_gc = ref (Gc.quick_stat ())
 (* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
 let frame_marks : (string * float) list ref = ref []
 let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
@@ -9064,6 +9068,16 @@ incr frames_painted;
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
           (try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1);
+        (* (and the collector's work meanwhile: what the program made, what
+           reached the old space, its collections; mynos-ra82) *)
+        (let g = Gc.quick_stat () and b = !stats_gc in
+         let mb w = int_of_float (w *. float (Sys.word_size / 8) /. 1_048_576.) in
+         strace "collector: %d minor and %d major collections, %d compactions; %d MB made, %d MB kept old, %d MB made old"
+           (g.Gc.minor_collections - b.Gc.minor_collections) (g.Gc.major_collections - b.Gc.major_collections)
+           (g.Gc.compactions - b.Gc.compactions) (mb (g.Gc.minor_words -. b.Gc.minor_words))
+           (mb (g.Gc.promoted_words -. b.Gc.promoted_words))
+           (mb (g.Gc.major_words -. b.Gc.major_words -. (g.Gc.promoted_words -. b.Gc.promoted_words)));
+         stats_gc := g);
         (let cur = !Dom_api.thread_times () in
          let before tid = match List.find_opt (fun (t', _, _) -> t' = tid) !stats_threads with Some (_, _, c) -> c | None -> 0 in
          let d = List.filter_map (fun (tid, name, c) -> let d = c - before tid in if d > 0 then Some (d, name, tid) else None) cur in

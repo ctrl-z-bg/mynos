@@ -33,11 +33,14 @@ grep -v '^#' ports/mesa/sources | while read -r dir url sha; do
     f=$src/${url##*/}
     [ -f "$f" ] || { curl -fsSL -o "$f.$$" "$url" && mv "$f.$$" "$f"; }
     echo "$sha  $f" | sha256sum -c --quiet
-    [ -f $w/$dir/.unpacked ] || {
+    # (.unpacked: the patch it was unpacked with; another one now: again, its
+    # files' times now, so that all of it is built again)
+    p=ports/mesa/patches/$dir.patch; [ -f $p ] || p=/dev/null
+    cmp -s $p $w/$dir/.unpacked || {
         rm -rf "${w:?}/$dir"; mkdir $w/$dir
-        tar xf "$f" -C $w/$dir --strip-components=1
-        [ ! -f ports/mesa/patches/$dir.patch ] || patch -s -p1 -d $w/$dir < ports/mesa/patches/$dir.patch
-        : > $w/$dir/.unpacked
+        tar xmf "$f" -C $w/$dir --strip-components=1
+        [ $p = /dev/null ] || patch -s -p1 -d $w/$dir < $p
+        cat $p > $w/$dir/.unpacked
     }
 done
 podman image exists mynos-mesa || tools/containers/build-image.sh mesa

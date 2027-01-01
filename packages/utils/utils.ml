@@ -10,7 +10,7 @@ let commands : (string * (unit -> unit)) list = [
   "sort", Sort.main; "uniq", Uniq.main; "find", Find.main; "du", Du.main;
   "hexdump", Hexdump.main; "tree", Tree.main; "clip", Clip.main;
   "stat", Stat.main; "ln", Ln.main; "chmod", Chmod.main;
-  "top", Top.main; "htop", Htop.main;
+  "top", Top.main; "htop", Htop.main; "gputop", Gputop.main;
 ]
 
 let () =

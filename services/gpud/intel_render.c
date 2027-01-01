@@ -46,6 +46,7 @@
 #include "intel_int.h"
 #include "intel_regs.h"
 #include "render.h"
+#include "usage.h"
 
 #if defined __x86_64__
 
@@ -71,10 +72,11 @@ static struct ig_ring R = {
 };
 
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;       /* space[], image[] */
-static struct { unsigned long phys; short ctx[CONTEXTS]; } space[SESSIONS];   /* (ctx: its image + 1) */
+static struct { unsigned long phys, pages[TABLES + 1]; short ctx[CONTEXTS]; } space[SESSIONS];   /* (ctx: its image + 1) */
 static struct { struct ig_mem m; int used, valid, lost; } image[IMAGES + 1];        /* (the last: gpud's own, nobody's state) */
 static unsigned int image_bytes;
 static int dir[2] = { -1, -1 }, dir_now;                     /* the directory's two places */
+static struct { unsigned long table; const unsigned long * pages; } own;      /* gpud's own space: the self-test's first */
 static unsigned long table_now;
 static int image_now, enabled, tested, hangs;
 static unsigned long regs_of;                                /* whose job ran last (its table; 1: a session gone) */
@@ -87,24 +89,26 @@ static unsigned int pte(unsigned long phys)
   return (unsigned int)((phys & 0xFFFFF000ul) | (phys >> 28 & 0xFF0ul)) | GEN6_PTE_CACHE_LLC | GEN6_PTE_VALID;
 }
 
-static void r_map(volatile void * table, unsigned long long gpu, unsigned long phys, unsigned int n)
+static void r_map(volatile void * table, unsigned long long gpu, const unsigned long * phys, unsigned int n)
 {
   volatile unsigned int * t = table;
   unsigned int k = (unsigned int)(gpu >> 12), i, none = t[TABLES * 1024];    /* (the table of the rest: that page) */
-  for (i = 0; i < n && k + i < TABLES * 1024; i++) t[k + i] = phys ? pte(phys + i * 4096ul) : none;
+  for (i = 0; i < n && k + i < TABLES * 1024; i++) t[k + i] = phys ? pte(phys[i]) : none;
   __sync_synchronize();
 }
 
-static int r_made(volatile void * table, unsigned long phys)
+/* (a space's name is its table's first page; the directory says where each
+   page of it is: any pages will do) */
+static int r_made(volatile void * table, const unsigned long * phys)
 {
   volatile unsigned int * t = table;
-  unsigned int k, none = pte(phys + (TABLES + 1) * 4096ul);
+  unsigned int k, none = pte(phys[TABLES + 1]);
   int i;
   for (k = 0; k < (TABLES + 1) * 1024; k++) t[k] = none;
   __sync_synchronize();
   pthread_mutex_lock(&mx);
   for (i = 0; i < SESSIONS && space[i].phys; i++) ;
-  if (i < SESSIONS) { memset(&space[i], 0, sizeof space[i]); space[i].phys = phys; }
+  if (i < SESSIONS) { memset(&space[i], 0, sizeof space[i]); memcpy(space[i].pages, phys, sizeof space[i].pages); space[i].phys = phys[0]; }
   pthread_mutex_unlock(&mx);
   return i < SESSIONS ? 0 : -1;
 }
@@ -164,8 +168,13 @@ static void load(unsigned int reg, unsigned int v)
 static int space_emit(unsigned long table)
 {
   int d = !dir_now, i;
+  const unsigned long * pages = table == own.table ? own.pages : NULL;
+  pthread_mutex_lock(&mx);
+  for (i = 0; i < SESSIONS && !pages; i++) if (space[i].phys == table) pages = space[i].pages;
+  pthread_mutex_unlock(&mx);
+  if (!pages) return -1;
   for (i = 0; i < PDES; i++) {
-    unsigned long at = table + (unsigned long)(i < TABLES ? i : TABLES) * 4096;
+    unsigned long at = pages[i < TABLES ? i : TABLES];
     ig_win_word((unsigned int)(dir[d] + i), (unsigned int)((at & 0xFFFFF000ul) | (at >> 28 & 0xFF0ul)) | 1u);
   }
   ig_win_words_done((unsigned int)(dir[d] + PDES - 1));
@@ -285,7 +294,7 @@ static const unsigned int clear_shader[] = {
 #define CLEAR_PICTURE 0x4000                    /* 512 bytes a line, 128 lines */
 #define CLEAR_PAGES   20
 #define CLEAR_AT      (4u << 20)                /* in gpud's own address space */
-static struct { unsigned char * p; unsigned long phys, table; } clear;
+static struct { unsigned char * p; unsigned long pages[CLEAR_PAGES]; } clear;
 static unsigned long clears;
 static long long clear_worst_us;
 
@@ -360,7 +369,7 @@ static int clear_run(void)
 {
   unsigned int s;
   long long us;
-  if (rg_begin(&R) < 0 || (table_now != clear.table && space_emit(clear.table) < 0)) return -1;
+  if (rg_begin(&R) < 0 || (table_now != own.table && space_emit(own.table) < 0)) return -1;
   if (image_now != IMAGES && context_emit(IMAGES, 0) < 0) return -1;
   if (rg_room(&R, 2) < 0) return -1;
   rg_emit(&R, MI_BATCH_BUFFER_START | MI_BATCH_PPGTT);
@@ -551,7 +560,7 @@ hung:
 }
 
 static const struct render_backend backend = {
-  "crocus", 2, TABLE_BYTES, SPACE, r_up, engine_off, r_identity, r_map, r_run, r_made, r_gone
+  "crocus", 2, TABLE_BYTES, SPACE, r_up, engine_off, r_identity, r_map, r_run, r_made, r_gone, 1
 };
 
 /* ---- the self-test: two address spaces, the same addresses ---- */
@@ -562,21 +571,22 @@ static const struct render_backend backend = {
 static int self_test(void)
 {
   enum { AT = 2 << 20, BATCH = 1 << 20 };
-  static struct { unsigned char * p; unsigned long phys; } t[2], d[2];     /* (kept for "gpud again") */
+  static struct { unsigned char * p; unsigned long phys, pages[TABLES + 2]; } t[2], d[2];     /* (kept for "gpud again") */
   unsigned int i, turn, w[3] = { BATCH, 0, 0 }, bad = 0;
   long long t0;
   for (i = 0; i < 2; i++) {
-    if (!t[i].p && !(t[i].p = mynos_dmaAlloc((int)(TABLE_BYTES / 4096), &t[i].phys))) return -1;
-    if (!d[i].p && !(d[i].p = mynos_dmaAlloc(2, &d[i].phys))) return -1;
+    if (!t[i].p && !(t[i].p = mynos_dmaAlloc((int)(TABLE_BYTES / 4096) | MYNOS_DMA_SCATTERED, t[i].pages))) return -1;
+    if (!d[i].p && !(d[i].p = mynos_dmaAlloc(2 | MYNOS_DMA_SCATTERED, d[i].pages))) return -1;
     memset(t[i].p, 0, TABLE_BYTES);
     memset(d[i].p, 0, 8192);
-    if (r_made(t[i].p, t[i].phys) < 0) return -1;
-    r_map(t[i].p, BATCH, d[i].phys, 1);
-    r_map(t[i].p, AT, d[i].phys + 4096, 1);
+    t[i].phys = t[i].pages[0];
+    if (r_made(t[i].p, t[i].pages) < 0) return -1;
+    r_map(t[i].p, BATCH, d[i].pages, 1);
+    r_map(t[i].p, AT, d[i].pages + 1, 1);
   }
-  if (!clear.p && !(clear.p = mynos_dmaAlloc(CLEAR_PAGES, &clear.phys))) return -1;
-  clear.table = t[0].phys;                      /* (gpud's own space from here on) */
-  r_map(t[0].p, CLEAR_AT, clear.phys, CLEAR_PAGES);
+  if (!clear.p && !(clear.p = mynos_dmaAlloc(CLEAR_PAGES | MYNOS_DMA_SCATTERED, clear.pages))) return -1;
+  own.table = t[0].phys; own.pages = t[0].pages;                      /* (gpud's own space from here on) */
+  r_map(t[0].p, CLEAR_AT, clear.pages, CLEAR_PAGES);
   clear_build(0, 0);
   t0 = ig_now_us();
   for (turn = 0; turn < 8 && !bad; turn++) {
@@ -639,6 +649,15 @@ void ig_render_down(void)
   render_free();
 }
 
+int ig_render_state(char * out, int n)
+{
+  *out = 0;
+  if (ig_info()->gen != 7) { snprintf(out, (size_t)n, "no 3D for this GPU yet"); return USAGE_OFF; }
+  if (!enabled) { snprintf(out, (size_t)n, "/etc/drivers/gpu3d"); return USAGE_OFF; }
+  if (!tested) { snprintf(out, (size_t)n, "its test wrong (the kernel's log)"); return USAGE_BROKEN; }
+  return USAGE_WORKS;
+}
+
 void ig_render_status(char * out, int n)
 {
   int k;
@@ -653,6 +672,7 @@ void ig_render_status(char * out, int n)
 
 void ig_render_up(void) { }
 void ig_render_down(void) { }
+int ig_render_state(char * out, int n) { if (n) *out = 0; return 1; }
 void ig_render_status(char * out, int n) { snprintf(out, (size_t)n, "the render engine: not in this gpud"); }
 
 #endif

@@ -590,6 +590,12 @@ if [ -f tests/smp/compat32 ] && [ "${ARCH:-i386}" = x86_64 ]; then
         -- -display none -serial null -serial "file:$tmp/logc32" || true
     cat "$tmp/logc32" >> "$part"
 fi
+# devices' memory where no large piece is left (mynos-9t3u)
+if [ -f tests/smp/dmapages ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/dmapages \
+        -- -display none -serial null -serial "file:$tmp/logdp" || true
+    cat "$tmp/logdp" >> "$part"
+fi
 # signals sent to threads on four processors, under load: workers, short
 # threads, three senders and a child process, 15 s (x86-64, mynos-m3mx.9;
 # AArch64, mynos-m3mx.12)
@@ -4118,7 +4124,7 @@ s7_packages() {
     # openh264 with the packets since the key frame: an error, then no
     # answer (2 s); each vdectest ends with its session (or in 5 s): 0.3 s
     # after it, and the next waits a second, or finds the name decode/1 taken
-    shcmd '/home/user/vtest --hw; /home/user/vdectest --once --for 30 & sleep 1; /home/user/vtest --hw; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
+    shcmd '/home/user/vtest --hw; gputop -b -d 0.2; /home/user/vdectest --once --for 30 & sleep 1; /home/user/vtest --hw; gputop -b -d 0.2; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -4354,6 +4360,7 @@ if [ -f tests/smp/heap ]; then
     expect "argrace: ok"                        # spawn: arguments that change meanwhile
     case ${ARCH:-i386} in i386) n=20 ;; *) n=80 ;; esac
     expect "ipchigh: ok, $n messages"           # sent from above 4 GB too (mynos-85zk.13)
+    expect "dmapages: all checks passed"        # devices' memory, in one piece and scattered (mynos-9t3u)
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
@@ -4858,6 +4865,10 @@ if [ -f system/ramdisk.dsk ]; then
     # caps (Ariadne's mediaCapabilities: powerEfficient, smooth)
     expect "vtest: hw none"
     expect "vtest: hw h264 4096x2304 profiles 7 rate 0"
+    # gputop (mynos-64qu): no GPU, then vdectest's engine, which nobody uses
+    expect "No GPU that MyNOS drives here"
+    expect "H.264 video  ready             -  vdectest"
+    expect "No program is using it now."
     expect "mediad: H.264 160x120 on vdectest (I420 pictures, 4 slots)"
     expect "mediad: H.264 160x120 on vdectest (NV12 pictures, 4 slots)"
     expect "pictures the same as openh264's"

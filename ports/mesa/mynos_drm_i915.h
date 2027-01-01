@@ -162,7 +162,7 @@ static int i915_request(unsigned long q, void * arg)
   case DRM_IOCTL_I915_GEM_CREATE: {
     struct drm_i915_gem_create * g = arg;
     struct drm_v3d_create_bo b = { .size = (uint32_t)((g->size + 4095) & ~4095ull) };
-    if (!g->size || g->size > 16u << 20) return fail(ENOMEM); /* (a buffer in one piece: mynos-rawl.11) */
+    if (!g->size || g->size > 64u << 20) return fail(ENOMEM); /* (render/1's most; larger than a size can say, too) */
     if (request(DRM_IOCTL_V3D_CREATE_BO, &b) < 0) return -1;
     g->size = b.size; g->handle = b.handle;
     return 0;

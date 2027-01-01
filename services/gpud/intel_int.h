@@ -220,6 +220,7 @@ void ig_mfx_status(char * out, int n);
 void ig_render_up(void);
 void ig_render_down(void);
 void ig_render_status(char * out, int n);
+int ig_render_state(char * out, int n);   /* USAGE_* (usage.h), and why in words */
 
 /* the blitter (intel_blt.c) */
 int ig_blt_up(void);

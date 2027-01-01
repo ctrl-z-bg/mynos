@@ -72,6 +72,8 @@ static int m_alloc(void * c, size_t bytes, const char * who, struct avc_mem * m)
 
 static void m_release(void * c, struct avc_mem * m) { (void)c; ig_free_back(m->of); }
 
+static long long engine_total;            /* (the engine's time at work, all streams) */
+
 static int m_run(void * c, const struct avc_mem * batch, size_t bytes, const struct avc_mem * bits, size_t bits_bytes)
 {
   unsigned int s;
@@ -91,6 +93,7 @@ static int m_run(void * c, const struct avc_mem * batch, size_t bytes, const str
   if (rg_wait(&V, s, V.hang_us + 50000) < 0) { hangs++; return -1; }
   picture_us = ig_now_us() - V.t_submit;
   U.engine_us += picture_us;
+  engine_total += picture_us;
   return 0;
 }
 
@@ -188,11 +191,13 @@ static const char * m_flush(void * c) { (void)c; LOCKED(U.hold.flushing = 1; d1h
 static void m_more(void * c) { (void)c; LOCKED(d1h_due(&U.hold)); }
 static const char * m_reset(void * c) { (void)c; LOCKED(d1h_drop(&U.hold); if (U.on) avc_forget(&U.d)); return NULL; }
 static void m_close(void * c) { (void)c; LOCKED(close_l()); }
+static long long m_busy(void * c) { (void)c; return engine_total; }
+static int m_state(void * c) { (void)c; return !up ? 1 : V.hung && hangs >= 3 ? 2 : 0; }
 static int m_quit(void * c) { (void)c; return -1; }      /* (gpud's to end: gpud stop) */
 
 static struct d1_backend backend = {
   "Intel's media engine", "h264", MAX_W, MAX_H, D1_PROFILE_BASELINE | D1_PROFILE_MAIN | D1_PROFILE_HIGH, 1 << D1_NV12,
-  m_open, m_send, m_flush, m_reset, m_close, m_quit, m_more, NULL, 0
+  m_open, m_send, m_flush, m_reset, m_close, m_quit, m_more, NULL, 0, m_busy, m_state
 };
 
 static void * serve(void * a)

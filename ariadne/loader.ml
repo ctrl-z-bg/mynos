@@ -834,6 +834,25 @@ type answer = {
    request's redirect mode, "follow"; "manual", the redirect itself is the
    answer; "error", a network error. [hop]: told each URL asked. data:,
    about: and file: URLs answer as load does *)
+(* ARIADNE_NOTES=all (a debugging aid): every request told, one line
+   each (at most 3000 a program), its method, URL, status, size and time:
+   what a page asked, and was answered, when it gave up (mynos-ra82). The
+   query's values cut at 24 bytes, an "ip" one left out; [note_hook] the
+   window's (the system's log) *)
+let notes_all = Sys.getenv_opt "ARIADNE_NOTES" = Some "all"
+let note_hook : (string -> unit) ref = ref prerr_endline
+let noted = Atomic.make 0
+let note_url u =
+  match String.index_opt u '?' with
+  | None -> u
+  | Some i ->
+    let q = String.sub u (i + 1) (String.length u - i - 1) in
+    let q = match String.index_opt q '#' with Some j -> String.sub q 0 j | None -> q in
+    String.sub u 0 i ^ "?" ^ String.concat "&" (List.map (fun kv ->
+        match String.index_opt kv '=' with
+        | Some j when String.sub kv 0 j = "ip" -> "ip=-"
+        | Some j when String.length kv - j - 1 > 24 -> String.sub kv 0 (j + 25) ^ "~"
+        | _ -> kv) (String.split_on_char '&' q))
 let fetch ?(credentials = true) ?(cookies_to = fun _ -> true) ?(redirect = "follow") ?(hop = ignore)
     ?(dest = Empty) ?referrer ?policy ?mode ?cache ~meth ~headers ?body url =
   let asked = url and t0 = now () in
@@ -881,6 +900,28 @@ let fetch ?(credentials = true) ?(cookies_to = fun _ -> true) ?(redirect = "foll
       { a_url = r.url; a_status = (if ok r then 200 else 404); a_reason = r.status;
         a_headers = [ "content-type", r.content_type ]; a_body = r.body; a_truncated = false } in
   let a = go meth body url 0 in
+  if notes_all && Atomic.fetch_and_add noted 1 < 3000 then begin
+    (* (the answer first: the system's log keeps 254 bytes of a line; the
+       rest in lines of their own, each marked with +) *)
+    let l = Printf.sprintf "%d%s, %d bytes, %.0f ms: %s %s" a.a_status
+        (if a.a_status = 0 then " " ^ a.a_reason else "") (String.length a.a_body) ((now () -. t0) *. 1000.) meth (note_url url) in
+    let l = if String.length l > 1600 then String.sub l 0 1600 else l in
+    (* (a small answer to a POST: its bytes, the first 160 in hex, a
+       streaming protocol's short messages: what the server said) *)
+    (* (and a POST's own body, its first 400 bytes, the printable ones) *)
+    let l = match body with
+      | Some b when meth = "POST" && b <> "" ->
+        l ^ " | sent " ^ string_of_int (String.length b) ^ ": "
+        ^ String.map (fun c -> if c >= ' ' && c < '\127' then c else '.') (String.sub b 0 (min 400 (String.length b)))
+      | _ -> l in
+    let l = if meth = "POST" && String.length a.a_body > 0 && String.length a.a_body <= 400 then
+        l ^ " | " ^ String.concat "" (List.init (min 160 (String.length a.a_body)) (fun i -> Printf.sprintf "%02x" (Char.code a.a_body.[i])))
+      else l in
+    let rec parts i = if i < String.length l then begin
+        !note_hook ((if i = 0 then "" else "+ ") ^ String.sub l i (min 200 (String.length l - i)));
+        parts (i + 200) end in
+    parts 0
+  end;
   (* (and module scripts: fetched as a page's, their type JavaScript's) *)
   let js = match List.assoc_opt "content-type" a.a_headers with
     | Some ct -> let ct = String.lowercase_ascii ct in

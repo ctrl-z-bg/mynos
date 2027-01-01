@@ -610,6 +610,28 @@ let wheel_may_stop (n : Dom.node) =
     || (match n.parent, n.host with Some p, _ | None, Some p -> up p | None, None -> false) in
   up n
 let slow_query_log : (string -> unit) ref = ref prerr_endline
+(* a page's failures, always told (the system's log, set by the window;
+   one line each, no more than 300 a program): its media's errors (the
+   prelude's mediaLog), its requests refused or failed (method, host and
+   path, not the query). What a player met when it gave up, without a
+   trace (mynos-ra82) *)
+let note_log : (string -> unit) ref = ref prerr_endline
+let notes = Atomic.make 0
+let note m = if Atomic.fetch_and_add notes 1 < 300 then !note_log (if String.length m > 200 then String.sub m 0 200 else m)
+(* ARIADNE_NOTES=all (Loader's too): a page's uncaught errors, unhandled
+   rejections, console.error and console.warn, told (at most 2000) *)
+let notes_all = Sys.getenv_opt "ARIADNE_NOTES" = Some "all"
+let page_notes = Atomic.make 0
+let note_fetch args r =
+  let where u = match String.index_opt u '?' with Some i -> String.sub u 0 i | None ->
+    (match String.index_opt u '#' with Some i -> String.sub u 0 i | None -> u) in
+  match args, r with
+  | meth :: url :: _, "!" :: m :: _ -> note (Printf.sprintf "fetch %s %s: failed: %s" meth (where url) m)
+  | meth :: url :: _, st :: _ ->
+    (match int_of_string_opt st with
+     | Some s when s >= 400 -> note (Printf.sprintf "fetch %s %s: %d" meth (where url) s)
+     | _ -> ())
+  | _ -> ()
 let describe_root (n : Dom.node) =
   let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
   let where = match (top n).kind with
@@ -621,11 +643,19 @@ let describe_root (n : Dom.node) =
 (* [parse ()] the selectors, [run sels] the walk: each timed apart, with
    the collector's work meanwhile (a slow query: its own work, the
    collector's, or other threads' turns?) *)
+(* each thread's processor time (the kernel's: tid, name, ms): a hook,
+   the core being built on the host too; and the process's, their sum.
+   Not the runtime's processor time: MyNOS's getrusage counts the
+   process's pages too, a walk of all its page tables, a large part of a
+   millisecond under YouTube on a Pi, which made every profiled call look
+   that slow (mynos-ra82, mynos-mbp5) *)
+let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
+let process_cpu () = float (List.fold_left (fun a (_, _, c) -> a + c) 0 (!thread_times ())) /. 1000.
 let timed_query clock op (root : Dom.node) sel parse run =
   if not debug_queries then run (parse ())
   else begin
     let g0 = Gc.quick_stat () in
-    let c0 = Sys.time () in
+    let c0 = process_cpu () in
     let t0 = clock () in
     let sels = parse () in
     let t1 = clock () in
@@ -635,7 +665,7 @@ let timed_query clock op (root : Dom.node) sel parse run =
     (* Ariadne's processor time meanwhile, all its threads': near [ms], its
        other threads were working (the runtime lock); far below, it was
        waiting on something else *)
-    let cpu = (Sys.time () -. c0) *. 1000. in
+    let cpu = (process_cpu () -. c0) *. 1000. in
     let ms = (t2 -. t0) *. 1000. in
     if ms > 2. then begin
       let k = ref 0 in
@@ -2072,7 +2102,8 @@ let rec call_ t op (args : string list) : string list =
      (jsd waits with it: no page's scripts would run) *)
   | "fetch", args ->
     let cell = ref None in
-    t.spawn (fun () -> cell := Some (try Ok (t.fetch args) with e -> Error e));
+    t.spawn (fun () -> cell := Some (try let r = t.fetch args in note_fetch args r; Ok r
+                                     with e -> note_fetch args [ "!"; Printexc.to_string e ]; Error e));
     (* (looked at after 1, 2, 4 ... ms, then each 20: an answer that is
        quick, one from the cache, waited for no more than it took) *)
     let slice = ref 0.001 in
@@ -2089,6 +2120,7 @@ let rec call_ t op (args : string list) : string list =
     Hashtbl.replace t.fetches id cell;
     t.spawn (fun () ->
         let r = try t.fetch args with Failure m -> [ "!"; m ] | e -> [ "!"; Printexc.to_string e ] in
+        note_fetch args r;
         cell := Some r;
         t.fetched id);
     [ string_of_int id ]
@@ -2097,6 +2129,12 @@ let rec call_ t op (args : string list) : string list =
      | Some { contents = Some r } -> Hashtbl.remove t.fetches (int_of_string id); r
      | Some _ -> []
      | None -> [ "!"; "no such request" ])
+  (* the prelude's note of a media failure (note_log) *)
+  | "mediaLog", [ m ] -> note ("media: " ^ m); []
+  | "notesAll", [] -> [ if notes_all then "1" else "0" ]
+  | "noteAll", [ m ] ->
+    if notes_all && Atomic.fetch_and_add page_notes 1 < 2000 then
+      !note_log ("page: " ^ (if String.length m > 400 then String.sub m 0 400 else m)); []
   | "box", [ n ] -> box_of t n
   (* several elements' boxes in one call, each its length first (an
      IntersectionObserver's targets: a round trip each was 2000 a second
@@ -2650,7 +2688,6 @@ let slow_calls_ms =
   match Sys.getenv_opt "ARIADNE_SLOW_CALLS" with
   | Some s -> Option.value (float_of_string_opt s) ~default:100.
   | None -> -1.
-let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
 let call_timed t op args =
   let s0 = !thread_times () and t0 = t.clock () in
   Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
@@ -2671,14 +2708,13 @@ let call_timed t op args =
 let call t op args =
   if not profiling then (if slow_calls_ms >= 0. then call_timed t op args else call_measured t op args)
   else begin
-    let t0 = t.clock () and c0 = Sys.time () in
+    (* (the clock alone, each call: ARIADNE_SLOW_CALLS has the threads'
+       times; a call over 50 ms told) *)
+    let t0 = t.clock () in
     Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
         let d = t.clock () -. t0 in
-        (* one over 50 ms, with Ariadne's processor time meanwhile (its
-           threads' work, or a wait on something else: mynos-9d65) *)
         if d > 0.05 then
-          !slow_query_log (Printf.sprintf "slow call %s: %.0f ms; Ariadne's processor time %.0f ms"
-                             op (d *. 1000.) ((Sys.time () -. c0) *. 1000.));
+          !slow_query_log (Printf.sprintf "slow call %s: %.0f ms" op (d *. 1000.));
         Mutex.protect op_lock (fun () ->
             let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
             Hashtbl.replace op_times op (n + 1, s +. d);

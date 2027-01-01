@@ -69,6 +69,7 @@
 #include <mynos.h>
 #include <mynos_registry.h>
 #include <mynos_wire.h>
+#include "../gpud/usage.h"
 
 #ifdef __aarch64__
 
@@ -980,7 +981,29 @@ static const wire_request_doc docs[] = {
   { 1, "caps", "U", "(name:S,codecs:S,max_width:I,max_height:I,profiles:I,layouts:I,rate:I)",
     "What it decodes, without a session: h264 up to 1920x1088, baseline, main and high profiles (a bit each), "
     "I420, and the pixels a second it keeps up with." },
+  { 1, "usage", "U", USAGE_SHAPE, USAGE_DOC },
 };
+
+static struct { int pid, whom, w, h; } user;     /* the session's client, the one it decodes for (0: itself) */
+
+static void usage_answer(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  usage_begin(&w, "the VideoCore");
+  wire_put_int(&w, 1);
+  usage_engine(&w, "H.264 video", USAGE_WORKS, "", -1);     /* (its firmware does not say how busy) */
+  pthread_mutex_lock(&lock);
+  wire_put_int(&w, S.on != 0);
+  if (S.on) {
+    char what[48];
+    snprintf(what, sizeof what, "H.264 %dx%d", user.w, user.h);
+    usage_user(&w, user.pid, user.whom, 0, what, -1, S.pictures, 0, (long long)S.out_size * (S.ring ? S.slots : 0));
+  }
+  pthread_mutex_unlock(&lock);
+  usage_refusals(&w);
+  reply(ch, &w);
+}
 
 static void describe(int ch)
 {
@@ -1289,10 +1312,18 @@ static void serve(void)
       wire_put_int(&wr, 1);                           /* I420 (1 << D1_I420) */
       wire_put_int(&wr, RATE);
       reply(ch, &wr);
-    } else if (kind != 0) reply_error(ch, "decode/1: open first");
+    } else if (kind == 9) usage_answer(ch);             /* (D1_USAGE) */
+    else if (kind != 0) reply_error(ch, "decode/1: open first");
     else {
-      int w = (int)wire_get_int(&r), h = (int)wire_get_int(&r);
+      int w = (int)wire_get_int(&r), h = (int)wire_get_int(&r), whom = 0;
       const char * err;
+      if (!r.error && !wire_at_end(&r)) {      /* (codec, profile, level, layouts: H.264 whatever they say; for whom) */
+        wire_reader q = r;
+        char codec[16];
+        wire_get_cstring(&q, codec, sizeof codec);
+        wire_get_int(&q); wire_get_int(&q); wire_get_int(&q);
+        if (!q.error && !wire_at_end(&q)) whom = (int)wire_get_int(&q);
+      }
       pthread_mutex_lock(&lock);
       if (r.error) err = "open: a width and a height";
       else if (S.on) err = "the VideoCore's decoder is busy (another session)";
@@ -1303,6 +1334,7 @@ static void serve(void)
         S.held = -1;
         S.packets = S.pictures = S.dropped = 0;
         S.t0 = now_ms();
+        user.pid = mynos_channelPeer(ch); user.whom = whom; user.w = w; user.h = h;
         vlog("vchiqd: a session, %dx%d\n", w, h);
         wire_writer_init(&wr);
         wire_reply_ok(&wr);
@@ -1316,7 +1348,7 @@ static void serve(void)
         ports_off(1);
         S.on = 0;
         pthread_mutex_unlock(&lock);
-      } else reply_error(ch, err);
+      } else { usage_refused(mynos_channelPeer(ch), whom, err); reply_error(ch, err); }
     }
     mynos_freeMsg(&m);
     mynos_freeChannel(ch);
