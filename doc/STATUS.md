@@ -6185,3 +6185,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   1.25, not published yet.
 - **2027-01-01** — usbd drives every xHCI of a PC, four at most, not the first on PCI alone (mynos-gx3x.2): a laptop with Thunderbolt
   has that port's first, and its keyboard, sound and sticks on the chipset's. Lane c has a machine with two. Not tried on a real PC.
+- **2027-01-01** — netd drives Intel's I219 (the chipsets' from Skylake to Raptor Lake) and the 82574L, polled (mynos-e8c3:
+  `services/net/e1000e.c`; `pccard.h`, the table of a PC's cards). Lane c: QEMU's e1000e, 3 MB each way, the cable out and in. Not
+  tried on an I219 yet.

@@ -7746,3 +7746,21 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   second (`usbd: two xHCIs, a device on each`). Not on a real PC.
 - **Lesson:** "the first one found" in a driver is a guess on the machine;
   the log now says each controller's place.
+
+## 2027-01-01 — Intel's I219 Ethernet: a driver in netd (mynos-e8c3)
+
+- **Why:** the ASUS TUF Dash F15 has an I219-LM (8086:1a1e), and no PC's
+  Intel card had a driver.
+- **How it starts a chip:** as iPXE's intel.c, which drives the I219 with
+  little: the MAC reset, never the PHY. Intel's own driver resets both, and
+  must then configure the PHY from the NVM; the firmware has done it
+  already. From Intel's (FreeBSD's copy) what the I219 cannot do without:
+  the PHY shared with the management engine by a flag, its low power mode
+  left, its settings for the link's speed, the rings emptied before a reset
+  (else it hangs until the power is taken off).
+- **netd:** a PC's own cards are a table now (`pccard.h`): the RTL8168 and
+  this one, each with the same eight entries.
+- **Checked:** on QEMU's 82574L (`-device e1000e`), which has the rings and
+  the MAC but no I219's PHY nor its reset: DHCP, 3 MB each way the same, the
+  cable out and in (lane c). **Not on an I219 yet**: what it says goes in
+  `/var/hwinfo/<processor>/e1000e.txt`.
