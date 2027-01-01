@@ -7809,7 +7809,7 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   in is now put in the direct map at boot (fbcon.c). QEMU's displays have
   no window up there: tried with a kernel changed for it, whose console drew
   QEMU's screen through an address 256 GB higher (6 GB, UEFI, 1920x1080).
-  The desktop's own mapping, and the real thing: not tried.
+  The desktop's own mapping, and the real thing: not tried then; both seen the same day on the ASUS TUF.
 
 ## 2027-01-01 — The GPU's memory in single pages (mynos-9t3u)
 
