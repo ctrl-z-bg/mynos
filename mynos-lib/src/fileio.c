@@ -1196,11 +1196,44 @@ static int onto(char * clean)
   return 0;
 }
 
+/* /proc/self/fd/N, and /proc/PID/fd/N of our own pid, as Linux's: a link
+   to what descriptor N was opened by, followed like any other; a path
+   through it (/proc/self/fd/N/NAME) is NAME in that folder. Bun names a
+   file in a folder it holds open so: mkdir of /proc/self/fd/16/-home-user
+   went to /proc, read only (EROFS), and Claude Code's Bash tool stopped
+   (mynos-n1kt.5). A descriptor with no path (a pipe, a socket) is left to
+   procfs. path itself, or the path made in buf (CWD_MAX + 1 bytes) */
+static int std_fd(int fd);
+static const char * through_fd(const char * path, char * buf)
+{
+  char own[32];
+  const char * q;
+  char * e;
+  long fd;
+  int slot;
+  if (strncmp(path, "/proc/", 6)) return path;
+  if (!strncmp(path, "/proc/self/fd/", 14)) q = path + 14;
+  else {
+    snprintf(own, sizeof own, "/proc/%d/fd/", (int)getpid());
+    if (strncmp(path, own, strlen(own))) return path;
+    q = path + strlen(own);
+  }
+  if (*q < '0' || *q > '9') return path;
+  fd = strtol(q, &e, 10);
+  if ((*e && *e != '/') || fd < 0 || fd > INT_MAX) return path;
+  slot = file_slot(std_fd((int)fd));
+  if (slot < 0 || !files[slot].path || files[slot].path[0] != '/') return path;
+  if (snprintf(buf, CWD_MAX + 1, "%s%s", files[slot].path, e) > CWD_MAX) return path;
+  return buf;
+}
+
 /* op on path, and on where its links lead */
 static int followed(const char * path, int (*op)(const char * path, void * arg), void * arg)
 {
-  char at[CWD_MAX + 1];
-  int hops, r = op(path, arg);
+  char at[CWD_MAX + 1], via[CWD_MAX + 1];
+  int hops, r;
+  path = through_fd(path, via);
+  r = op(path, arg);
   if (r >= 0 || errno != ELNRNG) return r;
   at[0] = '/';
   if (absolute(path, at + 1, CWD_MAX) < 0) return -1;

@@ -263,6 +263,10 @@ static void empty_path(void)
     check("  /proc/PID/fd/N: a file's", ff >= 0 && n > 0 && !strncmp(got, cwd, strlen(cwd)) && !strcmp(got + strlen(cwd), "/f")
           && close(ff) == 0 && unlink("f") == 0);
     check("  realpath of the folder", realpath(".", rp) && !strcmp(rp, cwd));
+    pf = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    snprintf(in, sizeof in, "/proc/self/fd/%d/sub", pf);
+    check("  a path through /proc/self/fd/N: mkdir in the folder (Bun's)", pf >= 0 && mkdir(in, 0700) == 0
+          && stat("sub", &st) == 0 && S_ISDIR(st.st_mode) && rmdir("sub") == 0 && close(pf) == 0);
   }
   check("  back", chdir(was) == 0 && rmdir(F("empty/in")) == 0 && rmdir(F("empty")) == 0);
 }
