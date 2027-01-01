@@ -46,7 +46,7 @@ EXT2= ROUND=0 FIRSTUSER=user PKGS="imager nettools" tools/make-usb-pc.sh "${T#"$
     { tail -5 "$T/make"; echo "imager wizard: the stick not made"; exit 1; }
 S=$T/stick.img@@1M
 printf 'on sshd\n' > "$T/services"
-mt mmd -i "$S" ::/etc/secrets/ssh
+mt mmd -i "$S" ::/etc/secrets/ssh ::/etc/drivers
 mt mcopy -i "$S" "$T/user.pub" ::/etc/secrets/ssh/authorized_keys
 mt mcopy -i "$S" "$T/host" ::/etc/secrets/ssh/ssh_host_ed25519_key
 mt mcopy -i "$S" "$T/host.pub" ::/etc/secrets/ssh/ssh_host_ed25519_key.pub
@@ -139,7 +139,7 @@ check "the summary without ahciwrite: why it is not written ($reds red pixels), 
     '[ "$reds" -gt 100 ] && [ "$(sha "$T/disk.img")" = "$before" ]' || cp "$T/shot.png" "$T/refused.png"
 
 # ---- 2. with it: installed
-sshin "echo $SATA > /etc/drivers/ahciwrite"
+check "ahciwrite written on the stick" 'sshin "echo $SATA > /etc/drivers/ahciwrite" && [ "$(sshin cat /etc/drivers/ahciwrite)" = "$SATA" ]'
 vnc click $(at 50 441) sleep 2 >/dev/null              # Back
 next 40                                               # the summary again, its plan
 vnc click $(at 240 369) sleep 1 >/dev/null            # Erase everything...
