@@ -100,7 +100,12 @@ static void round_trip(int i)
   switch (mode) {
   case SPIN: work = i; while (done != i) pause_(); break;
   case YIELD: work = i; while (done != i) sched_yield(); break;
-  case FUTEX: work = i; fwake(&work); while (done != i) fwait(&done, done); break;
+  case FUTEX: {
+    int d;
+    work = i; fwake(&work);
+    while ((d = done) != i) fwait(&done, d);
+    break;
+  }
   case CSMT: {
     int k;
     work = i;
