@@ -4124,7 +4124,7 @@ s7_packages() {
     # openh264 with the packets since the key frame: an error, then no
     # answer (2 s); each vdectest ends with its session (or in 5 s): 0.3 s
     # after it, and the next waits a second, or finds the name decode/1 taken
-    shcmd '/home/user/vtest --hw; /home/user/vdectest --once --for 30 & sleep 1; /home/user/vtest --hw; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
+    shcmd '/home/user/vtest --hw; gputop -b -d 0.2; /home/user/vdectest --once --for 30 & sleep 1; /home/user/vtest --hw; gputop -b -d 0.2; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -4865,6 +4865,10 @@ if [ -f system/ramdisk.dsk ]; then
     # caps (Ariadne's mediaCapabilities: powerEfficient, smooth)
     expect "vtest: hw none"
     expect "vtest: hw h264 4096x2304 profiles 7 rate 0"
+    # gputop (mynos-64qu): no GPU, then vdectest's engine, which nobody uses
+    expect "No GPU that MyNOS drives here"
+    expect "H.264 video  ready             -  vdectest"
+    expect "No program is using it now."
     expect "mediad: H.264 160x120 on vdectest (I420 pictures, 4 slots)"
     expect "mediad: H.264 160x120 on vdectest (NV12 pictures, 4 slots)"
     expect "pictures the same as openh264's"

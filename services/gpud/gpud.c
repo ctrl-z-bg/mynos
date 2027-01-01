@@ -27,6 +27,7 @@
  *   status    what is up, what the self-tests said
  *   again     everything given back, the switches read again, up again
  *   stop      everything given back, gpud ends
+ *   usage     the engines, how busy, for whom (usage.h; the command gputop)
  *
  * Hardware-neutral: buffers are memory, jobs are rectangles, the backend
  * (radeon_*.c, the Radeon Palm's: the async DMA engine, the CP and the 3D
@@ -53,6 +54,8 @@
 #include "radeon_int.h"
 #include "intel_int.h"
 #include "v3d.h"
+#include "render.h"
+#include "usage.h"
 
 #define SERVICE "gpu"
 #define PROTOCOL "gpu/1"
@@ -372,6 +375,50 @@ static long long submit(wire_reader * r, int pid, char * why)
   return f;
 }
 
+/* ---- usage (usage.h) ---- */
+
+/* submit's users: drivers, few */
+static struct { int pid; long long jobs; } copiers[8];
+
+static void copied(int pid)
+{
+  int i, k = -1;
+  for (i = 0; i < 8; i++) {
+    if (copiers[i].pid == pid) { copiers[i].jobs++; return; }
+    if (k < 0 && (!copiers[i].pid || !(mynos_processInfo(copiers[i].pid) & MYNOS_PROC_ALIVE))) k = i;
+  }
+  if (k >= 0) { copiers[k].pid = pid; copiers[k].jobs = 1; }
+}
+
+static void usage_answer(wire_writer * w)
+{
+  const struct rc_info * in = rc_info();
+  char name[100], note[200] = "no 3D for this GPU yet";
+  int state = USAGE_OFF, n = 0, i, k;
+  if (v3d) v3_name(name, sizeof name);
+  else if (intel) ig_name(name, sizeof name);
+  else snprintf(name, sizeof name, "Radeon %s (1002:%04x)", in->family ? in->family : "?", in->device);
+  if (v3d) state = v3_state(note, sizeof note);
+  else if (intel) state = ig_render_state(note, sizeof note);
+  usage_begin(w, name);
+  wire_put_int(w, can() ? 2 : 1);
+  usage_engine(w, "3D", state, note, render_busy());
+  if (can()) usage_engine(w, "copies", USAGE_WORKS, "", -1);
+  bufs_sweep();
+  for (i = 0; i < 8; i++) {
+    int alive = copiers[i].pid && (mynos_processInfo(copiers[i].pid) & MYNOS_PROC_ALIVE);
+    if (!alive) copiers[i].pid = 0;
+    n += alive;
+  }
+  render_users(w, 0, can() ? n : 0);
+  if (can()) for (i = 0; i < 8; i++) if (copiers[i].pid) {
+    long long bytes = 0;
+    for (k = 0; k < NBUF; k++) if (bufs[k].used && bufs[k].pid == copiers[i].pid) bytes += (long long)bufs[k].bytes;
+    usage_user(w, copiers[i].pid, 0, 1, "copies", -1, copiers[i].jobs, 0, bytes);
+  }
+  render_refusals(w);
+}
+
 /* ---- the service ---- */
 
 static void status_text(char * o, int n)
@@ -413,6 +460,7 @@ static const wire_request_doc docs[] = {
   { 0, "again", "U", "S", "Everything given back, the switches read again, up again; its status. (The switches "
     "are the administrators', /etc/drivers: this only reads them; the buffers imported are let go.)" },
   { 0, "stop", "U", "U", "The GPU given back as the firmware left it; gpud ends." },
+  { 1, "usage", "U", USAGE_SHAPE, USAGE_DOC },
 };
 
 static int driver(int pid)
@@ -442,7 +490,7 @@ static void serve(int port)
     if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen) && wire_at_end(&r))
       wire_reply_description(&w, PROTOCOL, "A GPU's engines (gpud): copies, scaled blits, YUV conversion, blends, fences.",
                              docs, sizeof docs / sizeof docs[0]);
-    else if (r.error || idlen != strlen(PROTOCOL) || memcmp(id, PROTOCOL, idlen) || (n = wire_get_int(&r)) < 0 || n > 7 || r.error)
+    else if (r.error || idlen != strlen(PROTOCOL) || memcmp(id, PROTOCOL, idlen) || (n = wire_get_int(&r)) < 0 || n > 8 || r.error)
       wire_reply_error(&w, "invalid: " SERVICE " speaks " PROTOCOL);
     else if ((n == 1 || n == 3) && !driver(pid))
       wire_reply_error(&w, "denied: drivers only (the io privilege), for now");
@@ -498,6 +546,7 @@ static void serve(int port)
     case 3: {
       long long f = submit(&r, pid, why);
       if (f < 0) { char e[260]; snprintf(e, sizeof e, "submit: %s", why); wire_reply_error(&w, e); break; }
+      copied(pid);
       wire_reply_ok(&w);
       wire_put_int(&w, f);
       break;
@@ -517,6 +566,10 @@ static void serve(int port)
       wire_put_cstring(&w, s);
       break;
     }
+    case 8:
+      if (!wire_at_end(&r)) { wire_reply_error(&w, "usage: no arguments"); break; }
+      usage_answer(&w);
+      break;
     case 7:
       rc_say("stop: asked by pid %d\n", pid);
       wire_reply_ok(&w);

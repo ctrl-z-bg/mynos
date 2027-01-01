@@ -7753,3 +7753,20 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   machine, and ask the GPU whether it worked.
 - **Trap:** the shadows of 2048 stayed dark after gpud's limit was lifted:
   `ports/mesa/mynos_drm_i915.h` had the 16 MB a second time.
+
+## 2027-01-01 — gputop: is the GPU working, and for which programs (mynos-64qu)
+
+- **What:** the services that own an engine (gpud, vchiqd, hevcd) answer
+  `usage`; `gputop` in the package utils (1.8) shows engines, programs,
+  shares, jobs lost, and who was refused and why. Why so: doc/decisions/gpu.md,
+  "gputop".
+- **Checked on the TravelMate:** Luanti and a 1080p film at once: 3D 67 to 69%,
+  about 180 jobs a second, for luanti; H.264 6%, 30 pictures a second, for
+  orpheus (by mediad); a second decoder refused, listed with its reason.
+- **Checked on the Pi 500:** "not used yet" before the first program; Luanti and
+  a 720p HEVC film: 3D 25 to 27%, 86 jobs a second; HEVC 10%, 30 pictures a
+  second, for orpheus. A Pi 4's H.264 (vchiqd) only built: not tried there.
+- **Trap:** `usage.h` keeps the refusals per source file: gpud.c answered
+  from its own, empty, until render.c wrote its own.
+- **Trap:** the package utils' sources are listed twice, in its spec and in
+  `tests/ext2/Makefile`.

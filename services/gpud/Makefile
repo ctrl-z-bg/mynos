@@ -22,6 +22,8 @@ all: gpud
 
 # (the UVD module takes mediad's H.264 parser and decode/1's server in as
 # sources: a change to them rebuilds it)
+$(OBJS): usage.h
+
 radeon_uvd.o: ../media/h264parse.c ../media/h264parse.h ../media/decode1srv.c ../media/decode1.h
 
 intel_mfx.o: ../media/h264parse.h ../media/decode1.h ../media/d1hold.h

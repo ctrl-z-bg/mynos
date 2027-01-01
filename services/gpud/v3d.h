@@ -27,5 +27,6 @@ void v3_up(void);
 void v3_down(void);
 void v3_name(char * out, int n);
 void v3_status(char * out, int n);
+int v3_state(char * out, int n);          /* USAGE_* (usage.h), and why in words */
 
 #endif

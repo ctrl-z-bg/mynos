@@ -1249,7 +1249,7 @@ static void * video_thread(void * arg)
          new one would find it busy) */
       vdec_close(s->vdec);
       s->vdec = NULL;
-      d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err);
+      d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), s->owner > 0 ? s->owner : 0, &err);
       vdec_set_cookie(d, s);
       if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
       s->vdec = d;
@@ -1438,7 +1438,7 @@ static const char * video_start(struct session * s)
   pthread_attr_t attr;
   const char * err = NULL;
   if (s->vthread_on) return NULL;
-  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err))) return err;
+  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), s->owner > 0 ? s->owner : 0, &err))) return err;
   vdec_set_cookie(s->vdec, s);
   s->vstop = 0;
   s->vsince = -1;

@@ -21,6 +21,8 @@
 #ifndef RENDER_H
 #define RENDER_H
 
+#include <mynos_wire.h>
+
 #define RENDER_WORDS 16                 /* a job's own words, at most */
 
 struct render_backend {
@@ -56,5 +58,11 @@ int render_serve(const struct render_backend * b);
 void render_hold(void);
 void render_free(void);
 void render_status(char * out, int n);
+/* for gpu/1's usage (usage.h): the engine's time at work so far, in
+   microseconds; its users, as engine number k: their number and extra
+   (those the caller adds after), then each */
+long long render_busy(void);
+void render_users(wire_writer * w, int k, int extra);
+void render_refusals(wire_writer * w);
 
 #endif

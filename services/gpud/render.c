@@ -33,6 +33,7 @@
 #include <mynos_wire.h>
 #include <mynos_registry.h>
 #include "render.h"
+#include "usage.h"
 
 #define SERVICE  "render"
 #define PROTOCOL "render/1"
@@ -166,7 +167,7 @@ struct buffer { struct piece m; unsigned long long gpu; long long fence; int use
 struct page { volatile long long done, lost; };            /* what the program sees without asking */
 static struct session {
   int used, pid, dirty;
-  long long token, last, done, lost;
+  long long token, last, done, lost, busy;      /* (busy: its jobs' time in the engine, us) */
   unsigned long bytes;
   unsigned long long next;
   struct piece table, page;
@@ -177,6 +178,8 @@ static struct job { struct session * s; int engine, n; long long fence; unsigned
 static unsigned int qin, qout;
 static int nsessions, held, engine_up;
 static long long njobs, nlost;
+static long long busy_us, run_since;          /* the engine's time at work; the job in it began (0: none) */
+static struct session * run_of;
 
 /* a free range of the session's addresses, a page free after it (what runs
    past a buffer's end is caught): or 0 */
@@ -275,9 +278,16 @@ static void * engine_thread(void * arg)
     dirty = j.s->dirty; j.s->dirty = 0;
     pthread_mutex_unlock(&lk);
     pthread_mutex_lock(&hw);
-    r = engine_ready() < 0 ? -1 : be->run(piece_phys(j.s->table), dirty, j.engine, j.w, j.n, more, j.s);
+    r = engine_ready();
+    pthread_mutex_lock(&lk);
+    run_of = j.s; run_since = usage_now();
+    pthread_mutex_unlock(&lk);
+    r = r < 0 ? -1 : be->run(piece_phys(j.s->table), dirty, j.engine, j.w, j.n, more, j.s);
     pthread_mutex_unlock(&hw);
     pthread_mutex_lock(&lk);
+    { long long us = usage_now() - run_since;
+      busy_us += us; j.s->busy += us;
+      run_since = 0; run_of = NULL; }
     qout++;
     njobs++;
     p = (struct page *)piece_cpu(j.s->page);
@@ -306,6 +316,11 @@ static int news_wait(int ms)
 
 /* ---- requests ---- */
 
+static void refuse(wire_writer * w, int pid, const char * why)
+{
+  usage_refused(pid, 0, why);
+  wire_reply_error(w, why);
+}
 
 static struct session * session_open(int pid, wire_writer * w)
 {
@@ -319,8 +334,8 @@ static struct session * session_open(int pid, wire_writer * w)
   pthread_mutex_unlock(&hw);
   pthread_mutex_lock(&lk);
   for (i = 0; i < SESSIONS && !s; i++) if (!sessions[i].used) s = &sessions[i];
-  if (!ready || !nid) { s = NULL; wire_reply_error(w, "open: the GPU is off, or does not start (gpud status, the kernel's log)"); }
-  else if (!s) wire_reply_error(w, "open: too many programs use the GPU");
+  if (!ready || !nid) { s = NULL; refuse(w, pid, "open: the GPU is off, or does not start (gpud status, the kernel's log)"); }
+  else if (!s) refuse(w, pid, "open: too many programs use the GPU");
   else {
     memset(s, 0, sizeof *s);
     s->pid = pid;
@@ -331,7 +346,7 @@ static struct session * session_open(int pid, wire_writer * w)
       piece_put(&s->page, pid, 0);
       free(s->b);
       s = NULL;
-      wire_reply_error(w, "open: no memory");
+      refuse(w, pid, "open: no memory");
     } else {
       s->used = 1;
       s->next = 1 << 20;
@@ -394,7 +409,10 @@ static void request(struct session ** ps, int pid, wire_reader * r, wire_writer 
     }
     pthread_mutex_lock(&lk);
     for (k = 1; k < BUFFERS && s->b[k].used; k++) ;
-    if (k == BUFFERS || buffer_new(s, k, (unsigned long)size, (unsigned long long)at) < 0) wire_reply_error(w, "create: no memory, or no room there");
+    if (k == BUFFERS || buffer_new(s, k, (unsigned long)size, (unsigned long long)at) < 0) {
+      if (at) wire_reply_error(w, "create: no memory, or no room there");
+      else refuse(w, pid, "create: no memory for a buffer");
+    }
     else { wire_reply_ok(w); wire_put_int(w, k); wire_put_int(w, (long long)s->b[k].gpu); }
     pthread_mutex_unlock(&lk);
     return;
@@ -550,3 +568,30 @@ void render_status(char * out, int n)
            njobs, nlost, pages * 4, total * 4, engine_up ? "on" : "off");
   pthread_mutex_unlock(&lk);
 }
+
+/* ---- for gpu/1's usage ---- */
+
+long long render_busy(void)
+{
+  long long us;
+  pthread_mutex_lock(&lk);
+  us = busy_us + (run_since ? usage_now() - run_since : 0);
+  pthread_mutex_unlock(&lk);
+  return us;
+}
+
+/* (the number and the users in one turn of the lock: a count, then as many) */
+void render_users(wire_writer * w, int k, int extra)
+{
+  int i;
+  pthread_mutex_lock(&lk);
+  for (i = 0; i < SESSIONS; i++) extra += sessions[i].used != 0;
+  wire_put_int(w, extra);
+  for (i = 0; i < SESSIONS; i++) {
+    struct session * s = &sessions[i];
+    if (s->used) usage_user(w, s->pid, 0, k, "3D", s->busy + (run_of == s ? usage_now() - run_since : 0), s->done, s->lost, (long long)s->bytes);
+  }
+  pthread_mutex_unlock(&lk);
+}
+
+void render_refusals(wire_writer * w) { usage_refusals(w); }
