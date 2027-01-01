@@ -33,6 +33,7 @@
 #include "idt.h"
 #include "mem/dynalloc.h"
 #include "kstat.h"
+#include "speed.h"
 
 extern paddr_t kernel_pml4;
 extern void ipi_entry(void), lapic_timer_entry(void);
@@ -473,9 +474,10 @@ static void boot_exit(void)  { kernel_exit(); arch_irq_enable(); }
 
 void arch_smp_start(void)
 {
-  uint32_t ids[MAXCPUS], me;
+  uint32_t ids[MAXCPUS], me, mhz;
   int count, i, k, t;
 
+  x86_speed_init(1);
   lapic = PHYS_TO_VIRT(rdmsr(0x1B) & 0xFFFFF000);
   lapic_enable();
   me = lapic_id();
@@ -548,6 +550,11 @@ void arch_smp_start(void)
   print_uint(ncpus);
   printk("\n");
   boot_exit();
+  delay(20);                                 /* (the others asleep again) */
+  mhz = x86_speed_mhz();
+  boot_enter();
+  x86_speed_say("the others started and idle", mhz);
+  boot_exit();
 }
 
 /* another processor's first C: its struct cpu, tables and devices */
@@ -563,6 +570,7 @@ void ap_main(uint64_t n)
   idt_load();
   arch_init_calls();
   fpu_init();
+  x86_speed_init(0);
   arch_write_protect_kernel();
   lapic_enable();
   lapic_write(LAPIC_LINT0, 1 << 16);         /* the 8259's interrupts: processor 0's */
@@ -594,5 +602,5 @@ void ap_main(uint64_t n)
   ap_started = 1;
 
   /* the idle loop: interrupts (its timer, an IPI) bring threads */
-  for (;;) __asm__ volatile ("sti; hlt; cli");
+  for (;;) { x86_idle(); arch_irq_disable(); }
 }
