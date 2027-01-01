@@ -7850,3 +7850,28 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   from its own, empty, until render.c wrote its own.
 - **Trap:** the package utils' sources are listed twice, in its spec and in
   `tests/ext2/Makefile`.
+
+## 2027-01-01 — A USB stick at 1.5 MB/s: usbd slept after every transfer (mynos-h8wh)
+
+**Symptom.** On the ASUS TUF, started from a stick: the shell's Tab took seconds, `bench` said 735 ms for a program started and
+1.5 MB/s for `/home`. Linux reads the same stick at 17 MB/s, 4 KB in half a millisecond.
+**Cause.** Two. xhci.c's `wait_endpoint` looked at the event ring once, then slept 1 ms (one or two ticks) at a time; a read is three
+transfers (command, data, status), so 16 KB took 10 ms. (ehci.c and dwc2.c look for a while before they sleep: xhci.c alone did not.)
+And sh's Tab asked `is_command` of every file of PATH, up to three reads each, before looking at how their names begin.
+**Fix.** `soon`: the event looked for during 2 ms, the processor given up between looks; an endpoint that had nothing in that time (a
+network adapter's IN) is waited for asleep the next 8 times. Tab opens only the files that begin with the word.
+**Measured.** QEMU, a stick on qemu-xhci: a transfer 0.40 -> 0.03 ms, 1 MB written at 5.8 -> 70 MB/s. The TUF: a program started in
+8 ms, 1 MB written at 0.3 -> 1.4-2.3 MB/s (the stick's own flash: 5 ms a status).
+**Not explained.** On the TUF, before, a file just written was read again at 1.5 MB/s, as if fatfs's cache did not have it; after, at
+358 MB/s. Nothing in fatfs changed between the two systems, and QEMU never showed it (512 MB to 12 GB, 4 and 16 processors, the
+desktop, a slow stick). If it comes back: `trace -o FILE COMMAND` says each request and how long it took.
+
+## 2027-01-01 — Ariadne killed while a video played: an OCaml record read with the runtime released (mynos-446r)
+
+**Symptom.** On the TUF, a page with a video: `process 224 killed: invalid memory access at 0x5C1CB65A4 (instruction at 0x40004FF5)`.
+**Diagnosis.** The instruction is in `caml_gfx_video_compose`, at the white layer's pixel. The black layer, made with it and of the same
+size, had just been read; the only difference: the white one's row length, `BS(wh)`, was read at each row, inside
+`caml_enter_blocking_section`. A collection by another domain can move that record meanwhile: the length is then any number, and the
+row was 24 GB away. (Deduced from the code and the address: not made to happen again.)
+**Fix.** Every length read before the runtime is released; the four records registered as roots, so that their pixels stay.
+**Lesson.** Between `caml_enter_blocking_section` and its end no `Field`, nor a macro that hides one.
