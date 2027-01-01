@@ -157,7 +157,11 @@ extern uint32_t numProcess;
 /* what each processor runs (doc/decisions/smp.md): the current thread and
    process are the processor's own; arch_cpu() is the one running this
    code (percpu.h: one on the i386; on x86-64 found through GS) */
-#define MAXCPUS 8
+#ifdef __aarch64__
+#define MAXCPUS 8                       /* (QEMU's virt with a GICv2; a Pi has four) */
+#else
+#define MAXCPUS 16                      /* x86-64 (mynos-cdeq); smp.c's masks reach 32 */
+#endif
 struct cpu {
   struct cpu * self;              /* x86-64: %gs:0 */
   uint64_t rsp0;                  /* x86-64: %gs:8, the thread's kernel stack (syscall) */

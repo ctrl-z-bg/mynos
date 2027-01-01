@@ -204,3 +204,27 @@ before; x86-64 with `SMP=1` the same as the i386; several processors run
 the code they ran. `tools/bench-turns.sh` measures it. Left: a pipe's
 reader (`/tmp` wakes it and answers the writer, and only one thread can
 be next), and a fault's message to pagerd, which is not a send's.
+
+2027-01-01 (mynos-cdeq, Cesare's yes): **sixteen processors** on x86-64,
+eight before (`MAXCPUS`, `KSTAT_CPUS`; AArch64 stays at eight, what QEMU's
+virt has with a GICv2). Measured on an EPYC 9275F, KVM, the same work in N
+threads or domains:
+
+| | 4 processors | 8 | 16 |
+|---|---:|---:|---:|
+| primes in 16 domains, s | 13.2 | 6.2 | 3.5 |
+| 16 threads, 20 us of computing then a call, thousands/s | 129 | 255 | 487 |
+| 16 threads calling the kernel without pause, millions/s | 2.4 | 1.8 | 1.7 |
+| 1 pair exchanging messages, thousands/s | 419 | 420 | 412 |
+| 2 pairs, in all | 152 | 188 | 178 |
+| 8 pairs, in all | 112 | 115 | 118 |
+
+Computing grows with the processors; the kernel does not. One thread alone
+makes 17 million calls a second, two together 3.5: the lock, and what it
+guards, go from one processor's cache to the other's. Two pairs exchange in
+all less than half of what one does, with four processors as with sixteen:
+that is today's, and a finer lock's work (not begun).
+
+The processors are taken in the order of ACPI's table. A PC whose first
+eight are four cores counted twice had the others idle; with sixteen an
+i7-12650H's ten cores all work. Fast and slow cores are not told apart.

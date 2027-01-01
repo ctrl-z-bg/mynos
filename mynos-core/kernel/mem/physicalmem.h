@@ -43,6 +43,8 @@ typedef struct {
 void pmem_createPhyMemManager();
 
 uint32_t pmem_findAFreePhysicalPage();
+/* one that the devices reach (ARCH_DMA_LIMIT_PAGE), where it is defined: 0 if none */
+uint32_t pmem_findALowPage(void);
 
 /* allocates page. if allocated then increments the countref*/
 void pmem_set(uint32_t page);

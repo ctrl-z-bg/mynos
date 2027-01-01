@@ -24,7 +24,9 @@
 #include "global.h"
 #include "arch.h"
 
-#define KSTAT_CPUS 8                    /* MAXCPUS (process.h) */
+#define KSTAT_CPUS 16                   /* MAXCPUS at most (process.h); its readers
+                                           have the number too: mynos-runtime/
+                                           mynos_stubs.c, tests/smp */
 
 struct kstat_cpu {
   uint64_t lock_enter;      /* its ways into the kernel (the outermost) */

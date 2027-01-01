@@ -7731,6 +7731,86 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
 - **Left open:** mynos-5xe5 (thread hand-over, CSMT off till then);
   mynos-ivkf (ext2's cost per KB written).
 
+## 2027-01-01 — A PC with two xHCIs: usbd drove the first only (mynos-gx3x.2)
+
+- **Found:** by reading, asked whether MyNOS would run on an ASUS TUF Dash
+  F15 (FX517ZM). It has two xHCIs: the Thunderbolt port's at 00:0d.0 and the
+  chipset's at 00:14.0, which has the keyboard, the mouse, the sound, the
+  camera and the other ports.
+- **Cause:** `xhci_find` stopped at the first on PCI. Two controllers were
+  driven on a Pi 5 alone (the RP1's), by a path of its own.
+- **Fix:** each xHCI on PCI started in turn, four at most, the state of each
+  kept as the Pi 5's two; one that does not start is said, and the next tried.
+- **Checked:** lane c's machine with the script's USB device has one xHCI
+  more before it, with a mouse: both found, the device's streams on the
+  second (`usbd: two xHCIs, a device on each`). Not on a real PC.
+- **Lesson:** "the first one found" in a driver is a guess on the machine;
+  the log now says each controller's place.
+
+## 2027-01-01 — Intel's I219 Ethernet: a driver in netd (mynos-e8c3)
+
+- **Why:** the ASUS TUF Dash F15 has an I219-LM (8086:1a1e), and no PC's
+  Intel card had a driver.
+- **How it started a chip at first:** as iPXE's intel.c, which drives the I219 with
+  little: the MAC reset, never the PHY. Intel's own driver resets both, and
+  must then configure the PHY from the NVM; the firmware has done it
+  already. From Intel's (FreeBSD's copy) what the I219 cannot do without:
+  the PHY shared with the management engine by a flag, its low power mode
+  left, its settings for the link's speed, the rings emptied before a reset
+  (else it hangs until the power is taken off).
+- **netd:** a PC's own cards are a table now (`pccard.h`): the RTL8168 and
+  this one, each with the same eight entries.
+- **Checked:** on QEMU's 82574L (`-device e1000e`), which has the rings and
+  the MAC but no I219's PHY nor its reset: DHCP, 3 MB each way the same, the
+  cable out and in (lane c).
+- **The first start on the ASUS:** the link at 1000 Mb/s, and nothing either
+  way: the chip's own counts 0 sent, 0 received, though the descriptors of
+  the 5 frames sent came back done. Its record, `/var/hwinfo/.../e1000e.txt`,
+  had it all.
+- **Two causes.** A frame to send was described as type 3, which is the
+  82576's and later; data is type 1 here. QEMU's 82574L takes any, an I219
+  drops the frame and says done. And from the firmware's state the MAC's
+  reset alone leaves the receiver deaf: Intel's whole start is now done (the
+  PHY's power toggled, its reset, 22 settings from the NVM).
+- **How it was found in an hour:** the real chip lent to MyNOS in QEMU by
+  VFIO, on the same PC under Linux. From the state Linux leaves, the old
+  driver received and did not send: the two faults apart.
+- **Checked there:** the router's address by DHCP; 60 MB received, none lost;
+  20 MB each way twice the same, the chip started again in the middle, once
+  with 4 frames still in its ring. From the firmware's state: not yet.
+- **Lesson:** an emulator more tolerant than the chip hides a wrong
+  descriptor. "Done" is not "sent": the chip's own counts are in the record.
+
+## 2027-01-01 — x86-64: all of a PC's RAM, sixteen processors (mynos-cdeq)
+
+- **Why:** on a PC of 48 GB MyNOS took 13.6 GB and 8 processors of 16.
+- **Cause:** at boot the pages' bitmap, a bit a page, is at 0x32000, below
+  640 KB: 436 KB of room. The processors: a constant.
+- **Fix:** for more RAM the bitmap goes where the memory map gives room,
+  clear of the modules (`room_for`, which moved those already), reserved
+  until the allocator copies it; 128 GB at most, for each page has 4 bytes
+  more in the kernel's gigabyte.
+- **With it, as on a Pi:** ordinary pages from above 4 GB first. Many
+  devices reach the first 4 GB only (a Realtek's Ethernet, Atheros's Wi-Fi,
+  USB 2), and programs filled just those first. DMA memory is taken from
+  below, and from above when there is none left.
+- **Traps:** two things want low pages and say so nowhere near the
+  allocator. The direct map past 4 GB is made from pages the allocator
+  gives: none from up there before it is done (`initialized`). The other
+  processors' first tables are loaded in 32 bits: from `pmem_findALowPage`,
+  else one processor, in silence but for a line.
+- **Checked:** `tests/smp/bigpc.sh`, by hand: GRUB under UEFI, 48 GB and 16
+  processors, and 2 GB and 4. The suite starts by Multiboot 1, which gives
+  MyNOS less than 4 GB: this path is not in it. Not on a real PC.
+- **Found by reading, before the first start on such a PC:** the console
+  took a firmware's framebuffer only below 4 GB. An Alder Lake's graphics
+  have their window at 256 GB (Linux, on the ASUS: BAR 2 at 0x4000000000):
+  the screen would have stayed black, the kernel running. The gigabyte it is
+  in is now put in the direct map at boot (fbcon.c). QEMU's displays have
+  no window up there: tried with a kernel changed for it, whose console drew
+  QEMU's screen through an address 256 GB higher (6 GB, UEFI, 1920x1080).
+  The desktop's own mapping, and the real thing: not tried.
+
 ## 2027-01-01 — The GPU's memory in single pages (mynos-9t3u)
 
 - **What:** `dmaAlloc` has `MYNOS_DMA_SCATTERED` (any free pages, each one's
@@ -7770,3 +7850,29 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   from its own, empty, until render.c wrote its own.
 - **Trap:** the package utils' sources are listed twice, in its spec and in
   `tests/ext2/Makefile`.
+
+## 2027-01-01 — A USB stick at 1.5 MB/s: usbd slept after every transfer (mynos-h8wh)
+
+**Symptom.** On the ASUS TUF, started from a stick: the shell's Tab took seconds, `bench` said 735 ms for a program started and
+1.5 MB/s for `/home`. Linux reads the same stick at 17 MB/s, 4 KB in half a millisecond.
+**Cause.** Two. xhci.c's `wait_endpoint` looked at the event ring once, then slept 1 ms (one or two ticks) at a time; a read is three
+transfers (command, data, status), so 16 KB took 10 ms. (ehci.c and dwc2.c look for a while before they sleep: xhci.c alone did not.)
+And sh's Tab asked `is_command` of every file of PATH, up to three reads each, before looking at how their names begin.
+**Fix.** `soon`: the event looked for during 2 ms, the processor given up between looks; an endpoint that had nothing in that time (a
+network adapter's IN) is waited for asleep the next 8 times. Tab opens only the files that begin with the word.
+**Measured.** QEMU, a stick on qemu-xhci: a transfer 0.40 -> 0.03 ms, 1 MB written at 5.8 -> 70 MB/s. The TUF: a program started in
+8 ms, 1 MB written at 0.3 -> 1.4-2.3 MB/s (the stick's own flash: 5 ms a status).
+**Not explained.** On the TUF, before, a file just written was read again at 1.5 MB/s, as if fatfs's cache did not have it; after, at
+358 MB/s. Nothing in fatfs changed between the two systems, and QEMU never showed it (512 MB to 12 GB, 4 and 16 processors, the
+desktop, a slow stick). If it comes back: `trace -o FILE COMMAND` says each request and how long it took.
+
+## 2027-01-01 — Ariadne killed while a video played: an OCaml record read with the runtime released (mynos-446r)
+
+**Symptom.** On the TUF, a page with a video: `process 224 killed: invalid memory access at 0x5C1CB65A4 (instruction at 0x40004FF5)`.
+**Diagnosis.** The instruction is in `caml_gfx_video_compose`, at the white layer's pixel. The black layer, made with it and of the same
+size, had just been read; the only difference: the white one's row length, `BS(wh)`, was read at each row, inside
+`caml_enter_blocking_section`. A collection by another domain can move that record meanwhile: the length is then any number, and the
+row was 24 GB away. Made to happen in QEMU (8 processors, a page that adds a paragraph every 30 ms under a 640x360 H.264 video): killed
+at the same instruction after 122 pictures; with the fix, 1201 pictures shown in 40 s, none lost.
+**Fix.** Every length read before the runtime is released; the four records registered as roots, so that their pixels stay.
+**Lesson.** Between `caml_enter_blocking_section` and its end no `Field`, nor a macro that hides one.

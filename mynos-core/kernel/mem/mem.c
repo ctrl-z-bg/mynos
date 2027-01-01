@@ -279,6 +279,14 @@ static uint32_t dmaPiece(uint32_t npages) {
     if (++run == npages) return page + 1 - npages;
     if (run > best) best = run;
   }
+#ifdef ARCH_DMA_THEN_ANYWHERE
+  /* (a PC's: none below 4 GB; past it, for the devices that reach there) */
+  for (run = 0; page < __total_phy_pages; page++) {
+    if (__memory_bitmap[page / 8] & (1 << (page % 8))) { run = 0; continue; }
+    if (++run == npages) return page + 1 - npages;
+    if (run > best) best = run;
+  }
+#endif
   if (said < 8) {
     said++;
     printk("dmaAlloc: no free piece of "); print_uint(npages);

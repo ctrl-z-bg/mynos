@@ -151,7 +151,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="homes_ok pc_disk pc_net pc_off virtio_disk virtio_net virtio_gui sound_restart raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
+results="homes_ok pc_disk pc_net pc_off e1k_same e1k_cable virtio_disk virtio_net virtio_gui sound_restart raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -1558,14 +1558,52 @@ if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f system/usbd ] && [ -f tests
 fi
 }
 
+sec_e1000e() {
+# a PC's Intel Ethernet (e1000e.c, mynos-e8c3) on QEMU's 82574L: an
+# address by DHCP, 3 MB fetched from the host and given back, their sum
+# the same; then the cable taken out and put in again. An I219's own part
+# (its PHY, its reset) is seen on a real PC only
+e1k_same= e1k_cable=
+if [ -n "$pc" ] && [ -f system/ramdisk.dsk ]; then
+    : > "$tmp/loge1k"; mkdir -p "$tmp/e1k"
+    python3 -c 'import random, sys
+random.seed(1); sys.stdout.buffer.write(random.randbytes(3000000))' > "$tmp/e1k/big"
+    python3 tests/net/putget.py "$tmp/e1k" 47188 > "$tmp/e1k.out" 2>&1 & e1kh=$!
+    MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loge1k" -monitor "unix:$tmp/mon-e1k,server,nowait" \
+           -netdev user,id=e1 -device e1000e,netdev=e1,id=e1k &
+    qemu=$!
+    i=0; while [ $i -lt 90 ] && ! { grep -aq 'mynos:/' "$tmp/loge1k" && grep -aq 'netd: address' "$tmp/loge1k"; }; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-e1k" 'fetch -o /tmp/big http://10.0.2.2:47188/big; fetch -X PUT -d @/tmp/big http://10.0.2.2:47188/back; echo e1k-end-$?\n'
+    i=0; while [ $i -lt 90 ] && ! grep -aq '^e1k-end-' "$tmp/loge1k"; do sleep 1; i=$((i + 1)); done
+    cmp -s "$tmp/e1k/big" "$tmp/e1k/back" && e1k_same=yes
+    printf 'set_link e1k off\n' | socat - "UNIX-CONNECT:$tmp/mon-e1k" >/dev/null || true
+    i=0; while [ $i -lt 20 ] && ! grep -aq 'e1000e: link down' "$tmp/loge1k"; do sleep 1; i=$((i + 1)); done
+    printf 'set_link e1k on\n' | socat - "UNIX-CONNECT:$tmp/mon-e1k" >/dev/null || true
+    i=0; while [ $i -lt 30 ] && [ "$(grep -ac 'e1000e: link up' "$tmp/loge1k")" -lt 2 ]; do sleep 1; i=$((i + 1)); done
+    sleep 2
+    tools/type-keys.py "$tmp/mon-e1k" 'fetch -o /tmp/b2 http://10.0.2.2:47188/big; fetch -X PUT -d @/tmp/b2 http://10.0.2.2:47188/back2; echo e1k-again-$?\n'
+    i=0; while [ $i -lt 40 ] && ! grep -aq '^e1k-again-' "$tmp/loge1k"; do sleep 1; i=$((i + 1)); done
+    cmp -s "$tmp/e1k/big" "$tmp/e1k/back2" && e1k_cable=yes
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-e1k" >/dev/null || true
+    wait $qemu || true
+    kill $e1kh 2>/dev/null || true; wait $e1kh 2>/dev/null || true
+    cat "$tmp/loge1k" >> "$part"
+fi
+}
+
 sec_usbdev() {
 # A USB device made of a script (tests/usb/fakedev.py, QEMU's usb-redir),
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
 # speaker's streams, sample by sample. The PCs: another on OHCI, and a
-# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1)
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1).
+# The xHCI's is on the machine's second one, the first has a mouse: a
+# laptop with Thunderbolt is such (mynos-gx3x.2)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
-    : > "$tmp/logudev"; uhc= uds= udn=
+    : > "$tmp/logudev"; uds= udn=
+    uhc="-device qemu-xhci,id=uhc0 -device usb-mouse,bus=uhc0.0"
     case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
     cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
@@ -1598,6 +1636,8 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     wait $qemu || true
     kill $uds 2>/dev/null || true
     wait $uds 2>/dev/null || true
+    grep -a '^usbd: ' "$tmp/logudev" | sed 's/^/usbdev-machine /' > "$tmp/udevm.out" || true
+    cat "$tmp/udevm.out" >> "$tmp/logudev"
     sed 's/^/fakedev /' "$tmp/udev1.out" >> "$tmp/logudev"
     [ -f "$tmp/udev3.out" ] && sed 's/^/fakedev3 /' "$tmp/udev3.out" >> "$tmp/logudev"
     cat "$tmp/logudev" >> "$part"
@@ -4224,7 +4264,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
@@ -5272,7 +5312,9 @@ PY
     if [ -n "$pc" ]; then
         expect "ata: disk of 32768 sectors"            # the PC's own devices
         expect "netd: NE2000 at 0x300"
-        for v in "$pc_net:netd on an NE2000, httpd reached by the host" "$pc_off:shutdown turns the machine off" \
+        for v in "$pc_net:netd on an NE2000, httpd reached by the host" \
+                 "$e1k_same:netd on an Intel 82574L: 3 MB fetched and given back, the same" \
+                 "$e1k_cable:the 82574L's cable out and in again: 3 MB more, the same" "$pc_off:shutdown turns the machine off" \
                  "$pc_disk:a file written just before the shutdown, read by the host; the file system whole"; do
             if [ "${v%%:*}" = yes ]; then echo "ok    PC devices: ${v#*:}"; else bad "PC devices: ${v#*:}"; fi
         done
@@ -5542,6 +5584,12 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's de
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
     done
+    # the PC's or virt's two xHCIs both driven: the mouse on the first, the
+    # script's device on the second, its place with the controller's number
+    if grep -aqE "^usbdev-machine usbd: port [0-9]+: a mouse" "$log" &&
+       grep -aqE "^usbdev-machine usbd: port 2-[0-9]+: full speed" "$log"
+    then echo "ok    usbd: two xHCIs, a device on each"
+    else bad "usbd: two xHCIs, a device on each"; fi
     if [ -n "$pc" ]; then
         expect "usbdev 2: no streams: not yet on OHCI"
         # EHCI's isochronous IN and OUT (iTDs), at high speed

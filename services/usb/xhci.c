@@ -35,6 +35,7 @@
  */
 
 #include <string.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -256,15 +257,17 @@ struct xdev {
   unsigned char * buf[32];            /* an interrupt endpoint's: its report */
   unsigned long buf_bus[32];
   int len[32];                        /* its transfer's bytes */
+  int unhurried[32];                  /* waits to begin asleep: the last one saw nothing soon */
 };
 
 static struct xdev xdevs[MAXX];
 static u64 * dcbaa;
 static struct usb_hc hc;
-/* the controllers (a Pi 5's RP1: two DWC3s), each its usb_hc; this file's
+/* the controllers (a Pi 5's RP1: two DWC3s; a PC with Thunderbolt: its
+   ports' and the chipset's), each its usb_hc; this file's
    state the selected one's (sel: swapped in at each call, all of them
    under usbd's one lock) */
-#define MAXXHC 2
+#define MAXXHC 4
 static struct usb_hc xhcs[MAXXHC];
 static int nxhc, xcur;
 #define HC (&xhcs[xcur])
@@ -394,6 +397,30 @@ static int configure(struct xdev * x)
   return command(x->in_bus, 0, TRB_TYPE(T_CONFIGURE_EP) | (unsigned int)x->slot << 24, NULL);
 }
 
+static long long now_us(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
+
+/* an event within SOON_US, looked for without sleeping: 1. A sleep of 1 ms
+   is one or two ticks, and a stick answers 4 KB in half a millisecond: a
+   read, three transfers (its command, data, status), took 10 ms, not 1
+   (mynos-e8c3's ASUS: 1.5 MB/s where Linux reads 17). An endpoint that had
+   nothing soon (a network adapter's IN, read until a frame comes) is
+   waited for asleep the next 8 times: no processor kept busy for it */
+#define SOON_US 2000
+static int soon(struct xdev * x, int dci, struct event * e)
+{
+  long long end;
+  if (x->unhurried[dci] > 0) { x->unhurried[dci]--; return 0; }
+  for (end = now_us() + SOON_US; now_us() < end; sched_yield())
+    if (next_event(e)) return 1;
+  x->unhurried[dci] = 8;
+  return 0;
+}
+
 /* the completion of a transfer on dev's endpoint [dci] (the last TRB:
    [at]) within [limit] ms: its completion code, -1 if none came */
 static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residue, int limit)
@@ -401,7 +428,7 @@ static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residu
   int ms;
   struct event e;
   for (ms = 0; ; ) {
-    if (!next_event(&e)) {
+    if (!next_event(&e) && !(ms == 0 && soon(X(d), dci, &e))) {
       if (ms++ >= limit) break;                    /* (a last look after the last sleep) */
       mynos_sleep(1000);
       continue;
@@ -1074,9 +1101,9 @@ static void ports(struct usb_hc * h)
 
 /* ---- the controller ---- */
 
-/* the xHCI: on any bus, device and function (a PC's may be anywhere:
-   mynos-gx3x.2; a Pi 4's on bus 1) */
-static int find_xhci(int * bus_out, int * dev_out, int * fn_out)
+/* an xHCI, the one after the first [skip]: on any bus, device and
+   function (a PC's may be anywhere: mynos-gx3x.2; a Pi 4's on bus 1) */
+static int find_xhci(int skip, int * bus_out, int * dev_out, int * fn_out)
 {
   int bus, dev, fn;
 #if defined __x86_64__ || defined __i386__
@@ -1090,7 +1117,7 @@ static int find_xhci(int * bus_out, int * dev_out, int * fn_out)
         unsigned int id = pci_read32(bus, dev, fn, 0), class;
         if (id == 0xFFFFFFFF || id == 0) { if (fn == 0) break; continue; }
         class = pci_read32(bus, dev, fn, 8) >> 8;
-        if (class == 0x0C0330) { *bus_out = bus; *dev_out = dev; *fn_out = fn; return 0; }
+        if (class == 0x0C0330 && skip-- == 0) { *bus_out = bus; *dev_out = dev; *fn_out = fn; return 0; }
         if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;   /* one function */
       }
   return -1;
@@ -1352,7 +1379,7 @@ static void sel(struct usb_hc * h)
 }
 
 /* a new controller's: this file's state as at its start, selected */
-__attribute__((unused)) static void fresh(int k)   /* (a Pi 5's) */
+static void fresh(int k)
 {
   if (k != xcur) {
     XSTATE(X_SAVE)
@@ -1364,13 +1391,14 @@ __attribute__((unused)) static void fresh(int k)   /* (a Pi 5's) */
 }
 
 /* the xHCIs, started: each call the next, NULL when there are no more.
-   A PC's: the first on PCI. A Pi 5's: the RP1's two DWC3s (its ports,
-   the Pi 500's keyboard), where the firmware puts them (pciex4_reset=0),
-   else where Linux does */
+   A PC's: all of them on PCI, up to MAXXHC (a laptop with Thunderbolt has
+   that port's before the chipset's, which has the rest). A Pi 5's: the
+   RP1's two DWC3s (its ports, the Pi 500's keyboard), where the firmware
+   puts them (pciex4_reset=0), else where Linux does */
 struct usb_hc * xhci_find(void)
 {
   static int found, given;
-  int bus, dev, fn;
+  int bus, dev, fn, i;
   if (found) return given < nxhc ? &xhcs[given++] : NULL;
   found = 1;
 #ifdef __aarch64__
@@ -1404,9 +1432,13 @@ struct usb_hc * xhci_find(void)
     return &xhcs[given++];
   }
 #endif
-  if (find_xhci(&bus, &dev, &fn) < 0) return NULL;
-  if (start(bus, dev, fn) < 0) return NULL;
-  xhcs[0] = hc;
-  nxhc = 1;
+  for (i = 0; nxhc < MAXXHC && find_xhci(i, &bus, &dev, &fn) == 0; i++) {
+    fresh(nxhc);
+    mynos_log("usbd: an xHCI at %02x:%02x.%x\n", bus, dev, fn);
+    if (start(bus, dev, fn) < 0) continue;         /* (said; the next one) */
+    xhcs[nxhc++] = hc;
+  }
+  if (!nxhc) return NULL;
+  sel_k(0);
   return &xhcs[given++];
 }

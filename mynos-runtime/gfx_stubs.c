@@ -201,20 +201,24 @@ CAMLprim value caml_gfx_blit_byte(value * argv, int argn)
 CAMLprim value caml_gfx_video_compose(value dst, value vdx, value vdy, value b, value wh,
                                       value src, value vsx, value vsy, value vw, value vh)
 {
+  CAMLparam4(dst, b, wh, src);         /* (their pixels not freed meanwhile) */
   int dx = Long_val(vdx), dy = Long_val(vdy), sx = Long_val(vsx), sy = Long_val(vsy);
   int w = Long_val(vw), h = Long_val(vh), r, i;
   int dw = BW(dst), dh = BH(dst), sw = BW(src), sh = BH(src);
   unsigned int * d = PIX(dst), * s = PIX(src), * pb = PIX(b), * pw = PIX(wh);
-  int lw = BS(b), ds = BS(dst), ss = BS(src);   /* (rows' lengths) */
-  if (w > lw || w > BW(wh) || h > BH(b) || h > BH(wh)) return Val_unit;
+  /* (rows' lengths: every one read here, none below. With the runtime
+     released another domain's collection moves the records: wh's, read at
+     each row, was once another number, and a row 24 GB away ended Ariadne) */
+  int lw = BS(b), lwhite = BS(wh), ds = BS(dst), ss = BS(src);
+  if (w > lw || w > BW(wh) || h > BH(b) || h > BH(wh)) CAMLreturn(Val_unit);
   if (dx < 0 || dy < 0 || sx < 0 || sy < 0 || dx + w > dw || dy + h > dh || sx + w > sw || sy + h > sh)
-    return Val_unit;                   /* (the caller's rectangles are inside) */
-  if (w <= 0 || h <= 0) return Val_unit;
+    CAMLreturn(Val_unit);                   /* (the caller's rectangles are inside) */
+  if (w <= 0 || h <= 0) CAMLreturn(Val_unit);
   caml_enter_blocking_section();
   for (r = 0; r < h; r++) {
     unsigned int * o = d + (size_t)(dy + r) * ds + dx;
     const unsigned int * v = s + (size_t)(sy + r) * ss + sx;
-    const unsigned int * lb = pb + (size_t)r * lw, * lwh = pw + (size_t)r * BS(wh);
+    const unsigned int * lb = pb + (size_t)r * lw, * lwh = pw + (size_t)r * lwhite;
     for (i = 0; i < w; i++) {
       unsigned int bb = lb[i], ww = lwh[i], vv = v[i], out = 0;
       int k;
@@ -227,7 +231,7 @@ CAMLprim value caml_gfx_video_compose(value dst, value vdx, value vdy, value b, 
     }
   }
   caml_leave_blocking_section();
-  return Val_unit;
+  CAMLreturn(Val_unit);
 }
 
 CAMLprim value caml_gfx_video_compose_byte(value * argv, int argn)

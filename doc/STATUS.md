@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 ---
 
@@ -6183,6 +6183,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
   used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
   1.25, not published yet.
+- **2027-01-01** — The ASUS TUF Dash F15 starts from a stick with 16 processors, 48 GB and its I219 on the network. USB storage on an
+  xHCI no longer sleeps after each transfer (mynos-h8wh: a program started in 8 ms there, not 735), Tab opens only the files that
+  begin with the word; Ariadne's crash as a video plays corrected (mynos-446r).
+- **2027-01-01** — usbd drives every xHCI of a PC, four at most, not the first on PCI alone (mynos-gx3x.2): a laptop with Thunderbolt
+  has that port's first, and its keyboard, sound and sticks on the chipset's. Lane c has a machine with two. Not tried on a real PC.
+- **2027-01-01** — netd drives Intel's I219 (the chipsets' from Skylake to Raptor Lake) and the 82574L, polled (mynos-e8c3:
+  `services/net/e1000e.c`; `pccard.h`, the table of a PC's cards). Lane c: QEMU's e1000e, 3 MB each way, the cable out and in. Not
+  tried on an I219 yet. The same day, on the ASUS TUF Dash F15's (lent to QEMU by VFIO): DHCP, 60 MB received, 20 MB each way the same.
+- **2027-01-01** — x86-64: up to 16 processors (8 before) and, under UEFI, up to 128 GB of RAM (13.6 before), ordinary pages from
+  above 4 GB first so that devices of 32-bit DMA keep room (mynos-cdeq; measures in decisions/smp.md). Tried in QEMU with 48 GB
+  (`tests/smp/bigpc.sh`), not on a real PC.
 - **2027-01-01** — `gputop` (mynos-64qu): is the GPU working, and for which programs; utils 1.8 published for MyNOS 2.1 (mynos-packages
   395a64f, from next a96ab31f). The engines' busy time needs a system from a96ab31f on; an older one's services say they do not tell it.
 - **2027-01-01** — The pointer held (mynos-ep9e): a window with the keys may take the mouse's distances (display/1 `hold_pointer`, the event

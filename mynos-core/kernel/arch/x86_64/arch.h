@@ -25,6 +25,16 @@
 /* the memory map's holes (boot.c: under UEFI, the RAM to its end) */
 void x86_64_reserve_holes(void);
 #define ARCH_RESERVE_HOLES() x86_64_reserve_holes()
+/* the pages' bitmap at boot: where boot.c puts it, low (global.h's place)
+   or, for more RAM than fits there, in the RAM the map gives */
+extern unsigned int x86_boot_bitmap;
+#define ARCH_MEMORY_BITMAP_PHY_ADDRESS x86_boot_bitmap
+/* 4 GB, what many devices reach (a Realtek's Ethernet, Atheros's Wi-Fi,
+   USB 2's controllers): DMA memory from below it, and, when there is none
+   left, from anywhere (the drivers that cannot say so); ordinary pages
+   from above it first (physicalmem.c, as a Pi's: mynos-cdeq) */
+#define ARCH_DMA_LIMIT_PAGE 0x100000UL
+#define ARCH_DMA_THEN_ANYWHERE
 /* the text console: VGA's, or on the firmware's framebuffer under UEFI
    (fbcon.c: the cells in RAM, drawn after each change) */
 #define ARCH_TEXT_ON_FB

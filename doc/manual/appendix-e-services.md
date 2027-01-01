@@ -742,8 +742,11 @@ the firmware), else a PC's Realtek RTL8111/8168 (`rtl8168.c`: PCI
 `10ec:8168`, `8161`, `8136`, polled, a receive ring of 128 frames and a
 transmit ring of 64; the chip's version from its XID, the RTL8168E-VL's
 own settings as Linux's r8169 makes them; what one boot saw in
-`/var/hwinfo/<processor>/rtl8168.txt`), else an NE2000 (`ne2k.c`, port
-`0x300`, IRQ 9). On a PC with a Wi-Fi the RTL8168 is taken if its link
+`/var/hwinfo/<processor>/rtl8168.txt`) or Intel I219 and 82574L
+(`e1000e.c`: polled too, 128 frames each way; only the card's MAC is
+reset, its PHY as the firmware left it, shared with the chipset's
+management engine; its record `e1000e.txt`), else an NE2000 (`ne2k.c`, port
+`0x300`, IRQ 9). On a PC with a Wi-Fi such a card is taken if its link
 comes in 4 s, else later when a cable is plugged in while the Wi-Fi is
 not connected. Protocol **net/1**
 (`mynos-lib/ocaml/net.ml`), whose case numbers netd follows:
@@ -765,7 +768,7 @@ not connected. Protocol **net/1**
 | 12 | `send_to` | `((socket:I,address:S),(port:I,data:S))` | `I`: its size | |
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
-| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `wifi` or `usb`; 1 if its link is up | yes |
+| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `e1000e`, `wifi` or `usb`; 1 if its link is up | yes |
 | 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
 | 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
 | 25 | `nodelay` | `(socket:I,on:I)` | `U`: a TCP socket's small sends go at once (1), or wait for the acknowledgement of those before, to go together (0, as sockets begin). SSH and `ipcd` ask it: a call through `ipcd` took 300 ms without | |

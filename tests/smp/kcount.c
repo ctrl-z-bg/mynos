@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include "mynos.h"
 
-#define CPUS 8
+#define CPUS 16
 
 /* as the kernel's kstat.h */
 struct kstat_cpu {
