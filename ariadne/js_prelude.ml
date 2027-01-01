@@ -6787,7 +6787,12 @@ let source = {js|
   Object.entries({ MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 }).forEach(([k, v]) => {
     Object.defineProperty(MediaError, k, { value: v, enumerable: true }); Object.defineProperty(MediaError.prototype, k, { value: v, enumerable: true }); });
   g.MediaError = MediaError;
-  const newMediaError = (code, message) => { const e = Object.create(MediaError.prototype); e[$code] = code; e[$message] = message || ""; return e; };
+  // (a media failure told to the system's log, one line: what a player
+  // met when it gave up, untraced; mynos-ra82)
+  const mediaNote = m => { try { D("mediaLog", String(m).slice(0, 180)); } catch (e) {} };
+  const newMediaError = (code, message) => {
+    mediaNote("MediaError " + code + (message ? ": " + message : ""));
+    const e = Object.create(MediaError.prototype); e[$code] = code; e[$message] = message || ""; return e; };
   Object.entries({ NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3, HAVE_NOTHING: 0,
                    HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 }).forEach(([k, v]) => {
     Object.defineProperty(media, k, { value: v, enumerable: true }); Object.defineProperty(media.prototype, k, { value: v, enumerable: true }); });
@@ -8365,7 +8370,7 @@ let source = {js|
       const now = M.el ? M.el.currentTime : 0;
       let room = 1;
       try { room = MS("sbEvict", [S.id, now, bytes.length])[0][0]; } catch (e) {}
-      if (!room) throw new QuotaExceededError("appendBuffer: the SourceBuffer is full");
+      if (!room) { mediaNote("appendBuffer refused: the SourceBuffer is full (" + bytes.length + " bytes at " + now.toFixed(1) + " s)"); throw new QuotaExceededError("appendBuffer: the SourceBuffer is full"); }
       bytes = bytes.slice();
       S.updating = true;
       const ticket = ++S.pending;
@@ -8452,6 +8457,7 @@ let source = {js|
   // updateend, then the end of stream with a decode error
   const sbAppendError = (sb, why) => {
     const S = sb[$s];
+    mediaNote("append error: " + why);
     S.updating = false;
     msFire(sb, "error");
     msFire(sb, "updateend");
@@ -8612,6 +8618,10 @@ let source = {js|
     if (!ms) return;
     s.msrc = null;
     const M = ms[$m];
+    // (told: where playback was, each SourceBuffer's ranges; at their
+    // end, it had run dry; a page's giving up shows here, untraced)
+    mediaNote("MediaSource detached at " + Number(s.official).toFixed(2) + " s, ready " + s.ready + (s.error ? ", error " + s.error[$code] : "")
+      + "; buffered " + M.sbs[$items].map(sb => (sb[$s].ranges || []).map(([a, b]) => a.toFixed(1) + "-" + b.toFixed(1)).join(",") || "none").join(" | "));
     M.el = null;
     M.readyState = "closed";
     M.duration = NaN;

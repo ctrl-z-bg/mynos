@@ -610,6 +610,24 @@ let wheel_may_stop (n : Dom.node) =
     || (match n.parent, n.host with Some p, _ | None, Some p -> up p | None, None -> false) in
   up n
 let slow_query_log : (string -> unit) ref = ref prerr_endline
+(* a page's failures, always told (the system's log, set by the window;
+   one line each, no more than 300 a program): its media's errors (the
+   prelude's mediaLog), its requests refused or failed (method, host and
+   path, not the query). What a player met when it gave up, without a
+   trace (mynos-ra82) *)
+let note_log : (string -> unit) ref = ref prerr_endline
+let notes = Atomic.make 0
+let note m = if Atomic.fetch_and_add notes 1 < 300 then !note_log (if String.length m > 200 then String.sub m 0 200 else m)
+let note_fetch args r =
+  let where u = match String.index_opt u '?' with Some i -> String.sub u 0 i | None ->
+    (match String.index_opt u '#' with Some i -> String.sub u 0 i | None -> u) in
+  match args, r with
+  | meth :: url :: _, "!" :: m :: _ -> note (Printf.sprintf "fetch %s %s: failed: %s" meth (where url) m)
+  | meth :: url :: _, st :: _ ->
+    (match int_of_string_opt st with
+     | Some s when s >= 400 -> note (Printf.sprintf "fetch %s %s: %d" meth (where url) s)
+     | _ -> ())
+  | _ -> ()
 let describe_root (n : Dom.node) =
   let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
   let where = match (top n).kind with
@@ -2080,7 +2098,8 @@ let rec call_ t op (args : string list) : string list =
      (jsd waits with it: no page's scripts would run) *)
   | "fetch", args ->
     let cell = ref None in
-    t.spawn (fun () -> cell := Some (try Ok (t.fetch args) with e -> Error e));
+    t.spawn (fun () -> cell := Some (try let r = t.fetch args in note_fetch args r; Ok r
+                                     with e -> note_fetch args [ "!"; Printexc.to_string e ]; Error e));
     (* (looked at after 1, 2, 4 ... ms, then each 20: an answer that is
        quick, one from the cache, waited for no more than it took) *)
     let slice = ref 0.001 in
@@ -2097,6 +2116,7 @@ let rec call_ t op (args : string list) : string list =
     Hashtbl.replace t.fetches id cell;
     t.spawn (fun () ->
         let r = try t.fetch args with Failure m -> [ "!"; m ] | e -> [ "!"; Printexc.to_string e ] in
+        note_fetch args r;
         cell := Some r;
         t.fetched id);
     [ string_of_int id ]
@@ -2105,6 +2125,8 @@ let rec call_ t op (args : string list) : string list =
      | Some { contents = Some r } -> Hashtbl.remove t.fetches (int_of_string id); r
      | Some _ -> []
      | None -> [ "!"; "no such request" ])
+  (* the prelude's note of a media failure (note_log) *)
+  | "mediaLog", [ m ] -> note ("media: " ^ m); []
   | "box", [ n ] -> box_of t n
   (* several elements' boxes in one call, each its length first (an
      IntersectionObserver's targets: a round trip each was 2000 a second
