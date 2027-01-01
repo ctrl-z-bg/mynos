@@ -83,7 +83,9 @@ let st = {
 (* st is shared with the domains: under lock *)
 let lock = Mutex.create ()
 let locked f = Mutex.protect lock f
-let background f = ignore (Domain.spawn (fun () -> try f () with _ -> ()))
+let trace = Sys.getenv_opt "WIZARD_TRACE" <> None
+let tr fmt = Printf.ksprintf (fun m -> if trace then (prerr_endline ("wizard: " ^ m); flush stderr)) fmt
+let background f = ignore (Domain.spawn (fun () -> try f () with e -> tr "background: %s" (Printexc.to_string e)))
 
 (* {1 The imager's service} *)
 
@@ -104,9 +106,12 @@ let client () =
    started from (called by the frame, which holds the lock) *)
 let look_for_disks () =
   st.disks <- None; st.disks_said <- "Looking for disks...";
+  tr "look_for_disks";
   background (fun () ->
+      tr "devices: asking";
       match Proto.I.call (client ()) Proto.P.Devices with
       | devs, warn ->
+        tr "devices: %d" (List.length devs);
         let own = List.filter_map (fun ((name, sectors, model), (boot, _)) ->
             if Install.internal name && boot = "" then Some (name, sectors, model) else None) devs in
         locked (fun () ->
@@ -329,6 +334,7 @@ let blocked () =
   | _ -> ""
 
 let enter_page ui p =
+  tr "enter %d" p;
   st.page <- p;
   if st.entered <> p then begin
     st.entered <- p;
@@ -343,6 +349,10 @@ let enter_page ui p =
     | 7 -> start_install ()
     | _ -> ()
   end
+
+(* the imager's lines in a scroll box, each wrapped: their height *)
+let lines ui top w l =
+  8 + List.fold_left (fun h line -> h + 2 + Gui.paragraph ~colour:Gui.muted ui 24 (top + 4 + h) w line) 0 l
 
 let page_start ui y =
   let w = width - 32 in
@@ -500,9 +510,7 @@ let page_summary ui y =
       Gui.label ui 110 (y + i * 18) v) rows;
   let y = y + 18 * List.length rows + 10 in
   let box_h = height - y - 120 in
-  Gui.scroll ui 3 16 y w box_h (fun top ->
-      List.iteri (fun i l -> ignore (Gfx.text ui.Gui.g 24 (top + 4 + i * 16) l Gui.muted)) st.plan_lines;
-      8 + 16 * List.length st.plan_lines);
+  Gui.scroll ui 3 16 y w box_h (fun top -> lines ui top (w - 24) st.plan_lines);
   let y = y + box_h + 8 in
   match st.plan with
   | Idle | Running -> Gui.label ~colour:Gui.muted ui 16 y "Checking the plan (nothing is written)..."
@@ -521,9 +529,7 @@ let page_install ui y =
   let y = y + 24 in
   let box_h = height - y - 110 in
   Gui.scroll_to_end ui 4;
-  Gui.scroll ui 4 16 y w box_h (fun top ->
-      List.iteri (fun i l -> ignore (Gfx.text g 24 (top + 4 + i * 16) l Gui.muted)) st.lines;
-      8 + 16 * List.length st.lines);
+  Gui.scroll ui 4 16 y w box_h (fun top -> lines ui top (w - 24) st.lines);
   let y = y + box_h + 8 in
   match st.install with
   | Idle | Running ->
