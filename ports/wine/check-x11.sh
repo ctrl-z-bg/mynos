@@ -47,7 +47,9 @@
 # tests/gl.c (OpenGL, then Direct3D 9, each picture read back), for three minutes
 # (GL_LOOP); GL=32 its 32-bit build. MyNOS's mesa package (ports/mesa/package,
 # build/mesa-ARCH/stage) goes into the repository: wine needs it. Its lines
-# in shots/np.txt; screens gl1-gl4 while it runs.
+# in shots/np.txt; screens gl1-gl4 while it runs; VirtualGL's own words
+# (VGL_VERBOSE) in np.err. XDEBUG=CHANNELS: Wine's debug channels for APP too
+# (+wgl: its pixel formats).
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -91,6 +93,8 @@ case ${GL:-} in
     32) APP=${APP:-'Z:\home\user\gl32.exe'}; echo 'export GL_LOOP=180' >> $w/t.sh ;;
 esac
 printf "APP='%s'\n" "${APP:-notepad}" >> $w/t.sh
+printf "XD='%s'\n" "${XDEBUG:-}" >> $w/t.sh
+[ -z "${GL:-}" ] || echo 'export VGL_VERBOSE=1' >> $w/t.sh
 cat >> $w/t.sh <<'X'
 /usr/local/pkg/xserver/bin/Xmynos :0 -ac > /home/user/x.log 2>&1 &
 sleep 4
@@ -100,7 +104,7 @@ WINEDEBUG=-all $W wineboot >> /home/user/boot.txt 2>&1
 echo rc $? >> /home/user/boot.txt
 [ ! -f /home/user/fonts.exe ] || $W /home/user/fonts.exe > /home/user/fonts.txt 2>&1
 sleep 15
-WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard $W "$APP" > /home/user/np.txt 2> /home/user/np.err &
+WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard${XD:+,$XD} $W "$APP" > /home/user/np.txt 2> /home/user/np.err &
 X
 # the disk's files in a folder, then an ext2 volume made of it (1.5 GB:
 # 203 MB of Wine, the prefix's 350 MB and room)
