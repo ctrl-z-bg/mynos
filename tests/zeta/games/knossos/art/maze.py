@@ -257,8 +257,8 @@ class Maze:
         if self.hecate == 255 or not dark(self.hecate):
             h = plain(True, True)
             if h != 255: self.hecate = h
-        self.honey_k = (base >> 12) & 3
-        self.ring_sec, self.ring_x, self.ring_y = 1 + (base >> 5) % 3, 1 + (base >> 7) % 5, 1 + (base >> 10) % 5
+        self.honey_k = ((base >> 12) ^ base) & 3
+        self.ring_sec, self.ring_x, self.ring_y = 1 + (base >> 5) % 3, 1 + (base >> 7) % 5, 1 + (base >> 1) % 5
         self.foe = (base >> 4) & 3
     # the gates (mynos-4zav.25, labyrinth.zt's): NLOCKS doors on the way in,
     # each north or west (in the back wall of the room before it), a quarter

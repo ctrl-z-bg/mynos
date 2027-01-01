@@ -796,14 +796,14 @@
 # scenario: honey
 # Room 61: the storeroom, "THE STOREROOMS. GREAT JARS, EACH UNDER ITS
 # SEAL" (M_STORE, 76), four jars along its north wall, the honey in the
-# westmost (the seed's). Theseus before it, SPACE: "HONEY! STILL SWEET
+# third from the west (the seed's: jar 2). Theseus before it, SPACE: "HONEY! STILL SWEET
 # UNDER ITS SEAL" (M_HONEY, 78).
 # frames: 380
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:61
-# poke: 330:f_Hero_wx:10
+# poke: 330:f_Hero_wx:64
 # poke: 330:f_Hero_wy:33
 # poke: 330:f_Hero_look:3
 # input: 60:SPACE 66: 350:SPACE 356:
