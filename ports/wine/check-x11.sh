@@ -50,6 +50,7 @@
 # in shots/np.txt; screens gl1-gl4 while it runs; VirtualGL's own words
 # (VGL_VERBOSE) in np.err. XDEBUG=CHANNELS: Wine's debug channels for APP too
 # (+wgl: its pixel formats). VGLTRACE=1: VirtualGL's calls traced (VGL_TRACE).
+# PRE='LINE': a line of t.sh's before the program ($W is wine: $W reg add ...).
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -105,8 +106,10 @@ WINEDEBUG=-all $W wineboot >> /home/user/boot.txt 2>&1
 echo rc $? >> /home/user/boot.txt
 [ ! -f /home/user/fonts.exe ] || $W /home/user/fonts.exe > /home/user/fonts.txt 2>&1
 sleep 15
-WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard${XD:+,$XD} $W "$APP" > /home/user/np.txt 2> /home/user/np.err &
 X
+# (PRE: a line run before the program, as Wine's user: a registry setting)
+[ -z "${PRE:-}" ] || printf '%s\n' "$PRE" >> $w/t.sh
+echo 'WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard${XD:+,$XD} $W "$APP" > /home/user/np.txt 2> /home/user/np.err &' >> $w/t.sh
 # the disk's files in a folder, then an ext2 volume made of it (1.5 GB:
 # 203 MB of Wine, the prefix's 350 MB and room)
 r=$w/root
