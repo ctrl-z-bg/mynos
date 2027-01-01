@@ -449,7 +449,7 @@ static paddr_t ap_tables(void)
   pte_t * top, * k = PHYS_TO_VIRT(kernel_pml4);
   int i;
   for (i = 0; i < 3; i++) {
-    t[i] = (paddr_t)pmem_findAFreePhysicalPage() << 12;
+    t[i] = (paddr_t)pmem_findALowPage() << 12;
     if (t[i] == 0 || t[i] >= 0x100000000ULL) return 0;
     pmem_set(t[i] >> 12);
     kbzero(PHYS_TO_VIRT(t[i]), PAGE_SIZE);

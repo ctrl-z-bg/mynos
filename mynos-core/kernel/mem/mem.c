@@ -288,6 +288,13 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
     if (__memory_bitmap[page / 8] & (1 << (page % 8))) { run = 0; continue; }
     if (++run == npages) break;
   }
+#ifdef ARCH_DMA_THEN_ANYWHERE
+  if (run < npages)
+    for (run = 0; page < __total_phy_pages; page++) {
+      if (__memory_bitmap[page / 8] & (1 << (page % 8))) { run = 0; continue; }
+      if (++run == npages) break;
+    }
+#endif
   if (run < npages) {
     /* (the linear pages stay reserved, unmapped: rare, and freed with
        the process). Said, with the largest free piece the devices

@@ -61,6 +61,11 @@
 static pmemdes_t pmemdes;
 /* initialised == 1 if the physical memory manager has been created */
 static uint32_t  initialized = 0;
+#ifdef ARCH_DMA_LIMIT_PAGE
+/* no page free past what the devices reach, when last looked for: not
+   looked for again, byte by byte, until one is given back */
+static int high_full;
+#endif
 
 void pmem_createPhyMemManager() {
   uint32_t i;
@@ -141,8 +146,12 @@ void pmem_unset(uint32_t page) {
   }
 #endif
 
-  if (pmemdes.page[page].countref == 0)
+  if (pmemdes.page[page].countref == 0) {
     __RESET_MEMORY_BITMAP_PAGE_BIT(page);
+#ifdef ARCH_DMA_LIMIT_PAGE
+    if (page >= ARCH_DMA_LIMIT_PAGE) high_full = 0;
+#endif
+  }
 }
 
 ushort16_t pmem_countref(uint32_t page) {
@@ -168,6 +177,15 @@ static uint32_t find_free_in(uint32_t * cur, uint32_t lo, uint32_t hi) {
   return 0;
 }
 
+#ifdef ARCH_DMA_LIMIT_PAGE
+/* a free page that the devices reach (a PC's first 4 GB): 0 if none */
+uint32_t pmem_findALowPage(void) {
+  static uint32_t cur;
+  uint32_t hi = ARCH_DMA_LIMIT_PAGE / 8;
+  return find_free_in(&cur, 0, hi < __memory_bitmap_size ? hi : __memory_bitmap_size);
+}
+#endif
+
 uint32_t pmem_findAFreePhysicalPage() {
   static uint32_t current_page = 0;
 #ifdef ARCH_DMA_LIMIT_PAGE
@@ -175,10 +193,16 @@ uint32_t pmem_findAFreePhysicalPage() {
      ordinary pages from past it first, the first GB last, so that it
      stays in large pieces for __OS_allocDma: a Pi 400 hours on had no
      16 MB piece left there for displayd, mynos-9tjt) */
-  if (__total_phy_pages > ARCH_DMA_LIMIT_PAGE + 4096) {
+  if (__total_phy_pages > ARCH_DMA_LIMIT_PAGE + 4096
+#ifdef ARCH_DMA_THEN_ANYWHERE
+      && initialized                 /* (a PC's: the direct map reaches past 4 GB only after mm.c) */
+#endif
+     ) {
     static uint32_t high_cur, low_cur;
-    uint32_t page = find_free_in(&high_cur, ARCH_DMA_LIMIT_PAGE / 8, __memory_bitmap_size);
-    return page ? page : find_free_in(&low_cur, 0, ARCH_DMA_LIMIT_PAGE / 8);
+    uint32_t page = high_full ? 0 : find_free_in(&high_cur, ARCH_DMA_LIMIT_PAGE / 8, __memory_bitmap_size);
+    if (page) return page;
+    high_full = 1;
+    return find_free_in(&low_cur, 0, ARCH_DMA_LIMIT_PAGE / 8);
   }
 #endif
   uint32_t current_byte        = current_page / 8;

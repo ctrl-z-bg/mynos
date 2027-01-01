@@ -7764,3 +7764,25 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   the MAC but no I219's PHY nor its reset: DHCP, 3 MB each way the same, the
   cable out and in (lane c). **Not on an I219 yet**: what it says goes in
   `/var/hwinfo/<processor>/e1000e.txt`.
+
+## 2027-01-01 — x86-64: all of a PC's RAM, sixteen processors (mynos-cdeq)
+
+- **Why:** on a PC of 48 GB MyNOS took 13.6 GB and 8 processors of 16.
+- **Cause:** at boot the pages' bitmap, a bit a page, is at 0x32000, below
+  640 KB: 436 KB of room. The processors: a constant.
+- **Fix:** for more RAM the bitmap goes where the memory map gives room,
+  clear of the modules (`room_for`, which moved those already), reserved
+  until the allocator copies it; 128 GB at most, for each page has 4 bytes
+  more in the kernel's gigabyte.
+- **With it, as on a Pi:** ordinary pages from above 4 GB first. Many
+  devices reach the first 4 GB only (a Realtek's Ethernet, Atheros's Wi-Fi,
+  USB 2), and programs filled just those first. DMA memory is taken from
+  below, and from above when there is none left.
+- **Traps:** two things want low pages and say so nowhere near the
+  allocator. The direct map past 4 GB is made from pages the allocator
+  gives: none from up there before it is done (`initialized`). The other
+  processors' first tables are loaded in 32 bits: from `pmem_findALowPage`,
+  else one processor, in silence but for a line.
+- **Checked:** `tests/smp/bigpc.sh`, by hand: GRUB under UEFI, 48 GB and 16
+  processors, and 2 GB and 4. The suite starts by Multiboot 1, which gives
+  MyNOS less than 4 GB: this path is not in it. Not on a real PC.

@@ -1062,7 +1062,7 @@ CAMLprim value caml_mynos_trace_info(value unit)
    of which the cycles now and each processor's cycles in its idle thread,
    as floats (exact to 2^53: a 32-bit OCaml's ints are too small). Only
    the counters' head and the processors' part are read: as kstat.h. */
-#define KSTAT_CPUS 8
+#define KSTAT_CPUS 16
 struct kstat_head {
   uint64_t size, ncpus, cycles, ticks;
   uint64_t wakes, wake_local, wake_local_cycles, wake_remote, wake_remote_cycles;
