@@ -580,6 +580,10 @@ let frame ui () =
         enter_page ui (st.page + 1))
 
 let main () =
+  if Engine.kind_of_arch () <> "pc" then begin
+    prerr_endline "imager install: MyNOS is installed on a PC's own disk only (a Raspberry Pi starts from its card)";
+    exit 1
+  end;
   st.layout <- (try
                   let l = Console.call (Console.connect ()) (Console.Keymap (-1)) in
                   if l >= 0 && l < List.length layouts then l else 0

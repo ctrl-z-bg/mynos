@@ -4,9 +4,10 @@
 let logo = try Some (Gfx.load_mask "/share/mynos-logo.pgm") with _ -> None
 
 (* the installer (the package imager's window, mynos-85gq.1), offered on a
-   system that is not an installed one (a stick's) *)
+   PC's system that is not an installed one (a stick's); a Raspberry Pi's
+   card has the imager too, and no disk of its own to install on *)
 let installer = "/usr/local/pkg/imager/imager.byte"
-let offer = Sys.file_exists installer && not (Sys.file_exists "/etc/installed")
+let offer = Machine.name () <> "aarch64" && Sys.file_exists installer && not (Sys.file_exists "/etc/installed")
 
 let () =
   Gui.run ~title:"Welcome to MyNOS" ~tick:2.0 ~direct:true 520 (if offer then 446 else 394) () (fun ui () ->
