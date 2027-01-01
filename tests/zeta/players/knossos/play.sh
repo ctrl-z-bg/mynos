@@ -16,7 +16,7 @@ here=$root/tests/zeta/players/knossos
 cd tests/zeta
 rm -rf _t_player && mkdir _t_player && cd _t_player
 P=../../../packages
-cp $P/zeta/asm/zasm.mli $P/zeta/asm/zasm.ml $P/retro/z80.mli $P/retro/z80.ml $P/retro/png.ml \
+cp $P/zeta/asm/zasm.mli $P/zeta/asm/zasm.ml $P/retro/z80.mli $P/retro/z80.ml $P/zxspectrum/z80_config.ml $P/retro/png.ml \
    $P/retro/ay8910.mli $P/retro/ay8910.ml .
 for f in $P/zeta/src/*.ml; do cp "$f" .; done
 cp -r $P/zeta/runtime .
@@ -24,7 +24,7 @@ ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml zx0.ml tiled.ml lib.m
 for f in ula beeper keyboard tape snapshot rzx spectrum; do cp $P/zxspectrum/$f.mli $P/zxspectrum/$f.ml .; done
 cp ../run_zx.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
-ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml \
+ocamlc z80_config.ml z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml \
   keyboard.mli keyboard.ml tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml \
   run_zx.ml -o run_zx.byte
 ZETA_RUNTIME=runtime ocamlrun zt.byte build ../games/knossos.zt --target zx128 -o knossos.z80 --sym knossos.sym >build.txt'

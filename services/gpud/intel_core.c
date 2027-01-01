@@ -44,6 +44,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#include <sys/mman.h>
 #include <mynos.h>
 #include "intel_int.h"
 #include "intel_regs.h"
@@ -724,6 +725,26 @@ int ig_win_map(unsigned long phys, unsigned int npages, int cached, unsigned lon
   return 0;
 }
 
+int ig_win_words(unsigned int n)
+{
+  int at;
+  if (!win_on || info.pte_bytes != 4) return -1;
+  pthread_mutex_lock(&lk);
+  at = win_alloc(n + 15);                     /* (15 more: its start on 64 bytes) */
+  pthread_mutex_unlock(&lk);
+  return at < 0 ? -1 : (int)((info.win_first + (unsigned)at + 15) & ~15u);
+}
+void ig_win_word(unsigned int entry, unsigned int v)
+{
+  if (win_on && entry >= info.win_first && entry < info.win_first + WIN) gtt_write(win_gtt, win_skip + entry - info.win_first, v);
+}
+void ig_win_words_done(unsigned int last)
+{
+  if (!win_on || last < info.win_first || last >= info.win_first + WIN) return;
+  (void)gtt_read(win_gtt, win_skip + last - info.win_first);
+  ig_gtt_flush();
+}
+
 void ig_win_unmap(unsigned long long gpu, unsigned int npages)
 {
   unsigned int at, i;
@@ -740,7 +761,7 @@ void ig_win_unmap(unsigned long long gpu, unsigned int npages)
 
 /* ---- memory ---- */
 
-#define SMAX 32
+#define SMAX 192                                /* (a decoder's: 37 pieces; the programs' 3D contexts: 65) */
 static struct { void * cpu; unsigned long phys, bytes; int used; } spool[SMAX];
 static int nspool;
 
@@ -778,6 +799,18 @@ void ig_free(struct ig_mem * m)
   for (i = 0; i < nspool; i++) if (spool[i].used && spool[i].phys == m->phys) spool[i].used = 0;
   pthread_mutex_unlock(&lk);
   m->cpu = NULL; m->gpu = 0;
+}
+
+void ig_free_back(struct ig_mem * m)
+{
+  int i;
+  void * cpu = (void *)m->cpu;
+  unsigned long bytes = m->bytes, phys = m->phys;
+  ig_free(m);
+  pthread_mutex_lock(&lk);
+  for (i = 0; i < nspool; i++)
+    if (spool[i].phys == phys && !spool[i].used) { spool[i] = spool[--nspool]; munmap(cpu, bytes); break; }
+  pthread_mutex_unlock(&lk);
 }
 
 /* ---- imports ---- */
@@ -947,12 +980,18 @@ static void variants_apply(void)
 
 void ig_up(void)
 {
-  int gtt = mynos_switch("gpugtt", NULL, 0) != NULL, blt = mynos_switch("gpublt", NULL, 0) != NULL;
+  int gtt = mynos_switch("gpugtt", NULL, 0) != NULL, blt = mynos_switch("gpublt", NULL, 0) != NULL,
+      mfx, r3d;
+  char w[16];
   long long t0 = ig_now_us();
+  /* the media engine: on Ivy Bridge by itself, unless its switch says
+     "off"; on Gen9 with its switch (not tried there yet, mynos-rawl.6) */
+  mfx = mynos_switch("gpumfx", w, sizeof w) ? strcmp(w, "off") != 0 : info.gen == 7;
+  r3d = mynos_switch("gpu3d", w, sizeof w) ? strcmp(w, "off") != 0 : info.gen == 7;
   up_gtt = 0; gtt_tested = -2;
-  if (blt) gtt = 1;
+  if (blt || mfx || r3d) gtt = 1;
   variants_read();
-  rc_say("switches: gpugtt %s, gpublt %s%s%s\n", gtt ? "on" : "off", blt ? "on" : "off", variant[0] ? "; " : "", variant);
+  rc_say("switches: gpugtt %s, gpublt %s, gpumfx %s, gpu3d %s%s%s\n", gtt ? "on" : "off", blt ? "on" : "off", mfx ? "on" : "off", r3d ? "on" : "off", variant[0] ? "; " : "", variant);
   if (!gtt) { rc_say("up: nothing asked (the GPU found and logged only)\n"); return; }
   if (ig_fw_get() < 0) return;
   probe_engine_regs("with forcewake");
@@ -984,6 +1023,8 @@ void ig_up(void)
   rc_say("up in %lld ms: in hardware: %s\n", (ig_now_us() - t0) / 1000,
          ig_blt_live() ? "copies, fills (the blitter: no scaling, no YUV, no blending)" : "nothing");
   if (ig_blt_live()) ig_blt_probe();
+  if (up_gtt && mfx && ig_fw_get() == 0) { ig_mfx_up(); ig_fw_put(); }
+  if (up_gtt && r3d) ig_render_up();
 }
 
 void ig_down(void)
@@ -991,6 +1032,8 @@ void ig_down(void)
   if (!mmio) return;
   if (!njournal && !win_on && !bme_set && !fw_count && !fw_lingers) return;     /* (nothing written: the probe's alone) */
   ig_fw_get();
+  ig_render_down();
+  ig_mfx_down();
   ig_blt_down();
   ig_win_down();
   give_back_regs();
@@ -1019,17 +1062,19 @@ void ig_name(char * out, int n) { snprintf(out, (size_t)n, "Intel %s (8086:%04x)
 
 void ig_engines(char * out, int n)
 {
-  snprintf(out, (size_t)n, "%s%s", up_gtt ? "the GTT's window; " : "", ig_blt_live() ? "the blitter" : "");
+  snprintf(out, (size_t)n, "%s%s%s", up_gtt ? "the GTT's window; " : "", ig_blt_live() ? "the blitter; " : "", ig_mfx_live() ? "the media engine" : "");
 }
 
 void ig_status(char * out, int n)
 {
-  char b[900];
+  char b[900], v[200], r[500];
   ig_blt_status(b, sizeof b);
-  snprintf(out, (size_t)n, "Intel %s 8086:%04x, the GTT %u entries, stolen %lu MB, the window %u-%u\nGTT: %s\n%s\n",
+  ig_mfx_status(v, sizeof v);
+  ig_render_status(r, sizeof r);
+  snprintf(out, (size_t)n, "Intel %s 8086:%04x, the GTT %u entries, stolen %lu MB, the window %u-%u\nGTT: %s\n%s\n%s\n%s\n",
            info.family, info.device, info.gtt_entries, info.stolen_bytes >> 20, info.win_first,
            info.win_first + info.win_entries - 1,
-           up_gtt ? (gtt_tested ? "up (its test left out)" : "up (its test right)") : gtt_tested == -1 ? "its test wrong" : "off (no /etc/drivers/gpugtt nor gpublt)", b);
+           up_gtt ? (gtt_tested ? "up (its test left out)" : "up (its test right)") : gtt_tested == -1 ? "its test wrong" : "off (no engine asked for: /etc/drivers/gpugtt, gpublt, gpumfx, gpu3d)", b, v, r);
 }
 
 #else   /* the Intel backend is x86_64's, as displayd's igfx.c */

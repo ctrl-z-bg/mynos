@@ -77,6 +77,9 @@ trap_restore:
 	pop	rbx
 	pop	rax
 	add	rsp, 16                 ; vector, error code
+; (a fault here is the program's: trap_common)
+global trap_iretq
+trap_iretq:
 	iretq
 
 ; the exceptions: those with an error code have it pushed by the processor
@@ -98,7 +101,27 @@ EXC i
 trap_common:
 	SAVE
 	test	byte [rsp + FRAME_CS], 3
-	jz	.kernel
+	jnz	.user
+	; the iretq back to a program faulted: a segment of its own LDT, changed
+	; by another of its threads since (ldt.c, mynos-m3mx.31), or one it gave
+	; in a record. The program's fault, at the place it was going back to:
+	; its registers are these already, its frame the one iretq read (at the
+	; rsp of this fault's); GS's base still the program's
+	lea	rax, [rel trap_iretq]
+	cmp	[rsp + FRAME_CS - 8], rax
+	jne	.kernel
+	mov	rsi, [rsp + FRAME_CS + 16]
+	mov	rax, [rsi]
+	mov	[rsp + FRAME_CS - 8], rax       ; rip
+	mov	rax, [rsi + 8]
+	mov	[rsp + FRAME_CS], rax           ; cs
+	mov	rax, [rsi + 16]
+	mov	[rsp + FRAME_CS + 8], rax       ; rflags
+	mov	rax, [rsi + 24]
+	mov	[rsp + FRAME_CS + 16], rax      ; rsp
+	mov	rax, [rsi + 32]
+	mov	[rsp + FRAME_CS + 24], rax      ; ss
+.user:
 	swapgs
 .kernel:
 	call	kernel_enter            ; the big lock (smp.c)

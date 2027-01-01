@@ -40,6 +40,16 @@ val contention : t -> bool
     the ULA draws the picture, as on the machine (FUSE's timing); off,
     every instruction its T-states alone (as before mynos-frmu). *)
 
+val set_ulaplus : t -> bool -> unit
+val ulaplus : t -> bool
+(** ULAplus (mynos-4zav.10), on from [create]: ports 0xBF3B and 0xFF3B
+    answered, a program's palette of 64 colours shown (Ula's plus_ functions); off,
+    the ports nobody's (the floating bus), the Spectrum's own colours.
+    A reset or a snapshot loaded turns the palette off. *)
+
+val ulaplus_palette : t -> bool
+(** A program turned ULAplus's palette on (and not off since). *)
+
 val reset : t -> unit
 val z80 : t -> Z80.t
 

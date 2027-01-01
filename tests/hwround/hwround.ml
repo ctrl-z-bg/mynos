@@ -25,8 +25,9 @@
      (each switch, its self-tests), then displayd's copies and video by
      the GPU, their frame times (mynos-rawl.1);
    - where gpud runs on an Intel GPU: its probe, its GTT's test, its
-     blitter's, then displayd's frame times with gpuscreen and without
-     (mynos-rawl.5);
+     blitter's, its media engine's (the clips of /home/user/uvd, against
+     FFmpeg's checksums; mynos-rawl.6), then displayd's frame times with
+     gpuscreen and without (mynos-rawl.5);
    - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
      its refinements one by one; with brcmsd, its variants, each joining;
    - vncd, and sshd (nettools) for the keys the stick has (a way in);
@@ -842,11 +843,13 @@ let gpud_round () =
    which the blitter's copy does not: gpuscreen is used only where
    displayd copies plainly), igfxvideo given back after. At the end the
    switches taken away, gpud again: the GPU as the firmware left it *)
-let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg"; "gpubltslow" ]
-let set_gpud_intel on =
+let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpumfx"; "gpu3d"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg"; "gpubltslow" ]
+let set_gpud_intel ?(ended = false) on =
   List.iter (fun s ->
       let f = "/etc/drivers/" ^ s in
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      (* (the media and render engines are on by themselves on Ivy Bridge: off in the rungs without it) *)
+      else if (s = "gpumfx" || s = "gpu3d") && not ended then Out_channel.with_open_bin f (fun oc -> output_string oc "off")
       else (try Sys.remove f with Sys_error _ -> ())) gpud_intel_switches
 
 let gpud_status () =
@@ -881,6 +884,34 @@ let gpud_intel_round () =
       "the blitter, the power gating off (gpubltpg)", b @ [ "gpubltpg" ], true;
       "the blitter, all the variants", b @ (if gen7 then [ "gpubltspin"; "gpubltfw"; "gpubltrc6" ]
                                              else [ "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg" ]), false ];
+  (* the media engine (mynos-rawl.6): each clip of /home/user/uvd by it and
+     by openh264; the engine's pictures together against FFmpeg's checksum
+     (CLIP.sum, uvd-clips.sh's): that one says right or wrong *)
+  let media () =
+    log "gpud: Intel: the media engine (gpumfx)";
+    set_gpud_intel [ "gpumfx" ];
+    let s = gpud_again "Intel, the media engine" in
+    let dir = "/home/user/uvd/" in
+    let tool = dir ^ "mediatool" and o = "/tmp/round-mfx.txt" in
+    let read f = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> "" in
+    if not (contains s "the media engine: up") then log "gpud: Intel: the media engine: not up"
+    else if not (exists tool) then log "gpud: Intel: no %s on this stick: the clips left out" tool
+    else List.iter (fun c ->
+        let clip = dir ^ c ^ ".mp4" in
+        if exists clip then begin
+          let code = sh_run_for 60. (Printf.sprintf "MEDIATOOL_CHECK=1 %s %s > %s 2>&1" tool clip o) in
+          let said = read o and want = String.trim (read (dir ^ c ^ ".sum")) in
+          List.iter (fun l -> if contains l "check:" then log "gpud: Intel: %s: %s" c (String.trim l))
+            (String.split_on_char '\n' said);
+          log "gpud: Intel: the media engine: %s: %s" c
+            (if code = -2 then "not done in 60 s, ended"
+             else if not (contains said "together: ") then "NOT DECODED by it"
+             else if want = "" then "no checksum on this stick"
+             else if contains said ("together: " ^ want) then "right (FFmpeg's pictures)"
+             else "WRONG (not FFmpeg's pictures)")
+        end) [ "high"; "main"; "base"; "cqm" ];
+    (try Sys.remove o with Sys_error _ -> ()) in
+  step "Intel's media engine" media;
   let session_with what on =
     log "gpud: Intel: displayd %s, a session" what;
     set_gpud_intel on;
@@ -908,7 +939,7 @@ let gpud_intel_round () =
     log "gpud: Intel: igfxvideo given back"
   end;
   log "gpud: Intel: the switches taken away, the GPU given back, the session again";
-  set_gpud_intel [];
+  set_gpud_intel ~ended:true [];
   close_viewer ();
   (try Display.call (disp ()) Display.Stop with _ -> ());
   Mynos.sleep 3.;

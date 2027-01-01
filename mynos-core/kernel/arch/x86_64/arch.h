@@ -17,6 +17,9 @@
 #ifndef __ARCH_H__
 #define __ARCH_H__
 
+/* a process's LDT (ldt.c: 32-bit code, mynos-m3mx.31) */
+#define ARCH_HAS_LDT 1
+
 /* the machine, as uname says it */
 #define ARCH_MACHINE "x86_64"
 /* the memory map's holes (boot.c: under UEFI, the RAM to its end) */

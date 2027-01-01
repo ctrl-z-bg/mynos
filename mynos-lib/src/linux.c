@@ -48,6 +48,7 @@
 #include <stdint.h>
 #include <mynos.h>
 #include "syscall.h"
+#include "own_alloc.h"
 
 /* (the symbol the programs' link names: this object, whole) */
 /* (its value: the native generation the program is built for, which

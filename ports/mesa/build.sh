@@ -5,8 +5,8 @@
 # libGL, GLX for X programs (VirtualGL, over the same Mesa; Xmynos has no
 # GLX). Then glxgears (Mesa's demos', as it is) and tests/render's programs.
 #
-# Usage: ports/mesa/build.sh [ARCH]   (aarch64, the default: the Pis' V3D,
-# else the processor draws; x86_64: the processor draws)
+# Usage: ports/mesa/build.sh [ARCH]   (aarch64, the default: the Pis' V3D;
+# x86_64: Ivy Bridge's GPU; else the processor draws)
 # Needs that architecture's MyNOS built first (tools/build-ARCH.sh: its
 # loader's libc) and ports/xlibs/build.sh ARCH (XLIBS: another place of its
 # deps). The work, about 1 GB, is in build/mesa-ARCH; what goes on MyNOS,

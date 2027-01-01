@@ -68,6 +68,7 @@
 #include <stdint.h>
 #include "fdhooks.h"
 #include "inside.h"
+#include "own_alloc.h"
 
 /* the sockets' (socket.c), once a program has made one */
 const struct mynos_sock_ops * __mynos_sock_ops;
@@ -768,7 +769,7 @@ char * getcwd(char * buf, size_t size)
   errno = e;
   if (!buf) {
     if (size == 0) size = n;
-    if ((buf = malloc(size)) == NULL) { errno = ENOMEM; return NULL; }
+    if ((buf = (malloc)(size)) == NULL) { errno = ENOMEM; return NULL; }   /* (the caller's: own_alloc.h) */
   }
   if ((int)size < n) { errno = ERANGE; return NULL; }
   memcpy(buf, cwd, n);

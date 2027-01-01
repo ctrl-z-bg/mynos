@@ -25,7 +25,14 @@
 
 #include <mynos.h>
 #include <stdlib.h>
+#include <string.h>
 #include "inside.h"
+#include "own_alloc.h"
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+#undef strdup
 
 extern void __libc_free(void *ptr);
 extern void *__libc_malloc(size_t size);
@@ -52,7 +59,7 @@ static void initMem() {
   __unlock(&mutex);
 }
 
-void free(void *ptr) {
+void __mynos_free(void *ptr) {
   __mynos_inside_begin();
   if (!__mynos_native_threads) __libc_free(ptr);
   else {
@@ -64,7 +71,7 @@ void free(void *ptr) {
   __mynos_inside_end();
 }
 
-void *malloc(size_t size) {
+void *__mynos_malloc(size_t size) {
   register void *ret;
   __mynos_inside_begin();
   if (!__mynos_native_threads) ret = __libc_malloc(size);
@@ -78,7 +85,7 @@ void *malloc(size_t size) {
   return ret;
 }
 
-void* realloc(void* ptr, size_t size) {
+void *__mynos_realloc(void* ptr, size_t size) {
   register void *ret;
   __mynos_inside_begin();
   if (!__mynos_native_threads) ret = __libc_realloc(ptr, size);
@@ -91,3 +98,22 @@ void* realloc(void* ptr, size_t size) {
   __mynos_inside_end();
   return ret;
 }
+
+void *__mynos_calloc(size_t n, size_t size) {
+  void *p;
+  if (size && n > (size_t)-1 / size) return NULL;
+  if ((p = __mynos_malloc(n * size))) memset(p, 0, n * size);
+  return p;
+}
+
+char *__mynos_strdup(const char *s) {
+  size_t n = strlen(s) + 1;
+  char *p = __mynos_malloc(n);
+  return p ? memcpy(p, s, n) : NULL;
+}
+
+/* the program's: the same, unless it has an allocator of its own, which
+   then has these names (Bun's, Claude Code's) */
+void free(void *ptr) { __mynos_free(ptr); }
+void *malloc(size_t size) { return __mynos_malloc(size); }
+void *realloc(void *ptr, size_t size) { return __mynos_realloc(ptr, size); }

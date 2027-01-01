@@ -86,11 +86,11 @@ work="'"$work"'"
 cd tests/zeta
 rm -rf $work && mkdir $work
 cp ../../packages/zeta/asm/zasm.mli ../../packages/zeta/asm/zasm.ml ../../packages/zeta/asm/zasm_main.ml \
-   ../../packages/retro/z80.mli ../../packages/retro/z80.ml \
+   ../../packages/retro/z80.mli ../../packages/retro/z80.ml ../../packages/zxspectrum/z80_config.ml \
    ../../packages/retro/z80_disasm.mli ../../packages/retro/z80_disasm.ml roundtrip.ml $work/
 cd $work
 ocamlc zasm.mli zasm.ml zasm_main.ml -o zasm.byte
-ocamlc zasm.mli zasm.ml z80.mli z80.ml z80_disasm.mli z80_disasm.ml roundtrip.ml -o roundtrip.byte
+ocamlc zasm.mli zasm.ml z80_config.ml z80.mli z80.ml z80_disasm.mli z80_disasm.ml roundtrip.ml -o roundtrip.byte
 ocamlrun roundtrip.byte | tail -40
 fail=0
 # the compiler, and the games of tests/zeta/games run in packages/msx
@@ -107,9 +107,11 @@ if ocamlrun mml_check.byte --afb ../games/*/*.afb | cmp -s - ../mml/afb.out; the
 else echo "FAIL afb: not the effects of msxdsl (tests/zeta/mml/afb.out)"; fail=1; fi
 for f in vdp_cmd vdp rtc scc cartridge msx_keys msx; do cp ../../../packages/msx/$f.mli ../../../packages/msx/$f.ml .; done
 cp ../../../packages/msx/cas.ml .
+# (the Z80 core built for each machine: for the MSX without contention, for the Spectrum with)
+cp ../../../packages/msx/z80_config.ml .
 cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../run_rom.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
-ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml \
+ocamlc z80_config.ml z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml \
   rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml cas.ml msx.mli msx.ml run_rom.ml -o run_rom.byte
 # the emulator of the Spectrum, for the zx48 builds
 # (its interfaces too: the Interface 1, the DivIDE, the Spectranet and
@@ -118,8 +120,8 @@ for f in ula beeper keyboard tape snapshot rzx spectrum; do cp ../../../packages
 cp ../../../packages/zxspectrum/if1.ml ../../../packages/zxspectrum/divide.ml ../../../packages/zxspectrum/spectranet.ml \
   ../../../packages/retro/w5100.ml .
 cp ../net_host.ml net.ml
-cp ../run_zx.ml .
-ocamlc -I +unix -I +threads unix.cma threads.cma z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
+cp ../run_zx.ml ../../../packages/zxspectrum/z80_config.ml .
+ocamlc -I +unix -I +threads unix.cma threads.cma z80_config.ml z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
   if1.ml divide.ml net.ml w5100.ml spectranet.ml \
   tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
 # the games: a game in a folder of its own (games/two: several files)

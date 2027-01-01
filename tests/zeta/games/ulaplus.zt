@@ -1,0 +1,34 @@
+# ulaplus.zt: ULAplus's palette on the Spectrum (mynos-4zav.10): a
+# palette of 16 (the Spectrum's colours in its order, bright red made
+# terracotta, ulaplus/terra.pal) written by `palette`, the text's paper
+# bright red shown terracotta (200 100 50: G3 R3 B2 0x75, shown b66d6d,
+# the blue's third bit the OR of its two); then `palette off`, the
+# Spectrum's colours again. A Spectrum without ULAplus: the writes
+# ignored, bright red all along.
+# scenario: on
+# frames: 60
+# expect screen: ULAPLUS
+# expect log: on
+# expect ulaplus colour: b66d6d
+# expect ulaplus colour: ffffff
+# scenario: off
+# frames: 120
+# expect log: off
+# expect screen: ULAPLUS
+
+game "ULAplus" for zx48, zx128
+
+palette terra = pal "ulaplus/terra.pal"
+
+main:
+    color white on light_red
+    text 2, 2, "ULAPLUS"
+    wait frame
+    palette terra
+    log "on"
+    repeat 80:
+        wait frame
+    palette off
+    log "off"
+    loop:
+        wait frame

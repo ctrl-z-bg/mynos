@@ -616,6 +616,9 @@ int _linux_syscall_fork() {
   processTable[PSLOT(new_pid)]->faultEntry = processTable[currProcess]->faultEntry;
   processTable[PSLOT(new_pid)]->foreignLo = processTable[currProcess]->foreignLo;
   processTable[PSLOT(new_pid)]->foreignHi = processTable[currProcess]->foreignHi;
+#ifdef ARCH_HAS_LDT
+  arch_ldt_fork(processTable[PSLOT(new_pid)], processTable[currProcess]);  /* (x86-64: its own copy) */
+#endif
   processTable[PSLOT(new_pid)]->sigByThread = processTable[currProcess]->sigByThread;
   processTable[PSLOT(new_pid)]->stopTold = 0;
   processTable[PSLOT(new_pid)]->reaped = 0;

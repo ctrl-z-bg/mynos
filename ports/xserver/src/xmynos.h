@@ -38,7 +38,7 @@ extern int d_port;
 extern int screen_w, screen_h;
 
 /* what the threads and windows.c have for the mouse and keyboard */
-void in_motion(int x, int y);
+void in_motion(int x, int y, int dx, int dy);   /* (place, distance) */
 void in_buttons(int now);
 int in_buttons_now(void);
 int in_grabbed(void);                   /* a program holds the pointer */
@@ -53,6 +53,7 @@ int windows_init(struct _Screen *screen);
 void windows_event(const struct ev *e);
 void windows_sync(void);
 void windows_cursor(struct _Cursor *cursor);
+void windows_warp(int x, int y);         /* a program moved the pointer */
 void windows_cursor_to(int id, struct _Cursor *cursor);
 
 /* ---- what the window manager knows of a window, and the server needs

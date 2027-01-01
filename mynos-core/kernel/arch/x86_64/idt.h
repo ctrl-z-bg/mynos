@@ -18,6 +18,7 @@
 
 #include "global.h"
 #include "kutils.h"
+#include "gdt.h"
 
 /* what an entry into the kernel leaves on its stack, from rsp upwards */
 struct frame {
@@ -43,19 +44,32 @@ extern struct frame * current_frame;
 #define FRAME_PC(f) ((f)->rip)
 #define FRAME_RESULT(f) ((f)->rax)
 #define FRAME_USER_FLAGS 0x240DD5UL
+/* (32-bit code, an LDT's, ldt.c, mynos-m3mx.31: the handler is 64-bit
+   code; the record keeps the 32-bit cs, and FS in its cs word, bits 32-47,
+   as Linux's sigcontext; a record resumed is checked first) */
+void arch_fault_record(struct frame * r);
+void arch_fault_enter_fs(void);
+void arch_fault_fs(const struct frame * r);
+int arch_fault_check(const struct frame * r);
+#define ARCH_FAULT_RECORD(r) arch_fault_record(r)
+#define ARCH_FAULT_CHECK(r) arch_fault_check(r)
 static inline void arch_fault_enter(struct frame * f, uint64_t entry, uint64_t sp)
 {
   f->rip = entry;
   f->rsp = f->rdi = sp;
   f->rflags &= ~0x500UL;                       /* DF, TF */
+  f->cs = GDT_USER_CODE_SEL | 3;
+  f->ss = GDT_USER_DATA_SEL | 3;
+  arch_fault_enter_fs();
 }
 static inline void arch_fault_resume(struct frame * f, const struct frame * r)
 {
-  uint64_t cs = f->cs, ss = f->ss, flags = f->rflags;
+  uint64_t flags = f->rflags;
   kmemcpy(f, r, sizeof *f);
-  f->cs = cs;
-  f->ss = ss;
+  f->cs = r->cs & 0xFFFF;                      /* (arch_fault_check's) */
+  f->ss = r->ss & 0xFFFF;
   f->rflags = (flags & ~FRAME_USER_FLAGS) | (r->rflags & FRAME_USER_FLAGS);
+  arch_fault_fs(r);
 }
 
 /* a handler of an external interrupt, called from a stub NAME_TRAP that

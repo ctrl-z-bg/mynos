@@ -32,6 +32,7 @@
 #include <mynos.h>
 #include <mynos_registry.h>
 #include "fdhooks.h"
+#include "own_alloc.h"
 
 int (*__mynos_ptmx)(int flags);
 void (*__mynos_pts_local)(const char * name, int more);
