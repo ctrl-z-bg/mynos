@@ -101,9 +101,9 @@ let client () =
   Proto.I.connect Proto.service
 
 (* the disks this computer has: not a stick, not a card, not the one MyNOS
-   started from *)
+   started from (called by the frame, which holds the lock) *)
 let look_for_disks () =
-  locked (fun () -> st.disks <- None; st.disks_said <- "Looking for disks...");
+  st.disks <- None; st.disks_said <- "Looking for disks...";
   background (fun () ->
       match Proto.I.call (client ()) Proto.P.Devices with
       | devs, warn ->

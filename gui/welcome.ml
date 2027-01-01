@@ -36,7 +36,7 @@ let () =
         if not offer then y
         else begin
           Gui.panel ~colour:0xFFF4E5 ui 24 (y - 6) 472 42;
-          Gui.label ui 36 (y + 6) "Running from a stick? Put MyNOS on this computer.";
+          Gui.label ui 36 (y + 6) "Put MyNOS on this computer's own disk:";
           if Gui.button ui (496 - 8 - 96) (y + 2) 96 "Install..." then Gui.spawn ~args:[ "install" ] installer;
           y + 52
         end in
