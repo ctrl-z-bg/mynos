@@ -14,7 +14,7 @@ disk: disk.o ../../mynos-lib/lib/libmynos.a
 	$(CC) disk.o -o disk $(LDFLAGS)
 
 clean:
-	rm -f *~ *.o *.cm[io] *.byte bench disk futexes maps turns pipes files ramdisk.dsk maps.dsk turns.dsk pipes.dsk files.dsk lib.so ocamlrun vblkd
+	rm -f *~ *.o *.cm[io] *.byte bench disk futexes maps turns pipes files ramdisk.dsk maps.dsk turns.dsk handoff handoff.dsk pipes.dsk files.dsk lib.so ocamlrun vblkd
 
 # the futex's times (mynos-7wqy.54): tests/bench/futexes.c says how; not by all
 futexes: futexes.o ../../mynos-lib/lib/libmynos.a
@@ -62,6 +62,17 @@ turns: turns.c ../../mynos-lib/lib/libmynos.a
 
 turns.dsk: init.byte ocamlrun turns vblkd lib.so $(SERVICES) ../../services/mount/mountd ../../system/fstab
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun maps=turns vblkd lib.so $(SERVICES) \
+	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
+	mv ramdisk.dsk $@
+	$(MAKE) ramdisk.dsk
+
+# two threads handing work to each other (mynos-5xe5): BENCH=handoff
+# tools/bench-turns.sh
+handoff: handoff.c ../../mynos-lib/lib/libmynos.a
+	$(CC) $(CFLAGS) handoff.c -o handoff -lpthread $(LDFLAGS)
+
+handoff.dsk: init.byte ocamlrun handoff vblkd lib.so $(SERVICES) ../../services/mount/mountd ../../system/fstab
+	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun maps=handoff vblkd lib.so $(SERVICES) \
 	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 	mv ramdisk.dsk $@
 	$(MAKE) ramdisk.dsk
