@@ -203,7 +203,7 @@ long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f
   /* (the call as it starts too: one that never returns is seen) */
   if (tracing) {
     char m[128];
-    int k = n == SYS_openat || n == SYS_openat2
+    int k = n == SYS_openat || n == SYS_openat2 || n == SYS_statx || n == SYS_newfstatat
       ? snprintf(m, sizeof m, "foreign: %ld(%#lx, \"%.60s\", %#lx, %#lx) ...\n", n, a, (const char *)b, c, d)
       : snprintf(m, sizeof m, "foreign: %ld(%#lx, %#lx, %#lx, %#lx) ...\n", n, a, b, c, d);
     write(2, m, (size_t)k);
