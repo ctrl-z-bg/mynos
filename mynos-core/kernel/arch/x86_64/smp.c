@@ -165,6 +165,9 @@ static void flush_tlb(struct cpu * c)
 static uint64_t hold_t0[8], hold_tot[HOLD_KINDS], hold_max[HOLD_KINDS], hold_last;
 static uint32_t hold_n[HOLD_KINDS];
 uint32_t hold_what[8];
+static volatile uint32_t big_owner;
+static uint32_t lw_n[HOLD_KINDS];           /* waits over 100 us, by what the holder came for */
+static uint64_t lw_tot[HOLD_KINDS];
 static void hold_report(uint64_t now)
 {
   int k, j, best;
@@ -180,7 +183,15 @@ static void hold_report(uint64_t now)
     printk(" max "); print_ulong((ulong32_t)(hold_max[best] / 1000)); printk("\n");
     hold_tot[best] = 0;
   }
-  for (k = 0; k < HOLD_KINDS; k++) hold_tot[k] = hold_max[k] = 0, hold_n[k] = 0;
+  for (j = 0; j < 6; j++) {
+    best = -1;
+    for (k = 0; k < HOLD_KINDS; k++) if (lw_tot[k] && (best < 0 || lw_tot[k] > lw_tot[best])) best = k;
+    if (best < 0) break;
+    printk("longwait: holder "); print_ulong(best); printk(" n "); print_ulong(lw_n[best]);
+    printk(" kc "); print_ulong((ulong32_t)(lw_tot[best] / 1000)); printk("\n");
+    lw_tot[best] = 0;
+  }
+  for (k = 0; k < HOLD_KINDS; k++) hold_tot[k] = hold_max[k] = 0, hold_n[k] = 0, lw_n[k] = 0, lw_tot[k] = 0;
   hold_last = now;
 }
 
@@ -192,14 +203,18 @@ void kernel_enter(void)
     uint32_t me = __atomic_fetch_add(&big_next, 1, __ATOMIC_RELAXED);
     k->lock_enter++;
     if (__atomic_load_n(&big_serving, __ATOMIC_ACQUIRE) != me) {
-      uint64_t t0 = kstat_now();
+      uint64_t t0 = kstat_now(), dt;
+      uint32_t holder = hold_what[big_owner & 7];
       k->lock_wait++;
       while (__atomic_load_n(&big_serving, __ATOMIC_ACQUIRE) != me) {
         if (c->flush) flush_tlb(c);
         __asm__ volatile ("pause");
       }
-      k->lock_cycles += kstat_now() - t0;
+      dt = kstat_now() - t0;
+      k->lock_cycles += dt;
+      if (dt > 380000 && holder < HOLD_KINDS) lw_n[holder]++, lw_tot[holder] += dt;
     }
+    big_owner = c->id;
     if (c->flush) flush_tlb(c);
     hold_t0[c->id & 7] = kstat_now();
     hold_what[c->id & 7] = 0;
