@@ -719,6 +719,11 @@ running? vncd waits for the session before it answers.
 - **Ctrl-Alt-Backspace** does the same, for a keyboard whose End is
   not to be had with Ctrl and Alt held (a Pi 500's, behind its Fn key).
 
+A game that looks round with the mouse holds the pointer: the arrow is
+gone, and the mouse only turns the view. **Ctrl-Alt-Esc** takes the mouse
+and the keyboard back from any window; a click in the window gives them
+to it again. Alt-Tab and another workspace let the pointer go too.
+
 `shutdown` and `reboot` (chapter 13) do the same from the shell:
 `init` ends the session first, then turns the machine off or restarts
 it.

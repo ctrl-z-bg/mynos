@@ -13,6 +13,7 @@ type event =
   | Scan of int
   | Animation_ended of int * int
   | Moved of int * int
+  | Motion of { dx : int; dy : int; buttons : int }
 
 type changes = {
   active : bool;
@@ -91,6 +92,7 @@ type _ request =
   | Next_events : int list * int -> (int * event) request
   | Physical : (int * int) request
   | Keep_above : int * int -> unit request
+  | Hold_pointer : int * bool -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -174,7 +176,10 @@ let event_codec =
       case ~name:"animation_ended" 9 (pair (field "layer" int) (field "iterations" int))
         (fun (l, i) -> Animation_ended (l, i)) (function Animation_ended (l, i) -> Some (l, i) | _ -> None);
       case ~name:"moved" 10 (pair (field "x" int) (field "y" int))
-        (fun (x, y) -> Moved (x, y)) (function Moved (x, y) -> Some (x, y) | _ -> None) ])
+        (fun (x, y) -> Moved (x, y)) (function Moved (x, y) -> Some (x, y) | _ -> None);
+      case ~name:"motion" 11 (triple (field "dx" int) (field "dy" int) (field "buttons" int))
+        (fun (dx, dy, buttons) -> Motion { dx; dy; buttons })
+        (function Motion { dx; dy; buttons } -> Some (dx, dy, buttons) | _ -> None) ])
 
 let on_args = Wire.(pair window_f (field "on" bool))
 let popup_args = Wire.(pair (triple window_f (field "x" int) (field "y" int)) size_codec)
@@ -471,7 +476,13 @@ module Protocol = struct
         "Keep a window just above another of the caller's (over; 0: no more): raised with it, never \
          under it; still focused, moved and closed as any (a tool window: an effect's controls above \
          the program playing)."
-        keep_above_args Wire.unit ]
+        keep_above_args Wire.unit;
+      request 69 "hold_pointer"
+        "Hold the pointer for a window, the one with the keys (a game that looks round with the \
+         mouse): no arrow, and motion events, how far the mouse went, with no edge, in place of \
+         mouse's. Let go by on false, and whenever the window loses the keys (its focus event \
+         says so: ask again when they are back); Ctrl-Alt-Esc takes them."
+        on_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -548,6 +559,7 @@ module Protocol = struct
     | Next_events (ws, t) -> case 66; Wire.write w events_args (ws, t)
     | Physical -> case 67
     | Keep_above (i, o) -> case 68; Wire.write w keep_above_args (i, o)
+    | Hold_pointer (i, b) -> case 69; Wire.write w on_args (i, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -622,6 +634,7 @@ module Protocol = struct
     | 66 -> let ws, t = Wire.read r events_args in Request (Next_events (ws, t))
     | 67 -> Request Physical
     | 68 -> let i, o = Wire.read r keep_above_args in Request (Keep_above (i, o))
+    | 69 -> let i, b = Wire.read r on_args in Request (Hold_pointer (i, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -694,6 +707,7 @@ module Protocol = struct
     | Next_events _ -> Wire.(pair (field "window" int) (field "event" event_codec))
     | Physical -> physical_r
     | Keep_above _ -> Wire.unit
+    | Hold_pointer _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -988,6 +1002,8 @@ type pointer = Arrow | Hand | Text | Hidden
 
 let set_pointer win p =
   call win.display (Pointer (win.id, match p with Arrow -> 0 | Hand -> 1 | Text -> 2 | Hidden -> 3))
+let hold_pointer win on = call win.display (Hold_pointer (win.id, on))
+
 let destroy win =
   set_shadow win.id None;
   try call win.display (Destroy win.id) with Ipc.Remote_error _ -> ()

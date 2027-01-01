@@ -2669,7 +2669,22 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    tools/type-keys.py "$tmp/mon-v2" '/home/user/vncd.byte\n'
+    # (an argument: a mouse that says how far it goes is there, moved below;
+    # the AArch64's is a tablet, which the monitor's mouse_move does not move)
+    real=mouse; [ "${ARCH:-i386}" = aarch64 ] && real=
+    tools/type-keys.py "$tmp/mon-v2" "/home/user/vncd.byte $real\\n"
+    [ -n "$real" ] && (
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq 'viewer: mouse\|viewer: done' "$tmp/logv"; do
+            sleep 1; i=$((i + 1))
+        done
+        # 3000 right and 600 up, past any edge of its screen; then the key
+        i=0
+        while [ $i -lt 30 ]; do printf 'mouse_move 100 -20\n'; sleep 0.05; i=$((i + 1)); done |
+            socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null
+        sleep 1
+        printf 'sendkey ctrl-alt-esc\n' | socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null
+    ) &
     # (120 s: its checks of the display's animations, kernels and present
     # wait for what the display does in time; 60 was passed at 64 on a
     # loaded test machine, mynos-ss2l)

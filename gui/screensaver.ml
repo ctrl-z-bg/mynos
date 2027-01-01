@@ -82,7 +82,7 @@ let show d dark =
       let moved = !at <> Some (x, y, buttons) in
       at := Some (x, y, buttons);
       moved && not early
-    | Tick | Focus _ | Key_up _ | Resize _ | Moved _ | Animation_ended _ -> false in
+    | Tick | Focus _ | Key_up _ | Resize _ | Moved _ | Motion _ | Animation_ended _ -> false in
   let rec until_woken () = if not (wakes (Display.next_event win)) then until_woken () in
   (* from now on who is back finds the gate (displayd's, where there is a
      password): asked when the Enter that started us is let go *)

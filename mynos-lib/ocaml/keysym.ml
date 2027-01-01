@@ -49,6 +49,7 @@ let press m ks =
   | 0xff09 -> Some 0x0F, ctl 9                            (* Tab *)
   | 0xff0d -> Some 0x1C, ctl 13                           (* Return *)
   | 0xff8d -> Some 0xE01C, ctl 13                         (* KP_Enter *)
+  | 0xff1b when m.ctrl && m.alt -> Some 0x01, Some ("\027[27;7u", "")   (* displayd's: a window's keys taken (mynos-ep9e) *)
   | 0xff1b -> Some 0x01, ctl 27                           (* Escape *)
   | 0xffff -> Some 0xE053, seq '~' 3 '~'                  (* Delete *)
   | 0xff63 -> Some 0xE052, seq '~' 2 '~'                  (* Insert *)

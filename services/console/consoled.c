@@ -633,6 +633,8 @@ static void raw_key(unsigned int c)
     /* Page Up / Down: a window's zoom in displayd (mynos-1jx1) */
     if ((c & ~CTRL_ALT) == KEY_PGUP) queue_input("\033[5;7~", 6, 0);
     if ((c & ~CTRL_ALT) == KEY_PGDN) queue_input("\033[6;7~", 6, 0);
+    /* Esc (CSI u): the keys and the pointer taken from a window (mynos-ep9e) */
+    if ((c & ~CTRL_ALT) == 27) queue_input("\033[27;7u", 7, 0);
     return;
   }
   if (c & CTRLED) {                    /* as xterm: the modifier 5 */
@@ -1050,6 +1052,9 @@ static void scancode(unsigned int key)
   else if (!extended && (key & 0x7F) == 0x0E && !altgr_key &&
            (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT))
     c = KEY_END;
+  else if (!extended && (key & 0x7F) == 0x01 && !canon && releases && !altgr_key &&
+           (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT))
+    c = CTRL_ALT | 27;
   else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_CTRL && !altgr_key &&
            ctrl_sym(key))
     c = CTRL_SYM | ctrl_sym(key) | ((control_keys & CK_SHIFT) ? SHIFTED : 0);

@@ -19,9 +19,9 @@
 enum { D_INFO = 0, D_CREATE = 1, D_ATTACH = 2, D_DAMAGE = 3, D_NEXT_EVENT = 4, D_DESTROY = 5,
        D_SET_TITLE = 6, D_MOVE = 10, D_RESIZE = 11, D_RESIZABLE = 12, D_RAW_KEYS = 15,
        D_FULLSCREEN = 23, D_POPUP = 57, D_FRAME = 58, D_PLACE = 59, D_POINTER_IMAGE = 60,
-       D_RAISE = 61, D_DRAG = 62 };
+       D_RAISE = 61, D_DRAG = 62, D_HOLD_POINTER = 69 };
 enum { E_KEY = 0, E_MOUSE = 1, E_CLOSE = 2, E_TICK = 3, E_FOCUS = 4,
-       E_WHEEL = 5, E_KEY_UP = 6, E_RESIZE = 7, E_SCAN = 8, E_MOVED = 10,
+       E_WHEEL = 5, E_KEY_UP = 6, E_RESIZE = 7, E_SCAN = 8, E_MOVED = 10, E_MOTION = 11,
        E_GONE = 100 };                  /* (ours: the window is no more) */
 
 /* an event of a window of displayd's, as its thread passes it on */
@@ -42,6 +42,7 @@ void in_motion(int x, int y, int dx, int dy);   /* (place, distance) */
 void in_buttons(int now);
 int in_buttons_now(void);
 int in_grabbed(void);                   /* a program holds the pointer */
+int in_confined(void);                  /* and keeps it in a window of its own */
 void in_wheel(int notches);
 void in_key(int scan);
 void in_release_all(void);
