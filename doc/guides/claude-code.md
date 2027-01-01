@@ -1,8 +1,8 @@
 # Claude Code on MyNOS
 
-**What you get:** Anthropic's Claude Code, its official Linux build unmodified, started on MyNOS x86-64, with
-bash and BusyBox for its Bash tool. Today `claude --version` runs; `claude -p` and the full screen in the
-Terminal are the next steps (mynos-n1kt.5), not yet tried: they need your own account.
+**What you get:** Anthropic's Claude Code, its official Linux build unmodified, on MyNOS x86-64: `claude -p`
+answering, and its full screen in MyNOS's Terminal (the logo, the prompt, the answers), with your own account;
+bash and BusyBox for its Bash tool.
 
 **What you need:**
 
@@ -55,14 +55,38 @@ $ scp package/claude user@MYNOS:/home/user/claude
 
 (`scp` reaches MyNOS through the package `nettools`' sshd; or copy the file onto MyNOS's disk by any other way.)
 
-## 4. Starting it
+## 4. Telling it where it is
+
+Claude Code is a Linux program, and it says "linux" for its platform: it takes the machine for Linux. Copy
+[claude-code.CLAUDE.md](claude-code.CLAUDE.md) to `/home/user/.claude/CLAUDE.md`, the memory it reads at
+every start: it is told it runs on MyNOS, what the shell and the packages are, and what to do with a call
+MyNOS has not yet.
+
+## 5. Starting it
+
+Your account: on your PC, `claude setup-token` (after a login in its browser) gives a token for your
+subscription; keep it in a file only you can read on MyNOS (here `/home/user/.tk`), and give it to Claude
+Code as `CLAUDE_CODE_OAUTH_TOKEN`. An API key works too, as `ANTHROPIC_API_KEY`.
 
 <!-- not run -->
 ```
 mynos:/home/user$ export DISABLE_AUTOUPDATER=1
 mynos:/home/user$ /home/user/claude --version
 2.1.358 (Claude Code)
+mynos:/home/user$ bash -c 'CLAUDE_CODE_OAUTH_TOKEN=$(< .tk) ./claude -p "Say hello"'
 ```
+
+The full screen: open a Terminal (the MyNOS menu, or the Welcome window's button) and start it there
+without `-p`:
+
+<!-- not run -->
+```
+mynos:/home/user$ bash -c 'CLAUDE_CODE_OAUTH_TOKEN=$(< .tk) exec ./claude'
+```
+
+Its first start asks a text style, shows its security notes and asks whether to trust the folder.
+The Terminal is a VT100 with xterm's colours (`TERM=xterm-256color`): Claude Code's screen comes out as on
+Linux. The console, in text mode, has no Unicode: use the Terminal.
 
 `DISABLE_AUTOUPDATER=1`: the updater would fetch and put another binary in this one's place; update it by
 hand as in part 3.
@@ -74,4 +98,9 @@ hand as in part 3.
 - `tar -z` says "write error: Broken pipe": bash did not read `.bashrc` (no `gzip` in its `PATH`), or
   BusyBox is not installed; `ls /home/user/.claude/busybox-bin` should list some 380 commands.
 - A line "Linux syscall N not implemented": a call of Linux's that MyNOS has not yet; the program goes on
-  with ENOSYS. Say which (a bead), with the program.
+  with ENOSYS. Say which (a bead), with the program. Claude Code makes two at its start (294 inotify_init1,
+  327 preadv2) and does without them.
+- "Not logged in · Please run /login": the token did not reach it (`$(< .tk)` in bash; MyNOS has no `cat`
+  outside its own sh).
+- Its Bash tool says "tar: command not found" (or another BusyBox command): its shell has not got the
+  BusyBox folder in its PATH yet (mynos-n1kt.4, open); `busybox tar` works meanwhile.
