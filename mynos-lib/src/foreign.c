@@ -115,9 +115,10 @@ static long statx_(int dirfd, const char * path, int flags, struct lx_statx * x)
 {
   struct stat st;
   int r;
-  if (!path || !x) return -EFAULT;
+  if (!x || (!path && !(flags & AT_EMPTY_PATH))) return -EFAULT;
   flags &= ~0x6000;                          /* (AT_STATX_SYNC_*: nothing to sync here) */
-  if ((flags & AT_EMPTY_PATH) && !path[0]) r = fstat(dirfd, &st);
+  /* (the descriptor's own: an empty path, or none, as Linux 6.11 allows) */
+  if ((flags & AT_EMPTY_PATH) && (!path || !path[0])) r = fstat(dirfd, &st);
   else r = fstatat(dirfd, path, &st, flags & ~AT_EMPTY_PATH);
   if (r < 0) return -(long)errno;
   memset(x, 0, sizeof *x);
@@ -203,8 +204,9 @@ long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f
   /* (the call as it starts too: one that never returns is seen) */
   if (tracing) {
     char m[128];
-    int k = n == SYS_openat || n == SYS_openat2 || n == SYS_statx || n == SYS_newfstatat
-      ? snprintf(m, sizeof m, "foreign: %ld(%#lx, \"%.60s\", %#lx, %#lx) ...\n", n, a, (const char *)b, c, d)
+    /* (statx's path may be none: AT_EMPTY_PATH with NULL, Linux 6.11) */
+    int k = n == SYS_openat || n == SYS_openat2 || n == SYS_statx || n == SYS_newfstatat || n == SYS_mkdirat
+      ? snprintf(m, sizeof m, "foreign: %ld(%#lx, \"%.60s\", %#lx, %#lx) ...\n", n, a, b ? (const char *)b : "(none)", c, d)
       : snprintf(m, sizeof m, "foreign: %ld(%#lx, %#lx, %#lx, %#lx) ...\n", n, a, b, c, d);
     write(2, m, (size_t)k);
   }
