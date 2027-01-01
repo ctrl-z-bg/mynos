@@ -12,7 +12,7 @@ LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink
 
-all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness compat32
+all: smp kcount thtop heap clock argrace ipchigh gsbase thsig sigflood lateness compat32
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
@@ -63,4 +63,4 @@ smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/pri
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
 clean:
-	rm -f *~ *.o *.cm[io] smp kcount heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte
+	rm -f *~ *.o *.cm[io] smp kcount thtop heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte
