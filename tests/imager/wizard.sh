@@ -159,8 +159,8 @@ check "its /etc: the name, the first user, sshd, the installed marker, ahciwrite
     '[ "$(mt mtype -i "$D" ::/etc/ipc/name)" = "$NAME" ] && [ "$(mt mtype -i "$D" ::/etc/firstuser)" = "$USER_" ] &&
      [ "$(mt mtype -i "$D" ::/etc/services)" = "on sshd" ] && [ "$(mt mtype -i "$D" ::/etc/installed)" = ahci0 ] &&
      [ "$(mt mtype -i "$D" ::/etc/drivers/ahciwrite)" = "$SATA" ]'
-check "the password: bcrypt's hash in /etc/secrets/users, nowhere in clear" \
-    'mt mtype -i "$D" ::/etc/secrets/users | grep -q "^$USER_ \$2b\$10\$" && ! head -c 700M "$T/disk.img" | grep -q -a "$PASS"'
+check "the password: bcrypt's hash in /etc/secrets/users" 'mt mtype -i "$D" ::/etc/secrets/users | grep -q "^$USER_ [$]2b[$]10[$]"'
+check "the password: nowhere on the disk in clear" '! head -c 700M "$T/disk.img" | grep -q -a "$PASS"'
 
 # ---- 4. the disk alone, its user in with the password typed
 boot ""
