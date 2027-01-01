@@ -18,6 +18,8 @@
 # at a time.
 #
 # Usage: tests/imager/wizard.sh
+#   SHOTS=DIR: each page of the window saved there as a picture (NN-page.png),
+#   the welcome window's screen too
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -112,6 +114,17 @@ print(sum(1 for x in range(ox, ox + 600) for y in range(oy + y0, oy + 470)
           if all(abs(a - b) < 8 for a, b in zip(px[x, y], want))))
 PY
 }
+# the window's picture in $SHOTS, if asked: its title bar to its bottom
+snap() {   # NAME
+    [ -n "${SHOTS:-}" ] || return 0
+    mkdir -p "$SHOTS"; vnc shot "$T/snap.png" >/dev/null 2>&1 || return 0
+    python3 - "$T/snap.png" "$ox" "$oy" "$SHOTS/$1.png" <<'PY'
+import sys
+from PIL import Image
+ox, oy = int(sys.argv[2]), int(sys.argv[3])
+Image.open(sys.argv[1]).crop((ox - 1, oy - 23, ox + 601, oy + 471)).save(sys.argv[4])
+PY
+}
 at() { echo "$((ox + $1)) $((oy + $2))"; }   # a point of the window
 next() { vnc click $(at 534 441) sleep "${1:-2}" >/dev/null; }
 
@@ -123,17 +136,25 @@ sshbg gui; sleep 25
 sshbg vncd -a 127.0.0.1; sleep 4
 # shellcheck disable=SC2086
 ssh -N -L $vport:127.0.0.1:5900 $sshopts user@127.0.0.1 < /dev/null > "$T/tunnel" 2>&1 & bg="$bg $!"; sleep 4
+[ -n "${SHOTS:-}" ] && { mkdir -p "$SHOTS"; vnc shot "$SHOTS/00-welcome.png" >/dev/null 2>&1; }
 sshbg imager install; sleep 6
 check "the window opens" 'find_window' || { vnc shot "$T/fail.png"; exit 1; }
+snap 01-start
 next 1                                                # Start
 vnc key bs key bs key bs key bs key bs type "$NAME" >/dev/null
+snap 02-keyboard-name
 next                                                  # the network
+snap 03-network
 next 1                                                # the user
 vnc type "$USER_" key tab type "$PASS" key tab type "$PASS" sleep 1 >/dev/null
+snap 04-user
 next 4                                                # packages and services
-vnc click $(at 260 105) sleep 1 >/dev/null            # sshd
+vnc click $(at 260 113) sleep 1 >/dev/null            # sshd
+snap 05-services-packages
 next 8                                                # the disk (one: chosen)
+snap 06-disk
 next 40                                               # the summary, its plan
+snap 07-summary-refused
 reds=$(count 300 B03020)
 check "the summary without ahciwrite: why it is not written ($reds red pixels), the disk as it was" \
     '[ "$reds" -gt 100 ] && [ "$(sha "$T/disk.img")" = "$before" ]' || cp "$T/shot.png" "$T/refused.png"
@@ -143,11 +164,15 @@ check "ahciwrite written on the stick" 'sshin "echo $SATA > /etc/drivers/ahciwri
 vnc click $(at 50 441) sleep 2 >/dev/null              # Back
 next 40                                               # the summary again, its plan
 vnc click $(at 240 369) sleep 1 >/dev/null            # Erase everything...
+snap 08-summary
 vnc click $(at 509 441) sleep 5 >/dev/null            # Erase and install
-t0=$(date +%s) greens=0
+t0=$(date +%s) greens=0 snapped=
 while [ $(( $(date +%s) - t0 )) -lt 1200 ]; do
-    greens=$(count 300 2E7D32); [ "$greens" -gt 100 ] && break; sleep 10
+    greens=$(count 300 2E7D32); [ "$greens" -gt 100 ] && break
+    [ -z "$snapped" ] && [ $(( $(date +%s) - t0 )) -gt 40 ] && { snap 09-installing; snapped=1; }
+    sleep 10
 done
+snap 10-installed
 echo "      (the install: $(( $(date +%s) - t0 )) s)"
 check "the window says it is installed ($greens green pixels)" '[ "$greens" -gt 100 ]' || cp "$T/shot.png" "$T/install.png"
 sshin shutdown >/dev/null 2>&1; sleep 15; stop

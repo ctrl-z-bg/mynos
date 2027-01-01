@@ -6191,3 +6191,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-01** — x86-64: up to 16 processors (8 before) and, under UEFI, up to 128 GB of RAM (13.6 before), ordinary pages from
   above 4 GB first so that devices of 32-bit DMA keep room (mynos-cdeq; measures in decisions/smp.md). Tried in QEMU with 48 GB
   (`tests/smp/bigpc.sh`), not on a real PC.
+- **2027-01-01** — `gputop` (mynos-64qu): is the GPU working, and for which programs; utils 1.8 published for MyNOS 2.1 (mynos-packages
+  395a64f, from next a96ab31f). The engines' busy time needs a system from a96ab31f on; an older one's services say they do not tell it.

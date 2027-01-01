@@ -21,7 +21,9 @@ HEVC = hevcd.o pihevc.o hevcparse.o decode1srv.o
 hevcd: $(HEVC) ../../mynos-lib/lib/libmynos.a
 	$(CC) $(HEVC) -o $@ -lpthread $(LDFLAGS)
 
-$(HEVC): pihevc.h ../media/hevcparse.h ../media/decode1.h
+$(HEVC): pihevc.h ../media/hevcparse.h ../media/decode1.h ../gpud/usage.h
+
+vchiqd.o: ../gpud/usage.h
 
 %.o: ../media/%.c Makefile
 	$(CC) $(CFLAGS) -c $< -o $@

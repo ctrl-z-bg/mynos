@@ -327,6 +327,9 @@ picture. displayd's cannot be moved, so while the pointer is hidden X's is
 apart from it: it goes from where the program put it as far as the mouse
 goes, until the pointer is seen again or is over another window. And XInput 2's
 raw events carry the distance, as the mouse's axes say (relative); they
-carried the place, which SDL took for a distance. Left: displayd's pointer
-stops at the screen's edge, and the turning with it (mynos-ep9e: displayd
-lets a program hold the pointer).
+carried the place, which SDL took for a distance. And past the screen's
+edge (mynos-ep9e): while such a program's window has the keys, displayd
+holds the pointer for it (gui.md, "The pointer held") and tells how far the
+mouse goes. Asked when the program moves the hidden pointer, or hides it and
+keeps it in its window (a grab confined); let go when the pointer is seen
+again.

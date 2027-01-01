@@ -66,7 +66,7 @@ static const char * t_open(void * c, const struct d1_stream * s, size_t * slot_b
   h = s->height > 0 ? s->height : 1088;
   if (w > 4096 || h > 2304) return "too large";
   vcodec_hw(0);                                  /* (its own decoder: openh264, never decode/1) */
-  if (!(dec = vdec_open(VCODEC_H264, NULL, 0, w, h, 1, &err))) return err ? err : "no decoder";
+  if (!(dec = vdec_open(VCODEC_H264, NULL, 0, w, h, 1, 0, &err))) return err ? err : "no decoder";
   vdec_annexb(dec);
   layout = nv12 && (s->layouts & 1 << D1_NV12) ? D1_NV12 : D1_I420;
   *lay = layout;

@@ -676,12 +676,13 @@ static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
 
 /* ---- windows, events ---- */
 
-enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN, EV_ANIM_END, EV_MOVED };
+enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN, EV_ANIM_END, EV_MOVED,
+       EV_MOTION };
 
 struct event {
   int kind;
   char text[32];                       /* EV_KEY, EV_KEY_UP */
-  int x, y, buttons;                   /* EV_MOUSE, EV_RESIZE's size, EV_MOVED's place; x: EV_FOCUS's bool,
+  int x, y, buttons;                   /* EV_MOUSE, EV_MOTION's distance, EV_RESIZE's size, EV_MOVED's place; x: EV_FOCUS's bool,
                                           EV_SCAN's scan code */
 };
 
@@ -888,6 +889,15 @@ static int layer_clip(const struct dlayer * l, const struct window * w, int * x0
 static int order[MAXWIN], norder = 0;  /* bottom to top */
 static int next_id = 1;
 static int focus = -1;                 /* a window's slot */
+/* the window that holds the pointer (hold_pointer, mynos-ep9e: a game that
+   looks round with the mouse): the arrow not drawn, staying where it is, the
+   window told how far the mouse goes. Only the one with the keys: whatever
+   takes them lets the pointer go (let_go), and the program, told of the
+   focus, asks again when it has them back. -1: none */
+static int holder = -1;
+static int holding(void);
+static void let_go(void);
+static void set_focus(int slot);
 static int active = 0;                 /* the graphical session */
 static int px = 512, py = 384, pbuttons = 0;
 static int dragging = -1, drag_dx, drag_dy;
@@ -1047,6 +1057,7 @@ static const char * pointer_shapes[][18] = {
     "                ", "                " },
 };
 #define NPOINTERS 4                      /* those a window may ask for */
+#define POINTER_NONE 3
 #define POINTER_RESIZE 4
 #define PW 16
 #define PH 18
@@ -3645,6 +3656,7 @@ static struct pimage * pointer_now(void)
         }
       shapes[i] = p;
     }
+  if (holding()) return shapes[POINTER_NONE];
   if (resizing >= 0) return shapes[POINTER_RESIZE];
   i = pointer_over(px, py);
   if (i >= 0 && !menu_open) {
@@ -4293,7 +4305,7 @@ static void reply_event_for(int ch, int id, const struct event * e)
   wire_put_int(&w, e->kind);
   switch (e->kind) {
   case EV_KEY: case EV_KEY_UP: wire_put_cstring(&w, e->text); break;
-  case EV_MOUSE:
+  case EV_MOUSE: case EV_MOTION:
     wire_put_int(&w, e->x);
     wire_put_int(&w, e->y);
     wire_put_int(&w, e->buttons);
@@ -4340,12 +4352,16 @@ static void post(struct window * w, const struct event * e)
     struct event * last = &w->q[(w->qh + w->qn - 1) % MAXEV];
     if (last->kind == EV_MOUSE && last->buttons == e->buttons) { *last = *e; return; }
   }
+  if (e->kind == EV_MOTION && w->qn > 0) {  /* distances: added, none lost */
+    struct event * last = &w->q[(w->qh + w->qn - 1) % MAXEV];
+    if (last->kind == EV_MOTION && last->buttons == e->buttons) { last->x += e->x; last->y += e->y; return; }
+  }
   if (e->kind == EV_MOVED && w->qn > 0 && w->q[(w->qh + w->qn - 1) % MAXEV].kind == EV_MOVED) {
     w->q[(w->qh + w->qn - 1) % MAXEV] = *e;
     return;
   }
   if (w->qn == MAXEV) {                /* full: a key or a click lost */
-    if (e->kind == EV_MOUSE) return;
+    if (e->kind == EV_MOUSE || e->kind == EV_MOTION) return;
     w->qh = (w->qh + 1) % MAXEV;
     w->qn--;
   }
@@ -5088,6 +5104,12 @@ static int deliver_key(const unsigned char * k, int len)
     cycle_focus(k[4] == '4');
     return 0;
   }
+  /* Ctrl-Alt-Esc (consoled's ESC [ 27 ; 7 u): the keys, and the pointer,
+     taken from the window, until a click gives them back (mynos-ep9e) */
+  if (len == 7 && !memcmp(k, "\033[27;7u", 7)) {
+    set_focus(-1);
+    return 0;
+  }
   if (len == 8 && (!memcmp(k, "\033[9;3:3u", 8) || !memcmp(k, "\033[9;4:3u", 8))) return 0;
   /* Print Screen (consoled's CSI 57361 u): the screen as a PNG in
      /home/user, by the screenshot program (a viewer of display/1) */
@@ -5202,6 +5224,7 @@ static void set_focus(int slot)
   if (slot >= 0 && win[slot].popup) return;   /* (the keys stay where they are) */
   if (slot >= 0 && cur_desk >= MAXDESKS && win[slot].desk != cur_desk) return;   /* (another user's at the screen) */
   focus = slot;                        /* first: the old one is drawn without */
+  let_go();
   if (old >= 0 && win[old].used) {
     post_kind(&win[old], EV_FOCUS, 0);
     compose_window(&win[old]);
@@ -5277,6 +5300,7 @@ static void desk_show(int n)
     for (f = -1, i = norder - 1; i >= 0 && f < 0; i--) if (win[order[i]].used && win[order[i]].shown && !win[order[i]].popup) f = order[i];
   if (focus >= 0 && win[focus].used) post_kind(&win[focus], EV_FOCUS, 0);
   focus = -1;
+  let_go();
   if (f >= 0) set_focus(f);
   compose(0, 0, W, H);
   BAR_CHANGED();
@@ -5300,6 +5324,7 @@ static int desk_move(int slot, int n)
   if (focus == slot) focus = -1;
   w->desk = n;
   w->shown = 0;
+  if (focus < 0) let_go();
   desk_focus[n] = slot;
   return desk_switch(n);
 }
@@ -5363,6 +5388,7 @@ static void remove_window(int slot)
   }
   if (focus == slot) {
     focus = -1;
+    let_go();
     for (i = norder - 1; i >= 0; i--)
       if (win[order[i]].used && !win[order[i]].popup && (win[order[i]].shown || !win[order[i]].drawn)) { set_focus(order[i]); break; }
   }
@@ -6030,10 +6056,58 @@ static void mouse_outside(int x, int y, int buttons, int changed)
   mouse_tell(outside, x, y, buttons);
 }
 
+/* the holder has the pointer: not while the user does something with it that
+   began before (a window dragged, a menu open), nor at the gate */
+static int holding(void)
+{
+  return holder >= 0 && active && !lock_due && cur_desk < MAXDESKS && dragging < 0 && resizing < 0 &&
+    closing < 0 && !volume_drag && !menu_open && !volume_open && !net_open && bat_open != 1;
+}
+
+static void let_go(void)
+{
+  if (holder < 0) return;
+  holder = -1;
+  pointer_redraw();
+}
+
+/* the mouse gone dx, dy, the pointer held: as far as it goes, in its own
+   counts (no edge of the screen, no zoom) */
+static void pointer_held(int dx, int dy, int buttons)
+{
+  struct event e;
+  if (!dx && !dy && buttons == pbuttons) return;
+  input_seen();
+  pbuttons = buttons;
+  if (!buttons) held = outside = -1;     /* (pressed before it was held) */
+  memset(&e, 0, sizeof e);
+  e.kind = EV_MOTION;
+  e.x = dx; e.y = dy; e.buttons = buttons;
+  post(&win[holder], &e);
+}
+
+/* a mouse that says where it is (vmmouse's, a tablet's, a viewer's), last:
+   held, the distance from there, which ends at the screen's edge */
+static int abs_x = 512, abs_y = 384;
+
 static void pointer_move(int x, int y, int buttons);
 static void pointer_to(int x, int y, int buttons)
 {
-  pointer_move(x, y, buttons);
+  if (holding()) {
+    pointer_held(x - abs_x, y - abs_y, buttons);
+    abs_x = x; abs_y = y;
+  } else {
+    pointer_move(x, y, buttons);
+    abs_x = px; abs_y = py;
+  }
+  settle();
+}
+
+/* one that says how far it went */
+static void pointer_by(int dx, int dy, int buttons)
+{
+  if (!holding()) { pointer_to(px + dx, py + dy, buttons); return; }
+  pointer_held(dx, dy, buttons);
   settle();
 }
 
@@ -6058,6 +6132,7 @@ static void pointer_move(int x, int y, int buttons)
   if (fullscreen >= 0 && win[fullscreen].used) {   /* all to that window */
     struct event e;
     int q, fox, foy;
+    if ((changed & buttons) && cur_desk < MAXDESKS) set_focus(fullscreen);   /* (taken by Ctrl-Alt-Esc) */
     if (mouse_route(x, y, buttons, changed)) {
       if (win[fullscreen].pimg) pointer_redraw();
       return;
@@ -6263,7 +6338,7 @@ static void wheel(int dz)
   int slot;
   if (!active || dz == 0) return;
   input_seen();
-  if (volume_level >= 0 && ((py < TOP && px >= VOL_X && px < VOL_X + VOL_W) ||
+  if (!holding() && volume_level >= 0 && ((py < TOP && px >= VOL_X && px < VOL_X + VOL_W) ||
       (volume_open && px >= VP_X && px < VP_X + VP_W && py < TOP + VP_H))) {
     int mic = volume_open && py >= TOP && mic_level >= 0 && px >= VP_X + VP_W / 2;
     int v = (mic ? mic_level : volume_level) - 5 * dz, got;
@@ -6274,7 +6349,7 @@ static void wheel(int dz)
     VOLUME_CHANGED();
     return;
   }
-  slot = pointer_over(px, py);
+  slot = holding() ? holder : pointer_over(px, py);
   if (slot >= 0) {
     struct event e;
     memset(&e, 0, sizeof e);
@@ -6369,7 +6444,7 @@ static unsigned long vev_phys;
 static void * vptr_thread(void * arg)
 {
   int sem = IDX(arg), id;
-  int x = px, y = py, b = pbuttons, dz = 0;
+  int x = px, y = py, dx = 0, dy = 0, b = pbuttons, dz = 0;
   for (;;) {
     while ((id = virtq_get(&vptr_q, NULL)) >= 0) {
       struct vev e = vev[id];
@@ -6378,17 +6453,18 @@ static void * vptr_thread(void * arg)
       if (e.type == VEV_ABS && e.code < 2) {
         int v = (int)((long long)e.value * (e.code ? H : W) / (vptr_max[e.code] + 1));
         if (e.code) y = v; else x = v;
-      } else if (e.type == VEV_REL && e.code == REL_X) x += (int)e.value;
-      else if (e.type == VEV_REL && e.code == REL_Y) y += (int)e.value;
+      } else if (e.type == VEV_REL && e.code == REL_X) dx += (int)e.value;
+      else if (e.type == VEV_REL && e.code == REL_Y) dy += (int)e.value;
       else if (e.type == VEV_REL && e.code == REL_WHEEL) dz += (int)e.value;
       else if (e.type == VEV_KEY && e.code >= BTN_LEFT && e.code <= BTN_MIDDLE) {
         int bit = e.code == BTN_LEFT ? 1 : e.code == BTN_RIGHT ? 2 : 4;
         b = e.value ? (b | bit) : (b & ~bit);
       } else if (e.type == VEV_SYN) {   /* a report is whole */
         pthread_mutex_lock(&lock);
-        pointer_to(x, y, b);
+        if (vptr_absolute) pointer_to(x, y, b);
+        else pointer_by(dx, dy, b);
         if (dz) wheel(-dz);
-        x = px; y = py; dz = 0;
+        x = abs_x; y = abs_y; dx = dy = dz = 0;
         pthread_mutex_unlock(&lock);
       }
     }
@@ -6485,7 +6561,7 @@ static void * mouse_thread(void * arg)
       {
 	int dx = pkt[1] - ((pkt[0] & 0x10) ? 256 : 0);
 	int dy = pkt[2] - ((pkt[0] & 0x20) ? 256 : 0);
-	pointer_to(px + dx, py - dy, pkt[0] & 7);
+	pointer_by(dx, -dy, pkt[0] & 7);
 	if (packet == 4) wheel((signed char)pkt[3]);
       }
     }
@@ -6546,7 +6622,7 @@ static void * pointer_service(void * arg)
         wire_reply_error(&w, "denied: a mouse's driver only (the io privilege)");
       else {
         pthread_mutex_lock(&lock);
-        pointer_to(px + (int)dx, py + (int)dy, (int)buttons & 7);
+        pointer_by((int)dx, (int)dy, (int)buttons & 7);
         if (wz) wheel(-(int)wz);           /* (wheel() takes the PS/2 mouse's sign) */
         pthread_mutex_unlock(&lock);
         wire_reply_ok(&w);
@@ -6794,7 +6870,7 @@ static const wire_request_doc requests[] = {
     "A part of the window's pixels changed: it is shown again." },
   { 0, "next_event", "(window:I,timeout_ms:I)",
     "V(0:key=S,1:mouse=(x:I,y:I,buttons:I),2:close=U,3:tick=U,4:focus=B,5:wheel=I,"
-    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I),10:moved=(x:I,y:I))",
+    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I),10:moved=(x:I,y:I),11:motion=(dx:I,dy:I,buttons:I))",
     "The window's next event: keys (UTF-8, VT100 sequences for the others) and their "
     "releases (key_up: the same text), the "
     "mouse in the window (buttons: 1 left, 2 right, 4 middle), close, focus, the "
@@ -7016,7 +7092,7 @@ static const wire_request_doc requests[] = {
     "screen (its menu's Switch user): the gate at once." },
   { 0, "next_events", "(windows:L<I>,timeout_ms:I)",
     "(window:I,event:V(0:key=S,1:mouse=(x:I,y:I,buttons:I),2:close=U,3:tick=U,4:focus=B,5:wheel=I,"
-    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I),10:moved=(x:I,y:I)))",
+    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I),10:moved=(x:I,y:I),11:motion=(dx:I,dy:I,buttons:I)))",
     "next_event over several of the caller's windows (1 to 16), the first's queue first: whose "
     "event it is, and the event. A program with a second window (Gui's) waits on them all." },
   { 1, "physical", "U", "(width_mm:I,height_mm:I)",
@@ -7027,6 +7103,11 @@ static const wire_request_doc requests[] = {
     "Keep a window just above another of the caller's (over; 0: no more): raised with it, never "
     "under it; still focused, moved and closed as any (a tool window: an effect's controls above "
     "the program playing)." },
+  { 0, "hold_pointer", "(window:I,on:B)", "U",
+    "Hold the pointer for a window, the one with the keys (a game that looks round with the "
+    "mouse): no arrow, and motion events, how far the mouse went, with no edge, in place of "
+    "mouse's. Let go by on false, and whenever the window loses the keys (its focus event "
+    "says so: ask again when they are back); Ctrl-Alt-Esc takes them." },
 };
 
 static void describe(int ch)
@@ -8675,6 +8756,18 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->above = up;
     popups_up();
     compose_window(w);
+    break;
+  }
+  case 69: {                                       /* hold_pointer (mynos-ep9e) */
+    int wid = wire_get_int(&r), on = wire_get_bool(&r), slot;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    slot = (int)(w - win);
+    if (on && slot != focus) { reply_error(ch, "the window has not the keys"); return; }
+    reply_unit(ch);
+    if (!on) { if (holder == slot) let_go(); break; }
+    holder = slot;
+    pointer_redraw();
     break;
   }
   case 67: {                                       /* physical (mynos-qmih) */

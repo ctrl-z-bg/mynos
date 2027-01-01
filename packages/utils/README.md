@@ -21,6 +21,7 @@ standard input, so they work in pipes (`ls /home/user | sort -r | head -3`).
 | `tree [-ad] [-L N] [DIR...]` | directories as a tree |
 | `top [-b] [-n N] [-d SECS]` | the processes, the busiest first: CPU %, memory, threads, page faults a second, and the processors' load (all of them, then each one's: `CPU0 12%  CPU1 3% ...`) and the memory in use; again every SECS seconds (1) until `q`, or `-b` N tables (1) one after the other |
 | `htop [-d SECS] [-s cpu\|mem\|pid\|threads\|name] [-t]` | top in a whole screen you move around in: each processor's load and the memory as bars, the processes with their parent and the services they serve; arrows and pages move, `P` `M` `N` `T` sort, `t` the tree, `/` searches, `\` filters, `k` ends the selected process, `h` the help, `q` quits |
+| `gputop [-b] [-n N] [-d SECS]` | is the GPU working, and for which programs: each engine (3D, the video decoders, copies) with its state and how busy it is, the programs that use it, what for, their share, drawings or pictures a second, those lost, memory; and the programs refused lately, with the reason. Again every SECS seconds (1) until `q`, `-b` as `top`'s. `-`: not known (a Pi 4's H.264 decoder does not say how busy it is) |
 
 `grep`'s patterns are OCaml's `Str` regular expressions, written as in
 Emacs: `.` `*` `+` `?` `[...]` `^` `$`, `\|` between alternatives,

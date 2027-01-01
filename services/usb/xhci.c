@@ -35,6 +35,7 @@
  */
 
 #include <string.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -256,6 +257,7 @@ struct xdev {
   unsigned char * buf[32];            /* an interrupt endpoint's: its report */
   unsigned long buf_bus[32];
   int len[32];                        /* its transfer's bytes */
+  int unhurried[32];                  /* waits to begin asleep: the last one saw nothing soon */
 };
 
 static struct xdev xdevs[MAXX];
@@ -395,6 +397,30 @@ static int configure(struct xdev * x)
   return command(x->in_bus, 0, TRB_TYPE(T_CONFIGURE_EP) | (unsigned int)x->slot << 24, NULL);
 }
 
+static long long now_us(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
+
+/* an event within SOON_US, looked for without sleeping: 1. A sleep of 1 ms
+   is one or two ticks, and a stick answers 4 KB in half a millisecond: a
+   read, three transfers (its command, data, status), took 10 ms, not 1
+   (mynos-e8c3's ASUS: 1.5 MB/s where Linux reads 17). An endpoint that had
+   nothing soon (a network adapter's IN, read until a frame comes) is
+   waited for asleep the next 8 times: no processor kept busy for it */
+#define SOON_US 2000
+static int soon(struct xdev * x, int dci, struct event * e)
+{
+  long long end;
+  if (x->unhurried[dci] > 0) { x->unhurried[dci]--; return 0; }
+  for (end = now_us() + SOON_US; now_us() < end; sched_yield())
+    if (next_event(e)) return 1;
+  x->unhurried[dci] = 8;
+  return 0;
+}
+
 /* the completion of a transfer on dev's endpoint [dci] (the last TRB:
    [at]) within [limit] ms: its completion code, -1 if none came */
 static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residue, int limit)
@@ -402,7 +428,7 @@ static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residu
   int ms;
   struct event e;
   for (ms = 0; ; ) {
-    if (!next_event(&e)) {
+    if (!next_event(&e) && !(ms == 0 && soon(X(d), dci, &e))) {
       if (ms++ >= limit) break;                    /* (a last look after the last sleep) */
       mynos_sleep(1000);
       continue;

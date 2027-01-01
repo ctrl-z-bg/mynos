@@ -782,6 +782,31 @@ settings; 5.9 and 12.5 with every effect and shadows of 1024
 buffers over 16 MB: made since mynos-9t3u, 6.1 on the HD 4000, 167 MB of the
 GPU's memory.
 
+## gputop: is it working, and for whom (mynos-64qu)
+
+Mesa draws with the processor when the GPU refuses a program: a picture, no
+error, slow. The owner (2027-01-01): no notices, they would be intrusive; a
+`top` for the GPU, looked at when wanted. And a GPU feature is on by default as
+soon as it works: the switches only turn it off.
+
+- **The services say it, the command shows it.** Each service that owns an
+  engine answers the same question, `usage` (`services/gpud/usage.h`): its
+  engines (works, off, does not work, not used yet; the time at work so far),
+  the processes that have one open, those refused lately and why. gpu/1's
+  request 8 (gpud: 3D, copies), decode/1's 9 (the video decoders: gpud's,
+  vchiqd, hevcd). `gputop` (package utils) adds them up and knows no hardware:
+  a new GPU's backend is there without a change to it.
+- **Times that only grow**, no rates: whoever asks makes the share from two
+  answers, so two gputops do not disturb each other and nobody asking costs
+  nothing but two clock readings a job.
+- **Busy** is the time a job is in the engine, as gpud waits for it: on the
+  V3D a drawing's two halves with the emptying of the caches, on Intel a
+  batch. A Pi 4's H.264 decoder is its firmware's: not known, shown `-`.
+- **For whom:** mediad decodes for others, so decode/1's `open` has one more
+  field, the process it is for. Only shown, never trusted.
+- **Not seen:** a program that never asks for the GPU (no OpenGL, or a Mesa
+  that has no driver for it). Refusals are those of the services.
+
 ## Licences
 
 The V3D backend: the registers and the order of things from Linux's v3d

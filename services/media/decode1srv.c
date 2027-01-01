@@ -28,6 +28,7 @@
 #include <mynos_registry.h>
 #include <mynos_wire.h>
 #include "decode1.h"
+#include "../gpud/usage.h"
 
 enum { FREE, BACKEND, QUEUED, CLIENT };
 
@@ -46,6 +47,8 @@ static struct {
   int qh, qn;
   int held;                                /* the client's slot, or -1 */
   long long packets, pictures, send_us, t0;
+  int pid, whom;                           /* the client, the one it decodes for (0: itself) */
+  long long busy0;                         /* the hardware's time at work at its open */
   char codec[16];
   int w, h;
 } S;
@@ -135,9 +138,9 @@ static void reply_error(int ch, const char * e)
 }
 
 static const wire_request_doc docs[] = {
-  { 0, "open", "(width:I,height:I,codec:S,profile:I,level:I,layouts:I)", "(slot_bytes:I,layout:I,slots:I,name:S)",
+  { 0, "open", "(width:I,height:I,codec:S,profile:I,level:I,layouts:I,for:I)", "(slot_bytes:I,layout:I,slots:I,name:S)",
     "A session (one at a time) for a stream: its size (0: not known), codec (h264), profile_idc and level_idc, the "
-    "layouts the client takes (bit 0 I420, bit 1 NV12). A slot's bytes, its pictures' layout, the slots wanted, "
+    "layouts the client takes (bit 0 I420, bit 1 NV12), the process it decodes for (0: itself). A slot's bytes, its pictures' layout, the slots wanted, "
     "the decoder's name; an error: decode it otherwise." },
   { 0, "ring", "(slots:I)", "U",
     "The ring of 2 to 8 picture slots, slots * slot_bytes: the next message on the channel, shared (MYNOS_IPC_SHARED)." },
@@ -152,6 +155,7 @@ static const wire_request_doc docs[] = {
   { 1, "caps", "U", "(name:S,codecs:S,max_width:I,max_height:I,profiles:I,layouts:I)",
     "What the decoder takes (profiles: bit 0 baseline, 1 main, 2 high; layouts: bit 0 I420, 1 NV12)." },
   { 0, "quit", "U", "U", "The service ends, its hardware given back (not while a session is open)." },
+  { 1, "usage", "U", USAGE_SHAPE, USAGE_DOC },
 };
 
 static void describe(int ch)
@@ -162,6 +166,29 @@ static void describe(int ch)
            S.be->name);
   wire_writer_init(&w);
   wire_reply_description(&w, D1_SERVICE, summary, docs, (int)(sizeof docs / sizeof docs[0]));
+  reply(ch, &w);
+}
+
+/* (the listening thread's: a session goes on meanwhile) */
+static void usage_answer(int ch)
+{
+  const struct d1_backend * be = S.be;
+  int state = be->state ? be->state(S.cookie) : USAGE_WORKS, hevc = !strcmp(be->codecs, "hevc");
+  long long busy = be->busy ? be->busy(S.cookie) : -1;
+  wire_writer w;
+  wire_writer_init(&w);
+  usage_begin(&w, be->name);
+  wire_put_int(&w, 1);
+  usage_engine(&w, hevc ? "HEVC video" : "H.264 video", state, "", busy);
+  pthread_mutex_lock(&lock);
+  wire_put_int(&w, S.on);
+  if (S.on) {
+    char what[48];
+    snprintf(what, sizeof what, "%s %dx%d", hevc ? "HEVC" : "H.264", S.w, S.h);
+    usage_user(&w, S.pid, S.whom, 0, what, busy < 0 ? -1 : busy - S.busy0, S.pictures, 0, (long long)S.slot_bytes * S.slots);
+  }
+  pthread_mutex_unlock(&lock);
+  usage_refusals(&w);
   reply(ch, &w);
 }
 
@@ -178,7 +205,9 @@ static void finish(void)
   mynos_log("decode/1 (%s): a session's end, %s %dx%d: %lld packets, %lld pictures in %lld ms; %lld ms sending "
             "(%.2f ms a packet)\n", S.be->name, S.codec, S.w, S.h, S.packets, S.pictures, (d1_now_us() - S.t0) / 1000,
             S.send_us / 1000, S.packets ? S.send_us / 1000.0 / (double)S.packets : 0.0);
+  pthread_mutex_lock(&lock);
   S.on = 0;
+  pthread_mutex_unlock(&lock);
 }
 
 static void drop_queue(void)
@@ -359,12 +388,12 @@ int d1_serve(const struct d1_backend * be, void * cookie)
         mynos_log("decode/1 (%s): quit, as asked\n", be->name);
         return 0;
       }
-    } else if (kind != D1_OPEN) reply_error(ch, "open first");
-    else if (S.on) reply_error(ch, "busy (another session)");
+    } else if (kind == D1_USAGE) usage_answer(ch);
+    else if (kind != D1_OPEN) reply_error(ch, "open first");
     else {
       struct d1_stream s;
       size_t slot = 0;
-      int layout = D1_I420, slots = 4, i;
+      int layout = D1_I420, slots = 4, i, whom = 0;
       const char * e;
       memset(&s, 0, sizeof s);
       s.width = (int)wire_get_int(&r);
@@ -379,12 +408,13 @@ int d1_serve(const struct d1_backend * be, void * cookie)
           s.profile = (int)wire_get_int(&r);
           s.level = (int)wire_get_int(&r);
           s.layouts = (int)wire_get_int(&r);
+          if (!r.error && !wire_at_end(&r)) whom = (int)wire_get_int(&r);
           if (r.error) { e = "open: its parameters"; goto refused; }
         }
-        e = strcmp(s.codec, be->codecs) ? "open: a codec it does not decode" : be->open(cookie, &s, &slot, &layout, &slots);
+        e = S.on ? "busy (another session)" : strcmp(s.codec, be->codecs) ? "open: a codec it does not decode" : be->open(cookie, &s, &slot, &layout, &slots);
       }
     refused:
-      if (e) reply_error(ch, e);
+      if (e) { usage_refused(mynos_channelPeer(ch), whom, e); reply_error(ch, e); }
       else {
         wire_writer w;
         pthread_t t;
@@ -399,6 +429,8 @@ int d1_serve(const struct d1_backend * be, void * cookie)
         for (i = 0; i < D1_SLOTS_MAX; i++) S.state[i] = FREE;
         S.packets = S.pictures = S.send_us = 0;
         S.t0 = d1_now_us();
+        S.pid = mynos_channelPeer(ch); S.whom = whom;
+        S.busy0 = be->busy ? be->busy(cookie) : 0;
         snprintf(S.codec, sizeof S.codec, "%s", s.codec);
         S.w = s.width; S.h = s.height;
         pthread_mutex_unlock(&lock);

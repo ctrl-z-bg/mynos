@@ -171,6 +171,7 @@ events(void *arg)
             e.kind = (int) wire_get_int(&r);
             switch (e.kind) {
             case E_MOUSE:
+            case E_MOTION:
                 e.a = (int) wire_get_int(&r);
                 e.b = (int) wire_get_int(&r);
                 e.c = (int) wire_get_int(&r);
@@ -394,6 +395,14 @@ in_grabbed(void)
     DeviceIntPtr m = mouse ? GetMaster(mouse, MASTER_POINTER) : NULL;
 
     return m && m->deviceGrab.grab != NULL;
+}
+
+int
+in_confined(void)
+{
+    DeviceIntPtr m = mouse ? GetMaster(mouse, MASTER_POINTER) : NULL;
+
+    return m && m->deviceGrab.grab && m->deviceGrab.grab->confineTo;
 }
 
 /* The pointer at x, y, the mouse gone dx, dy. Two events: XInput 2's raw

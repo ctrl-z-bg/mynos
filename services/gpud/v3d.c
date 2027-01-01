@@ -39,6 +39,7 @@
 
 #include "v3d_cl.h"
 #include "render.h"
+#include "usage.h"
 
 #define say(...) mynos_log("gpud: V3D: " __VA_ARGS__)
 
@@ -671,6 +672,15 @@ static void off(void)
 void v3_down(void) { render_hold(); off(); render_free(); }
 
 void v3_name(char * out, int n) { snprintf(out, (size_t)n, "VideoCore %s (a Pi %d's V3D)", pi5 ? "VII" : "VI", pi5 ? 5 : 4); }
+int v3_state(char * out, int n)
+{
+  *out = 0;
+  if (!allowed()) { snprintf(out, (size_t)n, "/etc/drivers/gpuv3d"); return USAGE_OFF; }
+  if (!tested) return USAGE_UNTRIED;
+  if (tested < 0) { snprintf(out, (size_t)n, "%s", state_text); return USAGE_BROKEN; }
+  return USAGE_WORKS;
+}
+
 void v3_status(char * out, int n)
 {
   char a[80];
@@ -686,5 +696,6 @@ void v3_up(void) { }
 void v3_down(void) { }
 void v3_name(char * out, int n) { if (n) *out = 0; }
 void v3_status(char * out, int n) { if (n) *out = 0; }
+int v3_state(char * out, int n) { if (n) *out = 0; return 1; }
 
 #endif

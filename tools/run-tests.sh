@@ -1924,7 +1924,8 @@ fi
 sec_reboots() {
 # restarting again and again (shutdown -r): after a reset memory holds the
 # previous run's data, which the kernel once read as its own (a page given
-# twice at the third boot); four boots, each must reach the shell
+# twice at the third boot); four boots, each must reach the shell (a minute
+# each: without a disk login waits 10 s for one, mynos-zhrm)
 reboots_ok=
 if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     : > "$tmp/logr"
@@ -1937,7 +1938,7 @@ if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     k=1
     while [ $k -le 4 ]; do
         i=0
-        while [ $i -lt 60 ] && [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] &&
+        while [ $i -lt 120 ] && [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] &&
               ! grep -aq PANIC "$tmp/logr"; do
             sleep 0.5; i=$((i + 1))
         done
@@ -2709,7 +2710,22 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    tools/type-keys.py "$tmp/mon-v2" '/home/user/vncd.byte\n'
+    # (an argument: a mouse that says how far it goes is there, moved below;
+    # the AArch64's is a tablet, which the monitor's mouse_move does not move)
+    real=mouse; [ "${ARCH:-i386}" = aarch64 ] && real=
+    tools/type-keys.py "$tmp/mon-v2" "/home/user/vncd.byte $real\\n"
+    [ -n "$real" ] && (
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq 'viewer: mouse\|viewer: done' "$tmp/logv"; do
+            sleep 1; i=$((i + 1))
+        done
+        # 3000 right and 600 up, past any edge of its screen; then the key
+        i=0
+        while [ $i -lt 30 ]; do printf 'mouse_move 100 -20\n'; sleep 0.05; i=$((i + 1)); done |
+            socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null
+        sleep 1
+        printf 'sendkey ctrl-alt-esc\n' | socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null
+    ) &
     # (120 s: its checks of the display's animations, kernels and present
     # wait for what the display does in time; 60 was passed at 64 on a
     # loaded test machine, mynos-ss2l)
@@ -4164,7 +4180,7 @@ s7_packages() {
     # openh264 with the packets since the key frame: an error, then no
     # answer (2 s); each vdectest ends with its session (or in 5 s): 0.3 s
     # after it, and the next waits a second, or finds the name decode/1 taken
-    shcmd '/home/user/vtest --hw; /home/user/vdectest --once --for 30 & sleep 1; /home/user/vtest --hw; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
+    shcmd '/home/user/vtest --hw; gputop -b -d 0.2; /home/user/vdectest --once --for 30 & sleep 1; /home/user/vtest --hw; gputop -b -d 0.2; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -4905,6 +4921,10 @@ if [ -f system/ramdisk.dsk ]; then
     # caps (Ariadne's mediaCapabilities: powerEfficient, smooth)
     expect "vtest: hw none"
     expect "vtest: hw h264 4096x2304 profiles 7 rate 0"
+    # gputop (mynos-64qu): no GPU, then vdectest's engine, which nobody uses
+    expect "No GPU that MyNOS drives here"
+    expect "H.264 video  ready             -  vdectest"
+    expect "No program is using it now."
     expect "mediad: H.264 160x120 on vdectest (I420 pictures, 4 slots)"
     expect "mediad: H.264 160x120 on vdectest (NV12 pictures, 4 slots)"
     expect "pictures the same as openh264's"

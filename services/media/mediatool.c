@@ -175,11 +175,11 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
   char hw_name[64], where[48] = "";
   if (m->vcodec != VCODEC_H264) { printf("check: %s: not H.264\n", vcodec_name(m->vcodec)); return 1; }
   vcodec_hw(2);
-  hw = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, 1, &err);
+  hw = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, 1, 0, &err);
   vcodec_hw(0);
   if (!hw) { printf("check: h264 %dx%d: no hardware decoder: %s\n", m->vwidth, m->vheight, err ? err : "?"); return 1; }
   snprintf(hw_name, sizeof hw_name, "%s", vdec_name(hw));
-  if (!(sw = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, 1, &err))) {
+  if (!(sw = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, 1, 0, &err))) {
     printf("check: openh264: %s\n", err ? err : "?");
     vdec_close(hw);
     return 1;
@@ -305,7 +305,7 @@ static int annexb_mode(int argc, char ** argv)
   if (!(f = malloc(n + 1)) || fread(f, 1, n, in) != n) { perror(argv[2]); return 1; }
   fclose(in);
   vcodec_hw(2);
-  if (!(d = vdec_open(VCODEC_H264, NULL, 0, atoi(argv[3]), atoi(argv[4]), 1, &err))) { printf("annexb: no hardware decoder: %s\n", err ? err : "?"); return 1; }
+  if (!(d = vdec_open(VCODEC_H264, NULL, 0, atoi(argv[3]), atoi(argv[4]), 1, 0, &err))) { printf("annexb: no hardware decoder: %s\n", err ? err : "?"); return 1; }
   vdec_annexb(d);
   for (i = 0; i <= n; i++) {
     int end = i + 4 >= n, t;
@@ -351,7 +351,7 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   /* MEDIATOOL_THREADS=N: the decoder's threads (1 by default) */
   const char * nt = getenv("MEDIATOOL_THREADS");
   int threads = nt && atoi(nt) > 0 ? atoi(nt) : 1;
-  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, threads, &err))) {
+  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, threads, 0, &err))) {
     printf("video: %s: %s\n", vcodec_name(m->vcodec), err);
     return 1;
   }

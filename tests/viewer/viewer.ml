@@ -529,6 +529,82 @@ let () =
    Display.destroy a;
    check "popup: gone with its window" (match Display.damage m with () -> false | exception Ipc.Remote_error _ -> true);
    Display.destroy b);
+  (* the pointer held (mynos-ep9e): only with the keys; distances, added
+     while they wait; no arrow; let go by each thing that takes the keys.
+     A real mouse, past the screen's edge, and Ctrl-Alt-Esc typed: the
+     lane's, at "viewer: mouse", where there is one (an argument says so) *)
+  (let rec drained w = if Display.poll w <> Display.Tick then drained w in
+   let point = Display.inject_pointer v in
+   let refused w = match Display.hold_pointer w true with () -> false | exception Ipc.Remote_error _ -> true in
+   let focus w b = event_until w (( = ) (Display.Focus b)) <> None in
+   let moved w = event_until ~tries:3 w (function Display.Motion _ -> true | _ -> false) in
+   let a = Display.window ~display:d ~title:"Game" 200 120 in
+   Gfx.fill a.Display.pixels 0 0 200 120 0x204060; Display.damage a;
+   Display.move a 300 200;
+   ignore (focus a true);
+   point 400 250 0;
+   Mynos.sleep 0.2;
+   let arrow () = Mynos.sleep 0.2; px (Display.frame v 400 250 1 1) 1 0 0 <> 0x204060 in
+   check "hold: the arrow there before" (arrow ());
+   Display.hold_pointer a true;
+   check "hold: no arrow" (not (arrow ()));
+   drained a;
+   point 410 245 0; point 430 240 0; point 425 300 0;
+   check "hold: distances, added while they wait" (moved a = Some (Display.Motion { dx = 25; dy = 50; buttons = 0 }));
+   point 30 5 1; point 30 5 0;
+   check "hold: a press, over the menu's place, the window's"
+     (moved a = Some (Display.Motion { dx = -395; dy = -295; buttons = 1 })
+      && moved a = Some (Display.Motion { dx = 0; dy = 0; buttons = 0 }));
+   Display.inject_pointer ~wheel:1 v 400 250 0;
+   check "hold: the wheel to it" (event_until a (function Display.Wheel _ -> true | _ -> false) <> None);
+   Display.hold_pointer a false;
+   check "hold: let go by the program, the arrow where it was" (arrow ());
+   drained a;
+   point 401 250 0;
+   check "hold: places again" (event_until a (function Display.Mouse { x = 101; y = 50; _ } -> true | _ -> false) <> None);
+   let b = Display.window ~display:d ~title:"Other" 100 80 in
+   Display.damage b;
+   Display.move b 600 400;
+   ignore (focus b true);
+   check "hold: refused without the keys" (refused a);
+   Display.raise_window a;
+   ignore (focus a true);
+   let ends name f =
+     drained a;
+     Display.hold_pointer a true;
+     f ();
+     let told = focus a false in
+     point 402 251 0; point 403 252 0;
+     check ("hold: let go by " ^ name) (told && moved a = None) in
+   ends "another window's focus" (fun () -> Display.inject_keys v "\027[9;3u");
+   Display.raise_window a; ignore (focus a true);
+   ends "another workspace" (fun () -> Display.inject_keys v "\027[1;7C");
+   Display.inject_keys v "\027[1;7D"; ignore (focus a true);
+   ends "Ctrl-Alt-Esc" (fun () -> Display.inject_keys v "\027[27;7u");
+   check "hold: refused after Ctrl-Alt-Esc" (refused a);
+   point 400 250 1; point 400 250 0;
+   check "hold: a click gives the keys back" (focus a true);
+   Display.hold_pointer a true;
+   drained a;
+   if Array.length Sys.argv > 1 then begin
+     Mynos.log "viewer: mouse\n";
+     let rec sum x y = match Display.next_event ~timeout:5. a with
+       | Display.Motion { dx; dy; _ } -> sum (x + dx) (y + dy)
+       | Display.Focus false -> Some (x, y)
+       | Display.Tick -> Mynos.log (Printf.sprintf "viewer: the mouse went %d, %d\n" x y); None
+       | _ -> sum x y in
+     check "hold: a mouse past the screen's edge, all of it; Ctrl-Alt-Esc typed" (sum 0 0 = Some (3000, -600));
+     Display.raise_window a; ignore (focus a true);
+     Display.hold_pointer a true
+   end;
+   (* gone while it holds: the others' pointer as before *)
+   Display.destroy a;
+   ignore (focus b true);
+   drained b;
+   point 620 420 0;
+   check "hold: its window gone, the pointer another's"
+     (event_until b (function Display.Mouse { x = 20; y = 20; _ } -> true | _ -> false) <> None);
+   Display.destroy b);
   let ro = Display.screen_open ~display:d () in
   check "a viewer without input may not inject"
     (match Display.inject_keys ro "x" with

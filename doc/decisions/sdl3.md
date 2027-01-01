@@ -52,9 +52,9 @@ and no new service.
 - A cursor made from a picture: it is shown as displayd's arrow.
   displayd has four shapes (arrow, hand, I-beam, none), and SDL's system
   cursors map onto them.
-- Relative mouse mode is the motion between two events. displayd has no
-  grab, so the pointer still stops at the edge of the screen (a game
-  played with the mouse may notice).
+- (Relative mouse mode was the motion between two events, which ended at
+  the edge of the screen; since 2027-01-02 displayd holds the pointer:
+  gui.md, "The pointer held".)
 - The keyboard's layout as SDL's keymap: key codes are US ones; typed text
   follows the layout.
 - Joysticks: SDL's Linux backend finds no `/dev/input` and reports none

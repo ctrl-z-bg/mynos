@@ -12,7 +12,7 @@ MYNOS = ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 .DEFAULT_GOAL = all
 # the commands of the package utils, for the shell's test (programs.sh)
 UTILS = $(addprefix ../../packages/utils/,util.ml grep.ml wc.ml head.ml tail.ml sort.ml uniq.ml find.ml du.ml hexdump.ml \
-	tree.ml clip.ml stat.ml ln.ml chmod.ml procs.ml top.ml htop.ml utils.ml)
+	tree.ml clip.ml stat.ml ln.ml chmod.ml procs.ml top.ml htop.ml gputop.ml utils.ml)
 utils.byte: $(UTILS) $(MYNOS)
 	rm -rf utils.d; mkdir utils.d; cp $(UTILS) utils.d
 	cd utils.d; ocamlc -use-prims ../../../mynos-runtime/primitives -I ../../../mynos-lib/ocaml -I +unix -I +str -noautolink \

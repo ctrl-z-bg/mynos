@@ -885,3 +885,28 @@ effect chains, which were a section of its main window).
   to the window that draws it: Euterpe draws an effect's popups (its
   impulse-response picker, its presets' menu and box) in that effect's
   chain window.
+
+## The pointer held (2027-01-02, mynos-ep9e)
+
+A game that looks round with the mouse needs how far it went, not where the
+arrow is, which stops at the screen's edge. X has grabs and raw motion,
+Wayland pointer constraints, browsers a pointer lock; display/1 has
+`hold_pointer` (69) and the event `motion` (dx, dy, buttons).
+
+- **Only the window with the keys holds it.** One rule in place of a list:
+  Alt-Tab, another workspace, the gate, the window or its program gone take
+  the keys, so they take the pointer. The program knows from its focus
+  event and asks again at the next; there is no event of its own for it.
+- **Ctrl-Alt-Esc** is the user's: no window has the keys, until a click. No
+  program sees it in time to stop it. vncd sends it too.
+- **Distances add up** in a window's queue, where places keep only the last:
+  a slow frame loses no turning. They are the mouse's counts, not divided by
+  the window's zoom.
+- **What the user is doing goes first:** while a window is dragged or a menu
+  is open the pointer is the user's, held from when that ends.
+- **Mice that say where they are** (vmmouse, a tablet, a viewer's) give the
+  distance between two places, so there the edge remains.
+
+Left out: a pointer that is seen and kept in a window (strategy games); a
+program inside a session shown by another displayd (a seat's) has the
+distance between places; Ariadne's Pointer Lock.
