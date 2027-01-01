@@ -307,7 +307,44 @@ let fetch_index () =
 let steps = [| "Install MyNOS"; "Keyboard and name"; "Network"; "Your user";
                "Packages and services"; "The disk"; "Summary"; "Installing" |]
 
+(* each step's line under its name: an installer may have a sense of humour *)
+let taglines = [| "A new operating system. What could possibly go wrong?";
+                  "Every great computer has a name. So will this one.";
+                  "The internet is still out there. Let's go find it.";
+                  "Somebody has to be in charge. Congratulations.";
+                  "An OS with nothing on it is a very quiet screensaver.";
+                  "Pick the lucky disk. It is about to have a big day.";
+                  "The last moment to be sensible. Nobody will judge.";
+                  "Sit back. This is the fun part." |]
+
+(* while it writes, one every few seconds *)
+let quips = [| "Teaching the disk a few new words...";
+               "Writing an OS in OCaml, one sector at a time.";
+               "Reticulating microkernels...";
+               "Every window a process of its own. How civilised.";
+               "Negotiating with the firmware. It drives a hard bargain.";
+               "Adding zero bloat. We checked twice.";
+               "Services rehearsing their IPC. Typed, of course.";
+               "Still faster than the last update you sat through.";
+               "Your old system is now a fond memory.";
+               "Almost there. (Installers always say that.)" |]
+
 let red = 0xB03020 and green = 0x2E7D32
+let navy = 0x1B3A57 and orange = 0xF29B38 and pale = 0xB8C7D3
+
+(* the 2003 website's Minotaur (gui/make-logo.sh), as the welcome window has it *)
+let logo = lazy (try Some (Gfx.load_mask "/share/mynos-logo.pgm") with _ -> None)
+
+(* text in big letters (fontd's face, Uifont); the toolkit's bold where the
+   window is drawn at a scale *)
+let big ui size x y s colour =
+  let g = ui.Gui.g in
+  if Gfx.scale_of g = 100 then
+    let c = Uifont.cells size in
+    Uifont.cell_w c * Uifont.draw_cells ~bold:true c g x y s colour
+  else (Gui.label ~colour ~bold:true ui x y s; Gfx.label_width ~bold:true s)
+
+let blink () = int_of_float (Mynos.uptime () *. 2.) mod 2 = 0
 
 let checkbox ui x y w on label =
   let clicked = Gui.list_item ui x y w ~selected:false ((if on then "[x]  " else "[ ]  ") ^ label) in
@@ -346,7 +383,7 @@ let enter_page ui p =
     | 4 -> if online () && st.index = None && not st.index_asked then fetch_index ()
     | 5 -> look_for_disks ()
     | 6 -> check_plan ()
-    | 7 -> start_install ()
+    | 7 -> Gui.set_tick (Some 0.2); start_install ()   (* the bar's stripes march *)
     | _ -> ()
   end
 
@@ -358,16 +395,16 @@ let page_start ui y =
   let w = width - 32 in
   let h = Gui.paragraph ui 16 y w
       "This puts MyNOS on this computer's own disk, so that it starts without the stick. \
-       A few questions first: the keyboard, a name for the computer, the network, your \
-       user, and what to add. Then you choose the disk and see the plan before anything \
-       is written." in
-  let y = y + h + 14 in
-  Gui.panel ui 16 y w 88;
+       Bold. Possibly visionary. A few questions first (the keyboard, a name, the \
+       network, your user, the extras), then you choose the disk and see the whole plan \
+       before a single byte is written." in
+  let y = y + h + 12 in
+  Gui.panel ui 16 y w 72;
   ignore (Gui.paragraph ~colour:red ui 28 (y + 10) (w - 24)
             "The disk you choose is erased whole: everything on it is lost, other systems \
              (Windows, Linux) too. MyNOS takes the disk alone; it does not sit beside \
              another system yet.");
-  ignore (Gui.paragraph ~colour:Gui.muted ui 16 (y + 104) w
+  ignore (Gui.paragraph ~colour:Gui.muted ui 16 (y + 84) w
             "The disk starts as this computer started the stick: by a BIOS (an MBR, as \
              the stick's) or by UEFI (a GPT). A PC with a 64-bit or a 32-bit processor. \
              The stick is not changed.")
@@ -380,12 +417,13 @@ let page_keyboard ui y =
         st.layout <- i;
         (try ignore (Console.call (Console.connect ()) (Console.Keymap i)) with _ -> ())
       end) layouts;
-  Gui.label ~colour:Gui.muted ui 290 (y + 28) "Changed at once: try it here.";
+  Gui.label ~colour:Gui.muted ui 290 (y + 28) "Changed at once: try it.";
   let y = y + 24 + 24 * List.length layouts + 24 in
   Gui.label ~bold:true ui 16 y "The computer's name";
   st.name <- String.lowercase_ascii (Gui.text_field ui 10 16 (y + 22) 260 st.name);
   ignore (Gui.paragraph ~colour:Gui.muted ui 16 (y + 56) (width - 32)
-            "Letters, digits and -: how other machines of the MyNOS network know it.")
+            "Letters, digits and -: how the other machines of the MyNOS network will call \
+             it. Choose well: they talk.")
 
 let page_network ui y =
   let w = width - 32 in
@@ -402,8 +440,8 @@ let page_network ui y =
               "Packages can be added from the network in the next steps.")
   end else if not st.wifi then
     ignore (Gui.paragraph ui 16 y w
-              "No network: no cable, and no Wi-Fi that MyNOS drives. You can go on: MyNOS \
-               installs without one, and the packages can be added later (pkg install).")
+              "No network: no cable, and no Wi-Fi that MyNOS drives. Bravely offline, then: \
+               MyNOS installs without one, and the packages can be added later (pkg install).")
   else begin
     Gui.label ui 16 y "Choose a Wi-Fi network, or plug in a cable. Or go on without a network.";
     if Gui.button ui (width - 16 - 90) (y - 4) 90 "Scan" then scan ();
@@ -440,18 +478,18 @@ let page_network ui y =
   else if st.net_said <> "" then ignore (Gui.paragraph ui 16 my (width - 32) st.net_said)
 
 let page_user ui y =
-  Gui.label ~bold:true ui 16 y "Your user";
-  Gui.label ui 16 (y + 30) "Name";
-  st.user <- String.lowercase_ascii (Gui.text_field ui 20 150 (y + 26) 240 st.user);
-  Gui.label ui 16 (y + 64) "Password";
-  st.pw <- Gui.text_field ~secret:true ui 21 150 (y + 60) 240 st.pw;
-  Gui.label ui 16 (y + 98) "Once more";
-  st.pw2 <- Gui.text_field ~secret:true ui 22 150 (y + 94) 240 st.pw2;
+  Gui.label ui 16 (y + 8) "Name";
+  st.user <- String.lowercase_ascii (Gui.text_field ui 20 150 (y + 4) 240 st.user);
+  Gui.label ui 16 (y + 42) "Password";
+  st.pw <- Gui.text_field ~secret:true ui 21 150 (y + 38) 240 st.pw;
+  Gui.label ui 16 (y + 76) "Once more";
+  st.pw2 <- Gui.text_field ~secret:true ui 22 150 (y + 72) 240 st.pw2;
   if List.mem "\t" ui.Gui.keys then
     ui.Gui.field <- (match ui.Gui.field with 20 -> 21 | 21 -> 22 | _ -> 20);
-  ignore (Gui.paragraph ~colour:Gui.muted ui 16 (y + 136) (width - 32)
+  ignore (Gui.paragraph ~colour:Gui.muted ui 16 (y + 114) (width - 32)
             "The installed MyNOS's first user, its administrator: it logs in with this \
-             password, and it is asked to restart or turn the computer off.")
+             password, and it is the one asked to restart or turn the computer off. Great \
+             power, modest responsibilities.")
 
 let page_packages ui y =
   let w = width - 32 in
@@ -518,7 +556,7 @@ let page_summary ui y =
   Gui.scroll ui 3 16 y w box_h (fun top -> lines ui top (w - 24) st.plan_lines);
   let y = y + box_h + 8 in
   match st.plan with
-  | Idle | Running -> Gui.label ~colour:Gui.muted ui 16 y "Checking the plan (nothing is written)..."
+  | Idle | Running -> Gui.label ~colour:Gui.muted ui 16 y "Checking the plan (nothing is written yet: relax)..."
   | Failed m ->
     ignore (Gui.paragraph ~colour:red ui 16 y w ("It cannot be installed there: " ^ m ^ ". Nothing was written."))
   | Done _ ->
@@ -526,12 +564,34 @@ let page_summary ui y =
         (Printf.sprintf "Erase everything on %s and install MyNOS there"
            (match st.disk with Some d -> disk_text d | None -> "-"))
 
+(* the bar: blue to the progress, its stripes marching while it works *)
+let bar ui x y w h =
+  let g = ui.Gui.g in
+  Gfx.fill g x y w h 0xDCE3E9;
+  let done_w = int_of_float (float w *. st.progress) in
+  let colour = match st.install with Done _ -> green | Failed _ -> red | _ -> Gui.accent in
+  Gfx.fill g x y done_w h colour;
+  if st.install = Running && done_w > 0 then
+    Gfx.with_clip x y done_w h (fun () ->
+        let phase = int_of_float (Mynos.uptime () *. 24.) mod 16 in
+        let rec stripe sx =
+          if sx < x + done_w + h then begin
+            for k = 0 to 5 do Gfx.line g (sx + k) y (sx + k - h) (y + h - 1) 0x3F85C2 done;
+            stripe (sx + 16)
+          end in
+        stripe (x + phase - 16))
+
 let page_install ui y =
   let w = width - 32 in
-  let g = ui.Gui.g in
-  Gfx.fill g 16 y w 14 0xDCE3E9;
-  Gfx.fill g 16 y (int_of_float (float w *. st.progress)) 14 Gui.accent;
-  let y = y + 24 in
+  let pct = int_of_float (st.progress *. 100.) in
+  let pw = big ui 34 16 (y - 4) (Printf.sprintf "%d%%" pct) Gui.foreground in
+  let said = match st.install with
+    | Done _ -> "Done. Told you it would work."
+    | Failed _ -> "Hm. That was not in the plan."
+    | Idle | Running -> quips.(int_of_float (Mynos.uptime () /. 4.) mod Array.length quips) in
+  Gui.label ~colour:Gui.muted ui (16 + pw + 20) (y + 12) said;
+  bar ui 16 (y + 44) w 16;
+  let y = y + 72 in
   let box_h = height - y - 110 in
   Gui.scroll_to_end ui 4;
   Gui.scroll ui 4 16 y w box_h (fun top -> lines ui top (w - 24) st.lines);
@@ -543,18 +603,53 @@ let page_install ui y =
   | Done _ ->
     ignore (Gui.paragraph ~colour:green ui 16 y w
               "MyNOS is installed. Take the stick out, then restart: the computer starts MyNOS \
-               from its disk, and asks nothing more.")
+               from its disk, and asks nothing more. Welcome to the future (limited edition).")
+
+(* the banner: navy (its first row and left edge plain: tests/imager/wizard.sh
+   finds the window by them), the Minotaur peeking in, the step's name big,
+   its line, and dots for the steps; the first page's is tall, the whole
+   Minotaur in it. Its height. *)
+let banner ui =
+  let g = ui.Gui.g in
+  let n = Array.length steps - 1 in
+  let h = if st.page = 0 then 136 else 64 in
+  Gfx.fill g 0 0 width h navy;
+  (match Lazy.force logo with
+   | Some m ->
+     Gfx.with_clip 4 2 (width - 4) (h - 2) (fun () ->
+         Gfx.draw_mask ~opacity:(if st.page = 0 then 90 else 46) g (width - 180) 12 m 0xE8EEF2)
+   | None -> ());
+  let title, line = match st.page, st.install with
+    | 7, Done _ -> "Installed!", "You now run an OS almost nobody else does. Very exclusive."
+    | 7, Failed _ -> "Well, that did not work", "Even the future has bad days."
+    | p, _ -> steps.(p), taglines.(p) in
+  if st.page = 0 then begin
+    Gfx.fill g 16 30 6 52 orange;
+    let tw = big ui 34 36 24 title 0xFFFFFF in
+    if blink () then Gfx.fill g (36 + tw + 4) 30 14 34 orange;
+    ignore (Gfx.text g 36 66 line pale);
+    ignore (Gfx.text g 36 88 "An operating system in OCaml, on a microkernel." 0x8FA6BA);
+    ignore (Gfx.text g 36 106 "On your own disk. On purpose." 0x8FA6BA)
+  end else begin
+    ignore (big ui 22 16 6 title 0xFFFFFF);
+    ignore (Gfx.text g 16 40 line pale);
+    let finished = match st.install with Done _ -> true | _ -> false in
+    for i = 1 to n do
+      let x = width - 16 - (n - i + 1) * 14 in
+      if i < st.page || finished then Gfx.fill g x 14 8 8 orange
+      else if i = st.page then Gfx.fill g (x - 1) 13 10 10 0xFFFFFF
+      else Gfx.rect g x 14 8 8 0x5A7A96
+    done;
+    let s = if finished then "all done" else Printf.sprintf "step %d of %d" st.page n in
+    ignore (Gfx.text g (width - 16 - Gfx.char_w * Gfx.cells s) 30 s 0x8FA6BA)
+  end;
+  Gfx.fill g 0 h width 3 0x2A5378;
+  Gfx.fill g 0 h (width * st.page / n) 3 orange;
+  h
 
 let frame ui () =
   locked (fun () ->
-      let g = ui.Gui.g in
-      (* the banner: the step, and where it is among them *)
-      Gfx.fill g 0 0 width 52 0x1B3A57;
-      Gui.label ~colour:0xFFFFFF ~bold:true ui 16 10 steps.(st.page);
-      if st.page > 0 then
-        ignore (Gfx.text g 16 30 (Printf.sprintf "Step %d of %d" st.page (Array.length steps - 1)) 0xB8C7D3);
-      Gfx.fill g 0 52 (width * st.page / (Array.length steps - 1)) 3 0xF29B38;
-      let y = 72 in
+      let y = banner ui + 16 in
       (match st.page with
        | 0 -> page_start ui y
        | 1 -> page_keyboard ui y
