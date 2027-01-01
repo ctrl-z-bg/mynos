@@ -65,7 +65,8 @@ __asm__ (".pushsection .text\n"
 	 "   testb $3, 144(%rsp)\n"
 	 "   jz 1f\n"
 	 "   swapgs\n"
-	 "1: call pit_due\n"
+	 "1: movq %rsp, %rdi\n"
+	 "   call pit_due\n"
 	 "   testl %eax, %eax\n"
 	 "   jz trap_restore\n"
 	 "   call kernel_enter\n"
@@ -75,7 +76,9 @@ __asm__ (".pushsection .text\n"
 
 
 /* (without the lock: only processor 0's interrupt reads and moves tsc_last) */
-int pit_due(void) {
+void prof_sample(uint64_t rip, uint64_t cs, int src);
+int pit_due(struct frame * f) {
+  prof_sample(f->rip, f->cs, 0);
   if (pcclock_due()) return 1;
   x86_tick_eoi();
   return 0;

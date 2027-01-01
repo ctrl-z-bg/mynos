@@ -67,8 +67,12 @@ yieldspin: yieldspin.o ../../mynos-lib/lib/libmynos.a
 thtop: thtop.o ../../mynos-lib/lib/libmynos.a
 	$(CC) thtop.o -o thtop $(LDFLAGS)
 
+# PROF (DEBUG, branch prof: not to merge): one process's threads sampled
+prof: prof.o ../../mynos-lib/lib/libmynos.a
+	$(CC) prof.o -o prof $(LDFLAGS)
+
 smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
 clean:
-	rm -f *~ *.o *.cm[io] smp kcount thtop yieldspin heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte
+	rm -f *~ *.o *.cm[io] smp kcount thtop prof yieldspin heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte

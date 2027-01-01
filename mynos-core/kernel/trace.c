@@ -124,6 +124,87 @@ static uint32_t strlen16(const char * s) {
   return n;
 }
 
+#ifdef __x86_64__
+/* PROF (DEBUG, branch prof, mynos-5xe5: not to merge): at each timer tick
+   (processor 0's PIT, 1 ms, without the lock; the others' local APIC,
+   10 ms), where one process's thread running there was */
+#define PROF_N 131072
+struct prof { uint32_t tid; uint8_t cpu, user, src, pad; uint64_t rip; };
+static struct prof * prof_buf;
+static volatile uint32_t prof_n;
+static volatile int32_t prof_pid;
+#include "mem/regions.h"
+
+void prof_sample(uint64_t rip, uint64_t cs, int src) {
+  struct cpu * c = arch_cpu();
+  tss_t * t = c->thread;
+  uint32_t i;
+  if (!prof_pid || !prof_buf || !t || t == c->idle || t->pid != prof_pid) return;
+  i = __atomic_fetch_add(&prof_n, 1, __ATOMIC_RELAXED);
+  if (i >= PROF_N) return;
+  prof_buf[i].tid = t->tid;
+  prof_buf[i].cpu = c->id;
+  prof_buf[i].user = (cs & 3) == 3;
+  prof_buf[i].src = src;
+  prof_buf[i].pad = 0;
+  prof_buf[i].rip = rip;
+}
+
+static int prof_start(int32_t pid) {
+  if (!mayWatch()) return MYNOS_ERR_DENY;
+  prof_pid = 0;
+  if (pid == 0) {
+    if (prof_buf) kfree(prof_buf);
+    prof_buf = NULL;
+    return 0;
+  }
+  if (!prof_buf) prof_buf = kmalloc(PROF_N * sizeof(struct prof));
+  if (!prof_buf) return MYNOS_ERR_FULL;
+  prof_n = 0;
+  prof_pid = pid;
+  return 0;
+}
+
+static int prof_read(vaddr_t buf, uint32_t size) {
+  uint32_t n = prof_n;
+  if (!prof_buf) return 0;
+  if (n > PROF_N) n = PROF_N;
+  if (n > size / sizeof(struct prof)) n = size / sizeof(struct prof);
+  if (n && copy_to_user((void *)buf, prof_buf, n * sizeof(struct prof))) return MYNOS_ERR_INVALID;
+  prof_n = 0;
+  return n;
+}
+
+static int prof_maps(vaddr_t buf, uint32_t size) {
+  process_descriptor_t * p = prof_pid ? proc(prof_pid) : NULL;
+  region_t * r;
+  uint32_t n = 0;
+  if (!p || !p->isAlive) return MYNOS_ERR_INVALID;
+  for (r = p->regions.first; r && (n + 1) * 12 <= size; r = r->next, n++) {
+    uint32_t e[3];
+    e[0] = r->bgn; e[1] = r->end; e[2] = r->state | ((uint32_t)r->prot << 16);
+    if (copy_to_user((char *)buf + n * 12, e, 12)) return MYNOS_ERR_INVALID;
+  }
+  return n;
+}
+
+static int prof_threads(vaddr_t buf, uint32_t size) {
+  process_descriptor_t * p = prof_pid ? proc(prof_pid) : NULL;
+  tss_t * t;
+  uint32_t n = 0;
+  if (!p || !p->isAlive) return MYNOS_ERR_INVALID;
+  for (t = p->tss; t && (n + 1) * 40 <= size; t = t->next, n++) {
+    uint32_t e[10];
+    e[0] = t->tid; e[1] = t->cpuTicks; e[2] = t->ks_enters; e[3] = t->ks_faults;
+    kmemcpy(&e[4], &t->ks_lockcyc, 8);
+    kmemcpy(&e[6], &t->ks_faultcyc, 8);
+    e[8] = e[9] = 0;
+    if (copy_to_user((char *)buf + n * 40, e, 40)) return MYNOS_ERR_INVALID;
+  }
+  return n;
+}
+#endif
+
 int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
   uint32_t i;
   /* (not for who is in a fence) */
@@ -209,6 +290,16 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
     if (n && copy_to_user((void *)arg1, &k, n)) return MYNOS_ERR_INVALID;
     return sizeof kstat;
   }
+#ifdef __x86_64__
+  case TRACE_PROF_START:
+    return prof_start(arg2);
+  case TRACE_PROF_READ:
+    return prof_read(arg1, arg2);
+  case TRACE_PROF_MAPS:
+    return prof_maps(arg1, arg2);
+  case TRACE_PROF_THREADS:
+    return prof_threads(arg1, arg2);
+#endif
   case TRACE_FREE_BUFFER:
     if (someone_else_owns() || !mine()) return MYNOS_ERR_DENY;
     owner = 0;

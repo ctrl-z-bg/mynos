@@ -82,6 +82,10 @@ typedef struct {
      (native call 42), "" if none (mynos-85zk.5) */
   uint32_t cpuTicks;
   char name[16];
+  /* PROF (DEBUG, branch prof, mynos-5xe5): its ways into the kernel, the
+     cycles it waited there for the big lock, its page faults and their cycles */
+  uint64_t ks_lockcyc, ks_faultcyc;
+  uint32_t ks_enters, ks_faults;
 
   /* its stack for the faults handed to the program, and its size (0: its
      own; fault.c) */

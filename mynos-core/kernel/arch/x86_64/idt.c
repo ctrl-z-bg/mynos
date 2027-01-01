@@ -22,6 +22,7 @@
 #include "sched.h"
 #include "mem/mem.h"
 #include "fault.h"
+#include "kstat.h"
 
 struct gate {
   uint16_t off_low, selector;
@@ -86,6 +87,7 @@ static char * names[32] = {
 
 extern void _mynos_native_call(struct frame * f);
 void smp_interrupt(uint64_t vector);
+void prof_sample(uint64_t rip, uint64_t cs, int src);
 
 /* every exception, and the native calls */
 void x86_trap(struct frame * f)
@@ -95,6 +97,7 @@ void x86_trap(struct frame * f)
     _mynos_native_call(f);
     return;
   }
+  if (f->vector == 0xF1) prof_sample(f->rip, f->cs, 1);
   if (f->vector == 0xF0 || f->vector == 0xF1) {   /* smp.c */
     smp_interrupt(f->vector);
     return;
@@ -104,7 +107,12 @@ void x86_trap(struct frame * f)
   if ((f->cs & 3) == 3) smp_leave_if_dead();
   if (f->vector == 14) {
     __asm__ volatile ("movq %%cr2, %0" : "=r"(cr2));
-    _page_fault_handler(cr2, f->error, (unsigned long *)f);
+    {
+      tss_t * me = currThread;
+      uint64_t t0 = kstat_now();
+      _page_fault_handler(cr2, f->error, (unsigned long *)f);
+      if (me) { me->ks_faults++; me->ks_faultcyc += kstat_now() - t0; }
+    }
     return;
   }
   if (f->vector == 7) {                /* the FPU, after a task switch */

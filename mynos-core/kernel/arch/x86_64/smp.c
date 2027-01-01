@@ -155,7 +155,9 @@ void kernel_enter(void)
   struct cpu * c = arch_cpu();
   if (c->depth++ == 0) {
     struct kstat_cpu * k = &kstat.cpu[c->id];
+    tss_t * me = c->thread;
     k->lock_enter++;
+    if (me) me->ks_enters++;
     if (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE)) {
       uint64_t t0 = kstat_now();
       k->lock_wait++;
@@ -166,6 +168,7 @@ void kernel_enter(void)
         }
       while (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE));
       k->lock_cycles += kstat_now() - t0;
+      if (me) me->ks_lockcyc += kstat_now() - t0;
     }
     if (c->flush) flush_tlb(c);
   }

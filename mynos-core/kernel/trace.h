@@ -61,6 +61,17 @@ enum {
 #define TRACE_MARK_OP 5 /* arg1: a label, arg2: its length (at most 56 kept) */
 #define TRACE_COUNTERS 6 /* arg1: a buffer, arg2: its size: the kernel's counters
                             (kstat.h), as many bytes as fit; their size */
+/* PROF (DEBUG, branch prof, mynos-5xe5; x86-64): the timer ticks' samples of
+   one process's threads */
+#define TRACE_PROF_START 7   /* arg2: its pid (0: stop, freed) */
+#define TRACE_PROF_READ 8    /* arg1, arg2: a buffer, its bytes: the samples
+                                since the last read, 16 bytes each (tid, cpu,
+                                user, source, 0, rip 64): how many */
+#define TRACE_PROF_MAPS 9    /* its regions: 12 bytes each (first page, last,
+                                state | prot << 16): how many */
+#define TRACE_PROF_THREADS 10 /* its threads: 40 bytes each (tid, cpu ticks,
+                                enters, faults, lock cycles 64, fault cycles
+                                64, 0 64): how many */
 
 extern int trace_on;
 
