@@ -14,6 +14,7 @@
    child waits to be made a user's, does its checks, and ends with a bit for
    each that failed. */
 
+#define _GNU_SOURCE                    /* (getresuid, getresgid) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,8 +60,12 @@ static void wait_user(void) { while (getuid() == 0) mynos_sleep(1000); }
 static int is(unsigned int user, unsigned int n)
 {
   struct mynos_identity id;
+  uid_t r = 99, e = 99, s = 99;
+  gid_t gr = 99, ge = 99, gs = 99;
   return mynos_user(MYNOS_USER_OF, 0, &id) == 0 && id.pid == getpid() && id.user == user && id.ngroups == n &&
-         getuid() == user && geteuid() == user && getgid() == user;
+         getuid() == user && geteuid() == user && getgid() == user &&
+         getresuid(&r, &e, &s) == 0 && r == user && e == user && s == user &&       /* (mynos-tu7x) */
+         getresgid(&gr, &ge, &gs) == 0 && gr == user && ge == user && gs == user;
 }
 
 /* what a user may not: 1 to change who anybody is, 2 to have more groups,

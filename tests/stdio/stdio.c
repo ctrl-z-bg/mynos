@@ -15,6 +15,7 @@
    boot): /home/user/stdio-test, then a typed line; and with a pipe. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <string.h>
 #include <errno.h>
@@ -192,6 +193,60 @@ int main(void)
      terminal does (mynos-racb): the cursor's place (the character sets
      chosen on the way, ESC ( B and ESC ) 0, are not printed: the cursor
      stays), and what terminal it is */
+  /* fdopen on a regular file: libmynos's 16 KB buffer from its first write,
+     as fopen's (wineserver's registry save, mynos-m3mx.36): 10000 bytes put
+     one at a time reach the file only at fflush (musl's 1 KB wrote each
+     full one); read back whole, a byte pushed back; a FILE given its own
+     buffer (setvbuf) keeps it */
+  {
+    struct stat st;
+    int k, good;
+    fd = open("/tmp/fdopen.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (f) {
+      for (k = 0; k < 10000; k++) fputc('a' + k % 26, f);
+      check("fdopen, a file: 10000 bytes kept till fflush", fstat(fd, &st) == 0 && st.st_size == 0);
+      fflush(f);
+      check("fdopen, a file: all 10000 after fflush", fstat(fd, &st) == 0 && st.st_size == 10000);
+      for (k = 0; k < 20000; k++) fprintf(f, "%05d\n", k);
+      fclose(f);
+    } else check("fdopen, a file", 0);
+    /* a flush first (the bigger buffer then taken at a write of nothing) */
+    fd = open("/tmp/fdopen2.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (f) {
+      fputs("head\n", f);
+      fflush(f);
+      for (k = 0; k < 10000; k++) fputc('b', f);
+      check("fdopen, a flush first: then 10000 kept", fstat(fd, &st) == 0 && st.st_size == 5);
+      fclose(f);
+      check("fdopen, a flush first: all there at fclose", stat("/tmp/fdopen2.bin", &st) == 0 && st.st_size == 10005);
+    } else check("fdopen, a flush first", 0);
+    unlink("/tmp/fdopen2.bin");
+    fd = open("/tmp/fdopen.bin", O_RDONLY);
+    f = fd >= 0 ? fdopen(fd, "r") : NULL;
+    good = f != NULL;
+    if (f) {
+      int c = getc(f);
+      good = c == 'a' && ungetc(c, f) == c && getc(f) == 'a';
+      for (k = 1; k < 10000 && good; k++) good = getc(f) == 'a' + k % 26;
+      for (k = 0; k < 20000 && good; k++) good = fgets(line, sizeof line, f) && atoi(line) == k && strlen(line) == 6;
+      good = good && getc(f) == EOF;
+      fclose(f);
+    }
+    check("fdopen, a file: read back, ungetc", good);
+    fd = open("/tmp/fdopen.bin", O_WRONLY | O_TRUNC);
+    f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (f) {
+      static char own[1032];
+      setvbuf(f, own, _IOFBF, sizeof own);
+      for (k = 0; k < 3000; k++) fputc('z', f);
+      check("fdopen, setvbuf's own buffer kept", fstat(fd, &st) == 0 && st.st_size >= 1024 && st.st_size < 3000);
+      fclose(f);
+    } else check("fdopen, setvbuf", 0);
+    unlink("/tmp/fdopen.bin");
+  }
+
   if (isatty(0) && isatty(1)) {
     struct termios t, raw;
     char pos[32], da[32];

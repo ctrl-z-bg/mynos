@@ -19,7 +19,7 @@ games about a third of the length (bd epic mynos-3rsx).
 | The compiler, MSX1 | `src/` (`zt`) | Part A, sprites, actors, the default input |
 | The engine, MSX1 | `src/lib.ml`, `src/mml.ml`, `src/pic.ml`, `src/tiled.ml` | scenes, worlds of rooms (text, Tiled), the platformer, scripts, rules, HUD, songs and effects, PNG (mynos-3rsx.4) |
 | The runtime | `runtime/` | msxdsl's (MIT, one fix listed there), and `zeta.asm` |
-| The ZX Spectrum | `runtime/zx.asm`, `src/gen.ml` | zx48 and zx128 snapshots: text, tiles, worlds, scrollers, software sprites (`sprites clash`, unchanged ones kept), the beeper (ayFX effects as beeps on the 48K); on the 128K the AY's music and effects; the vocabulary rescaled to 50 Hz |
+| The ZX Spectrum | `runtime/zx.asm`, `src/gen.ml` | zx48 and zx128 snapshots: text, tiles, worlds, scrollers, software sprites (`sprites clash`, unchanged ones kept), the beeper (ayFX effects as beeps on the 48K); on the 128K the AY's music and effects; ULAplus palettes (`palette P`, `palette off`); the vocabulary rescaled to 50 Hz |
 | MSX2 | `runtime/msx2.asm` (msxdsl's), `src/gen.ml` | screen 4 with sprite mode 2; the bitmap screens (5, 8), BitmapWorld, BitmapScroll, Scroller hardware, Canvas, palettes and fades, `vdp.cmd`; MegaROMs (`megarom N`, `bank auto`, the audio bank) |
 | The vocabulary | `src/lib.ml` | controls, twinstick, pools of enemies (chase, wander, strikes, harms, hurt, die, effects, place, fire at, freeze), records from CSV, ayFX banks, MML files |
 

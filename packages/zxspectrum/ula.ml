@@ -83,18 +83,6 @@ let plus_reset t =
   t.plus <- false; t.preg <- 0; t.pmode <- 0;
   Array.fill t.pal 0 64 0; Array.fill t.prgb 0 64 0
 
-(* a cell's ink and paper, 0xRRGGBB, from its attribute a: the Spectrum's
-   (FLASH swapping them on the frames it is on), or ULAplus's tables *)
-let colours t flash a =
-  if t.plus then begin
-    let c = (a lsr 2) land 0x30 in
-    Array.unsafe_get t.prgb (c lor (a land 7)), Array.unsafe_get t.prgb (c lor 8 lor ((a lsr 3) land 7))
-  end else begin
-    let bright = (a lsr 3) land 8 in
-    let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
-    if flash && a land 0x80 <> 0 then paper, ink else ink, paper
-  end
-
 let border t = t.border
 
 let set_border t ~tstate c =
@@ -122,7 +110,19 @@ let draw_cell t mem base flash k =
   let y = k lsr 5 and col = k land 31 in
   let bits = Char.code (Bytes.unsafe_get mem (base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) + col)) in
   let a = Char.code (Bytes.unsafe_get mem (base + 0x1800 + (y lsr 3) * 32 + col)) in
-  let ink, paper = colours t flash a in
+  (* its ink and paper: ULAplus's tables (FLASH and BRIGHT choosing one),
+     or the Spectrum's (FLASH swapping them on the frames it is on); written
+     out here, not a function's pair, so the native build allocates no
+     tuple per cell (5% of the frame rate, measured) *)
+  let ink, paper =
+    if t.plus then begin
+      let c = (a lsr 2) land 0x30 in
+      Array.unsafe_get t.prgb (c lor (a land 7)), Array.unsafe_get t.prgb (c lor 8 lor ((a lsr 3) land 7))
+    end else begin
+      let bright = (a lsr 3) land 8 in
+      let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
+      if flash && a land 0x80 <> 0 then paper, ink else ink, paper
+    end in
   let p = y * 256 + col * 8 in
   for b = 0 to 7 do
     Array.unsafe_set t.pic (p + b) (if bits land (0x80 lsr b) <> 0 then ink else paper)
@@ -133,7 +133,15 @@ let draw_cell t mem base flash k =
 let same_cell t pic mem base flash k =
   let y = k lsr 5 and col = k land 31 in
   let a = Char.code (Bytes.unsafe_get mem (base + 0x1800 + (y lsr 3) * 32 + col)) in
-  let ink, paper = colours t flash a in
+  let ink, paper =
+    if t.plus then begin
+      let c = (a lsr 2) land 0x30 in
+      Array.unsafe_get t.prgb (c lor (a land 7)), Array.unsafe_get t.prgb (c lor 8 lor ((a lsr 3) land 7))
+    end else begin
+      let bright = (a lsr 3) land 8 in
+      let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
+      if flash && a land 0x80 <> 0 then paper, ink else ink, paper
+    end in   (* (as draw_cell's) *)
   let bits = Char.code (Bytes.unsafe_get mem (base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) + col)) in
   let p = y * 256 + col * 8 in
   let ok = ref true in

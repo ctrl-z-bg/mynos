@@ -64,6 +64,7 @@ struct xw {
 };
 static struct xw *all;
 static struct xw *over;                 /* the one the pointer is over, displayd says */
+static struct xw *warped;               /* its program moved the pointer (windows_warp) */
 static struct xw *focus;                /* the one with the keys */
 static int by_stack;                    /* a button held outside: X's stacking */
 static ClientPtr wm;                    /* the window manager's client */
@@ -211,6 +212,8 @@ unrealize(WindowPtr win)
             }
         if (over == x)
             over = NULL;
+        if (warped == x)
+            warped = NULL;
         if (focus == x)
             focus = NULL;
         free(x);
@@ -536,6 +539,7 @@ windows_sync(void)
 
 static uint32_t picture[64 * 64];
 static int pic_w, pic_h, pic_x, pic_y, pic_serial = 1;
+static int pic_hidden;                  /* the program shows no pointer */
 
 static void
 give_picture(struct xw *x)
@@ -561,6 +565,7 @@ make_picture(CursorPtr c)
 {
     int cw = c ? c->bits->width : 0, ch = c ? c->bits->height : 0, dx = 0, dy = 0, i, j;
 
+    pic_hidden = !c;
     if (!c) {
         /* none: the program hides the pointer with a cursor all transparent
            (SDL's, a game's), which X's pointer code gives as no cursor. One
@@ -647,10 +652,40 @@ xy_to_window(ScreenPtr screen, SpritePtr sprite, int x, int y)
     return miSpriteTrace(sprite, x, y);
 }
 
+/* A program that hides the pointer and moves it (XWarpPointer: a game that
+   looks round with the mouse puts it back in the middle at each picture).
+   displayd's own cannot be moved: X's is then apart from it, and goes as
+   far as it goes, until the pointer is seen again or is over another
+   window. A program with the keys may move it into its window before
+   displayd has told of a pointer there at all. */
+static int at_x, at_y;                  /* X's pointer, when apart */
+static int real_x, real_y;              /* displayd's, on X's screen */
+static int guessed;                     /* `over' is a warp's word, not displayd's */
+
+void
+windows_warp(int x, int y)
+{
+    int ox, oy;
+
+    if (!over && focus) {
+        corner(focus, &ox, &oy);
+        if (x < ox || y < oy || x >= ox + focus->w || y >= oy + focus->h)
+            return;
+        over = focus;
+        guessed = 1;
+    }
+    else if (!over || !pic_hidden)
+        return;
+    warped = over;
+    at_x = x;
+    at_y = y;
+}
+
 static void
 pointer(struct xw *x, int a, int b, int now)
 {
-    int ox, oy, in = a >= 0 && b >= 0 && a < x->w && b < x->h, held = in_buttons_now();
+    struct xw *was = over;
+    int ox, oy, dx, dy, in = a >= 0 && b >= 0 && a < x->w && b < x->h, held = in_buttons_now();
 
     if (!in && !held) {
         if (now) {
@@ -669,7 +704,21 @@ pointer(struct xw *x, int a, int b, int now)
     }
     by_stack = !in && held;
     corner(x, &ox, &oy);
-    in_motion(ox + a, oy + b);
+    /* (come from elsewhere: where it went meanwhile is not known) */
+    dx = was == over && !guessed ? ox + a - real_x : 0;
+    dy = was == over && !guessed ? oy + b - real_y : 0;
+    guessed = 0;
+    real_x = ox + a;
+    real_y = oy + b;
+    if (warped != over || !pic_hidden)
+        warped = NULL;
+    if (warped) {
+        at_x = at_x + dx < 0 ? 0 : at_x + dx >= screen_w ? screen_w - 1 : at_x + dx;
+        at_y = at_y + dy < 0 ? 0 : at_y + dy >= screen_h ? screen_h - 1 : at_y + dy;
+        in_motion(at_x, at_y, dx, dy);
+    }
+    else
+        in_motion(real_x, real_y, dx, dy);
     in_buttons(now);
     /* (now: what is over is as the event says) */
     ProcessInputEvents();
