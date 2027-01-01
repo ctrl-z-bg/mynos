@@ -5,7 +5,21 @@ written from this MyNOS, with the profiles of the PC's imager
 (`tools/mynos-imager.sh`; the profile's words: doc/guides/imager.md).
 
     imager devices
+    imager install
     imager [-n] [--yes] PROFILE DEVICE [--from self | --from release TAG | --from FILE.img]
+
+`imager install` opens **the installer's window**: MyNOS put on this PC's
+own disk from the stick it runs from, step by step (the welcome window
+offers it on a stick's MyNOS). It asks the keyboard (changed at once) and
+the computer's name; the network (a cable, or a Wi-Fi network joined
+there and kept on the installed MyNOS); the first user and its password
+(only bcrypt's hash leaves the window); sshd and packages of the
+published index; the disk (this PC's own: never a stick, a card or the
+one MyNOS started from). The answers make a profile; the summary shows
+the plan (as `-n`), or why the disk is not written (e.g. no
+`/etc/drivers/ahciwrite` naming it); after "Erase everything on..." it
+installs, with the progress, then offers to restart. A PC only.
+`tests/imager/wizard.sh` drives it under QEMU.
 
 `imager devices` lists the block devices (`usb1`, `ahci0`...): their size,
 their model, the one MyNOS started from, those mounted.
