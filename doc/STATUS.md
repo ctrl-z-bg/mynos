@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 ---
 
@@ -6183,3 +6183,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
   used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
   1.25, not published yet.
+- **2027-01-01** — Emacs (`emacs30-nox11`, and `emacs30` with X), Perl and SWI-Prolog for AArch64 too (mynos-7wqy.67), built inside
+  MyNOX and tried on MyNOS and MyNOX, emulated, never on a real machine. Published with their libraries, 12 packages
+  (Cesare's yes; mynos-packages de2a4ff). The cross-built C++ libraries ask for a libstdc++ that MyNOS has not (mynos-7wqy.68, open).
