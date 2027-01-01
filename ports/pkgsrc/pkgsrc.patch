@@ -1487,3 +1487,33 @@
  GNU_CONFIGURE=	YES
  
  CFLAGS+=		-DGLX_GLXEXT_PROTOTYPES
+--- a/audio/openal-soft/Makefile
++++ b/audio/openal-soft/Makefile
+@@ -52,6 +52,15 @@
+ SUBST_SED.oss=		-e 's,/dev/dsp,${DEVOSSAUDIO},'
+ .endif
+ 
++# (MyNOS's sound through SDL 2, over SDL 3 and its soundd driver; not SDL 3
++# itself: both have an SDL_InitSubSystem, and a game with SDL 2, as most
++# are, gives its own, which says 0 for done; mynos-9td1)
++.if ${OPSYS} == "MyNOS"
++CMAKE_CONFIGURE_ARGS+=	-DALSOFT_BACKEND_SDL2=ON -DALSOFT_REQUIRE_SDL2=ON
++CMAKE_CONFIGURE_ARGS+=	-DALSOFT_BACKEND_OSS=OFF -DALSOFT_REQUIRE_OSS=OFF
++.include "../../devel/SDL2/buildlink3.mk"
++.endif
++
+ .include "options.mk"
+ 
+ .include "../../devel/cmake/build.mk"
+--- a/games/luanti/Makefile
++++ b/games/luanti/Makefile
+@@ -12,6 +12,9 @@
+ COMMENT=	Open source voxel game-creation platform
+ LICENSE=	gnu-lgpl-v2.1 AND cc-by-sa-v3.0 AND apache-2.0
+ 
++# (MyNOS's OpenGL, ports/mesa, is for these; mynos-9td1)
++ONLY_FOR_PLATFORM=	MyNOS-*-x86_64 MyNOS-*-aarch64
++
+ WRKSRC=		${WRKDIR}/luanti-${PKGVERSION_NOREV}
+ 
+ USE_TOOLS+=	msgfmt

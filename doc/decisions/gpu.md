@@ -772,6 +772,12 @@ Tux Racer, from pkgsrc, by the same way: a race at 800x600 on the
 TravelMate, 85 frames a second (the median; `doc/JOURNAL-next.md`,
 2026-12-31, mynos-d743).
 
+Luanti, from pkgsrc, by the same way, the same view on both backends at
+1024x700: the HD 4000 51 frames a second and the Pi 500 39 with light
+settings; 5.9 and 12.5 with every effect and shadows of 1024
+(`doc/JOURNAL-next.md`, 2027-01-01, mynos-9td1). Its shadows of 2048 need a
+buffer over render/1's 16 MB (mynos-9t3u).
+
 ## Licences
 
 The V3D backend: the registers and the order of things from Linux's v3d
