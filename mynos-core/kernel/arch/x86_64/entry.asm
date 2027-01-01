@@ -14,6 +14,7 @@ extern kernel_enter
 extern kernel_exit
 extern smp_leave_if_dead
 extern fault_divert
+extern sched_yield_idle
 
 %macro SAVE 0
 	cld
@@ -167,6 +168,16 @@ syscall_entry:
 	push	0
 	push	0x80
 	SAVE
+	; sched_yield (24) with every ready thread running already: 0 at
+	; once, without the big lock (sched.c's sched_yield_idle, mynos-5xe5)
+	cmp	rax, 24
+	jne	.locked
+	call	sched_yield_idle
+	test	eax, eax
+	jz	.locked
+	mov	qword [rsp + 14 * 8], 0         ; the frame's rax: 0
+	jmp	trap_restore
+.locked:
 	call	kernel_enter
 	mov	rdi, rsp
 	call	x86_syscall

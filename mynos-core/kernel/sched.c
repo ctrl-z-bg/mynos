@@ -117,6 +117,27 @@ void sched_wake_soon(tss_t * t) {
   arch_cpu()->wakee_idle = 0;
 }
 
+/* sched_yield with nothing to yield to (x86-64's syscall_entry, before
+   the big lock; mynos-5xe5): 1 if every ready thread runs already, so
+   that the call would only pick its own thread again. A thread calling
+   it in a loop (wined3d waiting for its command thread) entered the
+   kernel flat out, and on several processors every other one found the
+   lock taken at most of its own ways in: Direct3D's command thread got
+   0-1 frames a second done in Wine, against 81 from the program's own
+   thread. Read without the lock: a thread made ready meanwhile is run
+   by its waker's kick or the next tick, as if the yield came before.
+   Running threads stay in the ready queue; the idle ones never are. */
+int sched_yield_idle(void) {
+  struct cpu * c = arch_cpu();
+  uint32_t i, running = 0;
+  if (c->wakee || c->flush || c->thread == c->idle) return 0;
+  for (i = 0; i < ncpus; i++) {
+    tss_t * t = __atomic_load_n(&cpus[i].thread, __ATOMIC_RELAXED);
+    if (t && t != cpus[i].idle) running++;
+  }
+  return __atomic_load_n(&readyQueue.nelem, __ATOMIC_RELAXED) <= running;
+}
+
 /* at processor 0's tick (1 ms): a wake-up left pending since the last
    one runs now: a message's on a processor that idles, if one does (an
    IPI); else on its own processor: 1 if this one's, which then

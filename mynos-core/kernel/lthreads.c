@@ -338,6 +338,9 @@ int32_t _linux_syscall_set_tid_address(int32_t * tidptr) {
   return currThread->tid;
 }
 
+/* (x86-64: not even here when every ready thread runs already:
+   syscall_entry answers, without the big lock; sched.c's
+   sched_yield_idle) */
 int32_t _linux_syscall_sched_yield(void) {
   sched();
   return 0;
