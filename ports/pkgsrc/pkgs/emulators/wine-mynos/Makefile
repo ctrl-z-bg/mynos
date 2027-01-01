@@ -61,6 +61,8 @@ PREPEND_PATH+=	${WRKDIR}/${LLVM_MINGW}/bin
 # ports/wine x86_64-mynos-linux-musl)
 CONFIGURE_ENV+=		wine_mynos=yes
 CPPFLAGS+=		-DWINE_MYNOS
+# (the Windows side's code too, built by llvm-mingw: wined3d's patch)
+CONFIGURE_ENV+=		CROSSCFLAGS="-g -O2 -DWINE_MYNOS"
 CONFIGURE_ARGS+=	--with-wine-tools=${WINE_TOOLS}
 # 32-bit programs too (WoW64: the i386 PE half, llvm-mingw's i686; one
 # 64-bit Unix half; mynos-m3mx.31)
