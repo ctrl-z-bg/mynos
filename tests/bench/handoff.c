@@ -17,6 +17,8 @@
      ycalls  the same while A calls sched_yield till the answer comes, as
              wined3d's waiting thread does: what a thread entering the
              kernel flat out costs the others
+     mem     B maps 256 KB, touches its pages and unmaps it, A asleep
+     ymem    the same, A yielding
 
    Lines "handoff: busy N  WHAT  X us each, worst Y ms"; "handoff: over". */
 #include <pthread.h>
@@ -25,6 +27,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -60,8 +63,17 @@ static void pause_(void) { __asm__ volatile ("yield"); }
 static void fwait(volatile int * w, int v) { syscall(SYS_futex, w, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0); }
 static void fwake(volatile int * w) { syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0); }
 
-enum { SPIN, YIELD, FUTEX, CSMT, PIPE, RELAY, CALLS, YCALLS, MODES };
-static const char * names[MODES] = { "spin", "yield", "futex", "csmt", "pipe", "relay", "calls", "ycalls" };
+enum { SPIN, YIELD, FUTEX, CSMT, PIPE, RELAY, CALLS, YCALLS, MEM, YMEM, MODES };
+static const char * names[MODES] = { "spin", "yield", "futex", "csmt", "pipe", "relay", "calls", "ycalls", "mem", "ymem" };
+
+static void memory_work(void)
+{
+  char * p = mmap(NULL, 256 * 1024, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  int k;
+  if (p == MAP_FAILED) { printf("handoff: mmap failed\n"); exit(1); }
+  for (k = 0; k < 64; k++) p[k * 4096] = 1;
+  munmap(p, 256 * 1024);
+}
 
 static void kernel_work(void)
 {
@@ -87,7 +99,7 @@ static void * thread_b(void * v)
     switch (m) {
     case SPIN: while (work == seen && !quit) pause_(); break;
     case YIELD: while (work == seen && !quit) sched_yield(); break;
-    case FUTEX: case CALLS: case YCALLS: while (work == seen && !quit) fwait(&work, seen); break;
+    case FUTEX: case CALLS: case YCALLS: case MEM: case YMEM: while (work == seen && !quit) fwait(&work, seen); break;
     case CSMT: {
       int k;
       for (k = 0; k < 2000 && work == seen; k++) pause_();
@@ -103,8 +115,9 @@ static void * thread_b(void * v)
     if (quit) return NULL;
     seen = work;
     if (m == CALLS || m == YCALLS) kernel_work();
+    if (m == MEM || m == YMEM) memory_work();
     done = seen;
-    if (m == FUTEX || m == CALLS) fwake(&done);
+    if (m == FUTEX || m == CALLS || m == MEM) fwake(&done);
   }
 }
 
@@ -120,13 +133,13 @@ static void round_trip(int i)
     while ((d = done) != i) fwait(&done, d);
     break;
   }
-  case CALLS: {
+  case CALLS: case MEM: {
     int d;
     work = i; fwake(&work);
     while ((d = done) != i) fwait(&done, d);
     break;
   }
-  case YCALLS:
+  case YCALLS: case YMEM:
     work = i; fwake(&work);
     while (done != i) sched_yield();
     break;
