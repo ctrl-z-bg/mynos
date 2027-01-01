@@ -22,6 +22,9 @@
      sys     B makes 2000 system calls (getppid), A asleep
      ysys    the same, A yielding
 
+   Then the same beside one thread calling sched_yield flat out (wined3d's
+   waiting thread): "handoff: yielder 1 ...".
+
    Lines "handoff: busy N  WHAT  X us each, worst Y ms"; "handoff: over". */
 #include <pthread.h>
 #include <sched.h>
@@ -42,6 +45,13 @@ static struct { volatile unsigned long n; char pad[120]; } counts[MOST];
 static volatile int stop, quit;
 static volatile int work, done, asleep;     /* the words handed over */
 static int mode, toB[2], toA[2], toRelay[2];
+
+static void * yspin(void * v)
+{
+  (void)v;
+  while (!stop) sched_yield();
+  return NULL;
+}
 
 static void * busy(void * v)
 {
@@ -175,7 +185,7 @@ static void round_trip(int i)
 
 int main(void)
 {
-  static const int with[] = { 0, 2 };
+  static const int with[] = { 0, 2, -1 };     /* -1: one thread yielding flat out */
   pthread_t b;
   pid_t relay;
   unsigned int w;
@@ -192,6 +202,7 @@ int main(void)
     pthread_t t[MOST];
     stop = 0;
     for (i = 0; i < with[w]; i++) pthread_create(&t[i], NULL, busy, (void *)(long)i);
+    if (with[w] < 0) pthread_create(&t[0], NULL, yspin, NULL);
     for (m = 0; m < MODES; m++) {
       double t0, t1, worst = 0, last;
       long k = 0;
@@ -209,10 +220,11 @@ int main(void)
       if (m == PIPE || m == RELAY) { char z = 0; if (write(toB[1], &z, 1) != 1) return 1; }
       else { work = ++n; fwake(&work); fwake(&asleep); }
       pthread_join(b, NULL);
-      printf("handoff: busy %d  %-6s %9.1f us each, worst %6.1f ms\n", with[w], names[m], (t1 - t0) * 1e6 / k, worst * 1000);
+      printf("handoff: %s %d  %-6s %9.1f us each, worst %6.1f ms\n", with[w] < 0 ? "yielder" : "busy", with[w] < 0 ? 1 : with[w], names[m], (t1 - t0) * 1e6 / k, worst * 1000);
     }
     stop = 1;
     for (i = 0; i < with[w]; i++) pthread_join(t[i], NULL);
+    if (with[w] < 0) pthread_join(t[0], NULL);
   }
   close(toRelay[1]);
   waitpid(relay, NULL, 0);
