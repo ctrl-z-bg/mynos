@@ -264,7 +264,7 @@ let image_base s0 =
 
 let emptied = [ "etc/secrets"; "var/log"; "var/trace"; "var/cache"; "var/hwinfo"; "home" ]
 let removed = [ "etc/ipc/name"; "etc/ipc/peers"; "etc/keymap"; "etc/ntp"; "etc/hosts"; "etc/services";
-                "etc/users"; "etc/autostart"; "etc/drivers"; "local/pkg/firstboot"; "local/pkg/.part" ]
+                "etc/users"; "etc/autostart"; "etc/drivers"; "etc/installed"; "local/pkg/firstboot"; "local/pkg/.part" ]
 
 (* what [keep] names on the copy: its files' bytes, by their paths there *)
 let rec kept_files f =
@@ -555,6 +555,9 @@ let run ~say job =
           write_file f (had ^ (if had = "" || had.[String.length had - 1] = '\n' then "" else "\n") ^ serial ^ "\n");
         say (Printf.sprintf "/etc/drivers/ahciwrite on it: %s, its own disk, writable by it" serial)) target_serial;
     if install then begin
+      (* the disk says it is one installed (the welcome window offers the
+         installer only on a system without it: mynos-85gq.1) *)
+      write_file (Filename.concat at "etc/installed") (Printf.sprintf "%s\n" t.name);
       let cfg = try In_channel.with_open_bin (Filename.concat at "boot/grub/grub.cfg") In_channel.input_all with Sys_error _ -> "" in
       let rec has i sub = i + String.length sub <= String.length cfg && (String.sub cfg i (String.length sub) = sub || has (i + 1) sub) in
       if not (has 0 "disk=$mynos_disk") then
