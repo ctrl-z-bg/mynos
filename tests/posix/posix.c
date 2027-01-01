@@ -245,6 +245,25 @@ static void empty_path(void)
   check("  the folder is still there", stat(".", &st) == 0 && S_ISDIR(st.st_mode));
   fd = open(".", O_RDONLY);
   check("  AT_EMPTY_PATH: the descriptor's own", fd >= 0 && fstatat(fd, "", &st, AT_EMPTY_PATH) == 0 && S_ISDIR(st.st_mode) && close(fd) == 0);
+  /* what Linux's /proc/self/fd/N says: the path it was opened by (Bun's
+     realpath opens with O_PATH, then reads it: mynos-n1kt.5) */
+  {
+    char cwd[PATH_MAX], in[64], got[PATH_MAX], rp[PATH_MAX];
+    ssize_t n;
+    int pf, ff;
+    getcwd(cwd, sizeof cwd);
+    pf = open(".", O_PATH | O_CLOEXEC);
+    snprintf(in, sizeof in, "/proc/self/fd/%d", pf);
+    n = readlink(in, got, sizeof got - 1);
+    check("  /proc/self/fd/N: a folder's path (O_PATH)", pf >= 0 && n == (ssize_t)strlen(cwd) && !memcmp(got, cwd, n) && close(pf) == 0);
+    ff = open("f", O_CREAT | O_WRONLY, 0644);
+    snprintf(in, sizeof in, "/proc/%d/fd/%d", (int)getpid(), ff);
+    n = readlink(in, got, sizeof got - 1);
+    got[n < 0 ? 0 : n] = 0;
+    check("  /proc/PID/fd/N: a file's", ff >= 0 && n > 0 && !strncmp(got, cwd, strlen(cwd)) && !strcmp(got + strlen(cwd), "/f")
+          && close(ff) == 0 && unlink("f") == 0);
+    check("  realpath of the folder", realpath(".", rp) && !strcmp(rp, cwd));
+  }
   check("  back", chdir(was) == 0 && rmdir(F("empty/in")) == 0 && rmdir(F("empty")) == 0);
 }
 

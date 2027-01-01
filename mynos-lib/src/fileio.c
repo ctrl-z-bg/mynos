@@ -2135,6 +2135,27 @@ const char * __mynos_dir_path(int fd)
   return NULL;
 }
 
+/* an open descriptor's path, absolute and clean, into buf: its length, or
+   -1 (EBADF; ENOENT for one with no path: a pipe, a socket, a device).
+   What Linux's /proc/self/fd/N says, and what Bun's realpath reads (it
+   opens a path with O_PATH, then asks): Claude Code took its working
+   directory for missing (mynos-n1kt.5). (__mynos_fd_path below: the
+   path as kept, for exec) */
+ssize_t __mynos_fd_link(int fd, char * buf, size_t n)
+{
+  char clean[CWD_MAX];
+  size_t len;
+  int slot = file_slot(std_fd(fd));
+  if (slot < 0) { errno = fcntl(fd, F_GETFL) < 0 ? EBADF : ENOENT; return -1; }
+  if (!files[slot].path || files[slot].path[0] != '/') { errno = ENOENT; return -1; }
+  if (absolute(files[slot].path, clean, sizeof clean) < 0) return -1;
+  len = strlen(clean) + 1;
+  if (len > n) len = n;
+  if (len) buf[0] = '/';
+  if (len > 1) memcpy(buf + 1, clean, len - 1);
+  return (ssize_t)len;
+}
+
 int fchdir(int fd)
 {
   const char * path = __mynos_dir_path(fd);
