@@ -7790,5 +7790,7 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   took a firmware's framebuffer only below 4 GB. An Alder Lake's graphics
   have their window at 256 GB (Linux, on the ASUS: BAR 2 at 0x4000000000):
   the screen would have stayed black, the kernel running. The gigabyte it is
-  in is now put in the direct map at boot (fbcon.c). Not tried: QEMU's
-  displays have no window up there.
+  in is now put in the direct map at boot (fbcon.c). QEMU's displays have
+  no window up there: tried with a kernel changed for it, whose console drew
+  QEMU's screen through an address 256 GB higher (6 GB, UEFI, 1920x1080).
+  The desktop's own mapping, and the real thing: not tried.
