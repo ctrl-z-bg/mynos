@@ -32,6 +32,7 @@ uint32_t readyQueueNElem();
 void sched_wake_soon(tss_t * t);
 int sched_tick_wakee(void);
 int sched_yield_idle(void);
+void sched_yield_turn(void);
 void sched();
 
 // timer queue stuff

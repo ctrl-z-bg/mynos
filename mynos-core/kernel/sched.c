@@ -117,25 +117,55 @@ void sched_wake_soon(tss_t * t) {
   arch_cpu()->wakee_idle = 0;
 }
 
-/* sched_yield with nothing to yield to (x86-64's syscall_entry, before
-   the big lock; mynos-5xe5): 1 if every ready thread runs already, so
-   that the call would only pick its own thread again. A thread calling
-   it in a loop (wined3d waiting for its command thread) entered the
-   kernel flat out, and on several processors every other one found the
-   lock taken at most of its own ways in: Direct3D's command thread got
-   0-1 frames a second done in Wine, against 81 from the program's own
-   thread. Read without the lock: a thread made ready meanwhile is run
-   by its waker's kick or the next tick, as if the yield came before.
-   Running threads stay in the ready queue; the idle ones never are. */
+/* another processor's wakee, not running yet: that processor runs it when
+   its thread blocks (sched_wake_soon, a send's sync_wake) */
+static int wakee_elsewhere(tss_t * t) {
+  struct cpu * me = arch_cpu();
+  uint32_t i;
+  for (i = 0; i < ncpus; i++)
+    if (&cpus[i] != me && __atomic_load_n(&cpus[i].wakee, __ATOMIC_RELAXED) == t) return 1;
+  return 0;
+}
+
+/* sched_yield: gives the processor to a ready thread waiting for one, if
+   any; not to another processor's wakee (mynos-5xe5). With one ready queue
+   for all, a thread yielding in a loop (wined3d waiting for its command
+   thread) took the thread just woken by an answer, which its waker's
+   processor was to run next, and the two swapped processors at every
+   message: Direct3D's command thread got 0-1 frames a second done in
+   Wine, against 81 from the program's own thread. Linux's yield, too,
+   stays within its processor's queue. */
+static int yielding;
+
+void sched_yield_turn(void) {
+  yielding = 1;                 /* (sched reads it and clears it: it may
+                                   switch to another thread first) */
+  sched();
+}
+
+/* ... and with nothing to yield to, answered before the big lock
+   (x86-64's syscall_entry): 1 if every ready thread runs already or is
+   another processor's wakee, so that the call would only pick its own
+   thread again. A yield in a loop otherwise entered the kernel flat out,
+   and on several processors every other one found the lock taken at
+   most of its own ways in. Read without the lock: a thread made ready
+   meanwhile is run by its waker's kick or the next tick, as if the yield
+   came before. Running threads stay in the ready queue; the idle ones
+   never are. */
 int sched_yield_idle(void) {
   struct cpu * c = arch_cpu();
-  uint32_t i, running = 0;
+  uint32_t i, j, spoken = 0;
   if (c->wakee || c->flush || c->thread == c->idle) return 0;
   for (i = 0; i < ncpus; i++) {
     tss_t * t = __atomic_load_n(&cpus[i].thread, __ATOMIC_RELAXED);
-    if (t && t != cpus[i].idle) running++;
+    tss_t * w = __atomic_load_n(&cpus[i].wakee, __ATOMIC_RELAXED);
+    if (t && t != cpus[i].idle) spoken++;
+    if (w && &cpus[i] != c) {
+      for (j = 0; j < ncpus && __atomic_load_n(&cpus[j].thread, __ATOMIC_RELAXED) != w; j++) ;
+      if (j == ncpus) spoken++;
+    }
   }
-  return __atomic_load_n(&readyQueue.nelem, __ATOMIC_RELAXED) <= running;
+  return __atomic_load_n(&readyQueue.nelem, __ATOMIC_RELAXED) <= spoken;
 }
 
 /* at processor 0's tick (1 ms): a wake-up left pending since the last
@@ -314,7 +344,9 @@ void sched() {
      robin waited up to a tick (doc/decisions/smp.md) */
   {
     uint32_t n = readyQueueNElem(), k;
+    int y = yielding;
     tss_t * next = NULL, * w = arch_cpu()->wakee;
+    yielding = 0;
     arch_cpu()->wakee = NULL;
     /* the thread its thread woke first, if still ready and free
        (sched_wake_soon) */
@@ -326,6 +358,7 @@ void sched() {
       tss_t * t = readyQueueNext();
       if (t->pid == 0 || stopped(t)) continue;
       if (t != oldThread && running_elsewhere(t)) continue;
+      if (y && t != oldThread && wakee_elsewhere(t)) continue;
       next = t;
       break;
     }
