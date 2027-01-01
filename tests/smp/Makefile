@@ -13,7 +13,7 @@ LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink
 
-all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness compat32 dmapages
+all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness compat32 dmapages yieldspin
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
@@ -59,6 +59,10 @@ argrace: argrace.o ../../mynos-lib/lib/libmynos.a
 kcount: kcount.o ../../mynos-lib/lib/libmynos.a
 	$(CC) kcount.o -o kcount $(LDFLAGS)
 
+# threads yielding in a loop (mynos-5xe5): tools/run-tests.sh, lane a
+yieldspin: yieldspin.o ../../mynos-lib/lib/libmynos.a
+	$(CC) yieldspin.o -o yieldspin $(LDFLAGS)
+
 # which threads had the processors, every half second (mynos-5xe5)
 thtop: thtop.o ../../mynos-lib/lib/libmynos.a
 	$(CC) thtop.o -o thtop $(LDFLAGS)
@@ -67,4 +71,4 @@ smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/pri
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
 clean:
-	rm -f *~ *.o *.cm[io] smp kcount thtop heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte
+	rm -f *~ *.o *.cm[io] smp kcount thtop yieldspin heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte

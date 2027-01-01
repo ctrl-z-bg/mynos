@@ -604,6 +604,14 @@ if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" != i386 ]; then
         -- -display none -serial null -serial "file:$tmp/logts" || true
     cat "$tmp/logts" >> "$part"
 fi
+# threads yielding in a loop: what they cost the others' calls, and
+# signals, SIGKILL and turns still theirs (x86-64's yield without the big
+# lock, mynos-5xe5)
+if [ -f tests/smp/yieldspin ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/yieldspin \
+        -- -display none -serial null -serial "file:$tmp/logys" || true
+    cat "$tmp/logys" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -4366,6 +4374,7 @@ if [ -f tests/smp/heap ]; then
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
+    [ "${ARCH:-i386}" != x86_64 ] || expect "yieldspin: all checks passed" # threads yielding in a loop (mynos-5xe5)
 fi
 expect "abi: all checks passed"
 if [ -f tests/posix/ramdisk.dsk ]; then
