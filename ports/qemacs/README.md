@@ -46,3 +46,6 @@ of it again with the Terminal window's `TERM=xterm-256color`.
 Revision 9 checked 2026-12-24 (next 85c2e61e) the same way on the three
 architectures, without the table's patch: `M-!`, `M-x compile`, `M-x shell`,
 `exit`, `C-x C-c`; on i386 again with `TERM=xterm-256color`.
+Revision 10 (Zeta's `stand` and `cells` coloured) checked 2027-01-01
+(next 12164117) on the three architectures, installed by pkg in the
+Terminal window: a Zeta buffer, `M-!`, `M-x shell`, `exit`, `C-x C-c`.
