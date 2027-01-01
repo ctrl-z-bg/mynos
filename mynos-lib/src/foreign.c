@@ -51,6 +51,8 @@
 #include <sys/uio.h>
 #include <dirent.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <sys/sysmacros.h>
 #include "mynos.h"
 
 long mynos_faultCall(int op, unsigned long a, unsigned long b);   /* faults.c */
@@ -87,6 +89,49 @@ static long close_range_(unsigned int first, unsigned int last, unsigned int fla
 struct linux_dirent64_ { unsigned long long ino; long long off; unsigned short reclen; unsigned char type; char name[]; };
 #define DIRS 16
 static struct { int fd; DIR * d; } dirs[DIRS];
+/* statx (332): Linux's stat of today, its own layout (256 bytes), from
+   fstatat's answer. What programs built on a newer Linux ask first, and
+   Bun's without falling back: Claude Code took "/home/user" for missing
+   (mynos-n1kt.5). The basic fields only (STATX_BASIC_STATS); no birth time */
+struct lx_statx_time { int64_t sec; uint32_t nsec; int32_t reserved; };
+struct lx_statx {
+  uint32_t mask, blksize;
+  uint64_t attributes;
+  uint32_t nlink, uid, gid;
+  uint16_t mode, spare0;
+  uint64_t ino, size, blocks, attributes_mask;
+  struct lx_statx_time atime, btime, ctime, mtime;
+  uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+  uint64_t spare[14];
+};
+_Static_assert(sizeof(struct lx_statx) == 256, "statx: Linux's layout");
+
+static void lx_time(struct lx_statx_time * t, const struct timespec * s)
+{
+  t->sec = s->tv_sec; t->nsec = (uint32_t)s->tv_nsec; t->reserved = 0;
+}
+
+static long statx_(int dirfd, const char * path, int flags, struct lx_statx * x)
+{
+  struct stat st;
+  int r;
+  if (!path || !x) return -EFAULT;
+  flags &= ~0x6000;                          /* (AT_STATX_SYNC_*: nothing to sync here) */
+  if ((flags & AT_EMPTY_PATH) && !path[0]) r = fstat(dirfd, &st);
+  else r = fstatat(dirfd, path, &st, flags & ~AT_EMPTY_PATH);
+  if (r < 0) return -(long)errno;
+  memset(x, 0, sizeof *x);
+  x->mask = 0x7ff;                           /* (STATX_BASIC_STATS) */
+  x->blksize = (uint32_t)st.st_blksize;
+  x->nlink = (uint32_t)st.st_nlink; x->uid = st.st_uid; x->gid = st.st_gid;
+  x->mode = (uint16_t)st.st_mode;
+  x->ino = st.st_ino; x->size = (uint64_t)st.st_size; x->blocks = (uint64_t)st.st_blocks;
+  lx_time(&x->atime, &st.st_atim); lx_time(&x->ctime, &st.st_ctim); lx_time(&x->mtime, &st.st_mtim);
+  x->rdev_major = major(st.st_rdev); x->rdev_minor = minor(st.st_rdev);
+  x->dev_major = major(st.st_dev); x->dev_minor = minor(st.st_dev);
+  return 0;
+}
+
 static long getdents64_(int fd, char * buf, size_t count)
 {
   struct dirent * e;
@@ -173,6 +218,7 @@ long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f
   case SYS_stat: r = linux_answer(stat((const char *)a, (struct stat *)b)); break;
   case SYS_lstat: r = linux_answer(lstat((const char *)a, (struct stat *)b)); break;
   case SYS_newfstatat: r = linux_answer(fstatat((int)a, (const char *)b, (struct stat *)c, (int)d)); break;
+  case SYS_statx: r = statx_((int)a, (const char *)b, (int)c, (struct lx_statx *)e); break;
   case SYS_lseek: r = linux_answer(lseek((int)a, (off_t)b, (int)c)); break;
   case SYS_pread64: r = linux_answer(pread((int)a, (void *)b, (size_t)c, (off_t)d)); break;
   case SYS_pwrite64: r = linux_answer(pwrite((int)a, (const void *)b, (size_t)c, (off_t)d)); break;
