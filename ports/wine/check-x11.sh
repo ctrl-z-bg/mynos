@@ -49,7 +49,7 @@
 # build/mesa-ARCH/stage) goes into the repository: wine needs it. Its lines
 # in shots/np.txt; screens gl1-gl4 while it runs; VirtualGL's own words
 # (VGL_VERBOSE) in np.err. XDEBUG=CHANNELS: Wine's debug channels for APP too
-# (+wgl: its pixel formats).
+# (+wgl: its pixel formats). VGLTRACE=1: VirtualGL's calls traced (VGL_TRACE).
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -95,6 +95,7 @@ esac
 printf "APP='%s'\n" "${APP:-notepad}" >> $w/t.sh
 printf "XD='%s'\n" "${XDEBUG:-}" >> $w/t.sh
 [ -z "${GL:-}" ] || echo 'export VGL_VERBOSE=1' >> $w/t.sh
+[ -z "${VGLTRACE:-}" ] || echo 'export VGL_TRACE=1' >> $w/t.sh
 cat >> $w/t.sh <<'X'
 /usr/local/pkg/xserver/bin/Xmynos :0 -ac > /home/user/x.log 2>&1 &
 sleep 4
