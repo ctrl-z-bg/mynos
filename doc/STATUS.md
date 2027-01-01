@@ -6183,3 +6183,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
   used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
   1.25, not published yet.
+- **2027-01-01** — `gputop` (mynos-64qu): is the GPU working, and for which programs; utils 1.8 published for MyNOS 2.1 (mynos-packages
+  395a64f, from next a96ab31f). The engines' busy time needs a system from a96ab31f on; an older one's services say they do not tell it.
