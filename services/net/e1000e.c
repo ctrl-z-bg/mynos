@@ -619,7 +619,7 @@ static void hw_start(void)
   W32(RAH0, the_mac[4] | the_mac[5] << 8 | RAH_AV);
   for (i = 0; i < (gen == C82574 ? 128 : 32); i++) W32(MTA + 4 * i, 0);
 
-  W32(CTRL, (R32(CTRL) | CTRL_SLU) & ~(CTRL_FRCSPD | CTRL_FRCDPX | CTRL_RFCE | CTRL_TFCE));
+  W32(CTRL, (R32(CTRL) | CTRL_SLU) & ~(CTRL_GIO_MASTER_DISABLE | CTRL_FRCSPD | CTRL_FRCDPX | CTRL_RFCE | CTRL_TFCE));
 
   W32(TDBAL, (uint32_t)tx_ring);
   W32(TDBAL + xBAH, tx_ring >> 32);

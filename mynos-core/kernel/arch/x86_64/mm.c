@@ -88,9 +88,11 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
     pte_t * dpdpt = PHYS_TO_VIRT(boot[256] & ~0xFFFUL);
     paddr_t gb, last = (((paddr_t)__total_phy_pages << 12) + (1UL << 30) - 1) >> 30;
     for (gb = 4; gb < last && gb < 512; gb++) {
-      paddr_t t = new_table();
+      paddr_t t;
       pte_t * d;
       int k;
+      if (dpdpt[gb] & PF_PRESENT) continue;      /* (the framebuffer's: fbcon.c) */
+      t = new_table();
       if (!t) KPANIC("no frame for the direct map");
       d = PHYS_TO_VIRT(t);
       for (k = 0; k < 512; k++)

@@ -167,16 +167,42 @@ static void text_again(void)
   text_on = 1;
 }
 
+/* A framebuffer past the first 4 GB (an Alder Lake's graphics have their
+   window at 256 GB, where its firmware puts it: mynos-cdeq): the direct
+   map's gigabytes that hold it made here, in the boot's tables, which
+   mm.c keeps; 2 MB pages, as start.asm's for the first four. The page
+   directories, two at most (a framebuffer across two gigabytes) */
+static uint64_t high_pd[2][512] __attribute__((aligned(4096)));
+#define DIRECT_MAP_GB 512                   /* (one PDPT) */
+static uint64_t * pd_entry(paddr_t a)
+{
+  extern uint64_t boot_pd_high[];           /* start.asm's: the first 4 GB */
+  extern char boot_pml4[];
+  static paddr_t gb[2];
+  uint64_t * pml4 = (uint64_t *)boot_pml4, * pdpt;
+  int i, k;
+  if (a < (4ULL << 30)) return &boot_pd_high[a >> 21];
+  for (i = 0; i < 2 && gb[i] && gb[i] != a >> 30; i++) ;
+  if (i == 2) return NULL;
+  if (!gb[i]) {
+    gb[i] = a >> 30;
+    for (k = 0; k < 512; k++) high_pd[i][k] = (gb[i] << 30) + ((paddr_t)k << 21) + 0x83;   /* present, written, 2 MB */
+    pdpt = PHYS_TO_VIRT(pml4[256] & 0x000FFFFFFFFFF000ULL);
+    pdpt[gb[i]] = (uint64_t)BOOT_PA(high_pd[i]) | 3;
+  }
+  return &high_pd[i][(a >> 21) & 511];
+}
+
 /* at boot (boot.c), before the first message: the text on the
    firmware's framebuffer, if Multiboot2 gave one we can draw (32 or 24
-   bits a pixel, RGB, within the direct map) */
+   bits a pixel, RGB, within what the direct map can reach, 512 GB) */
 void x86_fb_text_init(void)
 {
   const struct x86_boot_fb * f = &x86_boot_fb;
   int i;
   if (!f->addr) return;
   if (f->type != 1 || (f->bpp != 32 && f->bpp != 24) || f->width < TEXT_W || f->height < TEXT_H ||
-      f->addr + (paddr_t)f->pitch * f->height > (4ULL << 30)) {
+      f->addr + (paddr_t)f->pitch * f->height > ((paddr_t)DIRECT_MAP_GB << 30)) {
     fb_said = 1;                            /* (said at the first message) */
     return;
   }
@@ -189,17 +215,18 @@ void x86_fb_text_init(void)
   left = (fb_w - TEXT_W * scale) / 2;
   top = (fb_h - TEXT_H * scale) / 2;
   for (i = 0; i < 16; i++) palette[i] = pixel(vga_rgb[i]);
-  /* the direct map's 2 MB pages over it write-combining (PWT: the PAT's
-     entry 1, gdt.c, from arch_init_kernel_space on), where they hold no
-     RAM (a GPU's window; not QEMU's ramfb, in RAM) */
+  /* the direct map's 2 MB pages over it, made if it has none there;
+     write-combining (PWT: the PAT's entry 1, gdt.c, from
+     arch_init_kernel_space on) where they hold no RAM (a GPU's window;
+     not QEMU's ramfb, in RAM) */
   {
-    extern uint64_t boot_pd_high[];
     paddr_t a = f->addr & ~0x1FFFFFULL, end = f->addr + (paddr_t)f->pitch * f->height;
-    if (x86_64_device_phys_ok(a, (uint32_t)(((end + 0x1FFFFF) & ~0x1FFFFFULL) - a) >> 12))
-      for (; a < end; a += 0x200000) {
-        boot_pd_high[a >> 21] |= 8;
-        __asm__ volatile ("invlpg (%0)" : : "r"(PHYS_TO_VIRT(a)) : "memory");
-      }
+    int wc = x86_64_device_phys_ok(a, (uint32_t)(((end + 0x1FFFFF) & ~0x1FFFFFULL) - a) >> 12);
+    for (; a < end; a += 0x200000) {
+      uint64_t * e = pd_entry(a);
+      if (wc && e) *e |= 8;
+      __asm__ volatile ("invlpg (%0)" : : "r"(PHYS_TO_VIRT(a)) : "memory");
+    }
   }
   glyphs_init();
   video_base = (unsigned long)cells;
@@ -218,7 +245,8 @@ void x86_fb_say(void)
   print_uint(f->width); printk("x"); print_uint(f->height);
   printk(", "); print_uint(f->bpp); printk(" bits, type "); print_uint(f->type);
   printk(", pitch "); print_uint(f->pitch); printk(", at ");
-  print_uint_hex(f->addr);
+  if (f->addr >> 32) { print_uint_hex((uint32_t)(f->addr >> 32)); printk(":"); }
+  print_uint_hex((uint32_t)f->addr);
   printk(fb_said == 2 ? ": the console on it\n" : ": not usable here\n");
 }
 

@@ -7786,3 +7786,9 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
 - **Checked:** `tests/smp/bigpc.sh`, by hand: GRUB under UEFI, 48 GB and 16
   processors, and 2 GB and 4. The suite starts by Multiboot 1, which gives
   MyNOS less than 4 GB: this path is not in it. Not on a real PC.
+- **Found by reading, before the first start on such a PC:** the console
+  took a firmware's framebuffer only below 4 GB. An Alder Lake's graphics
+  have their window at 256 GB (Linux, on the ASUS: BAR 2 at 0x4000000000):
+  the screen would have stayed black, the kernel running. The gigabyte it is
+  in is now put in the direct map at boot (fbcon.c). Not tried: QEMU's
+  displays have no window up there.
