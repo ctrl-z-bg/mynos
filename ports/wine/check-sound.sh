@@ -103,6 +103,7 @@ cp $tree/tests/sound/ringtest $r/home/user/       # (a native stream, for compar
 echo 'start /usr/local/pkg/tonemic/tonemic' > $r/local/pkg/services/tonemic.rc
 $cc -O2 -o $r/home/user/sound.exe ports/wine/tests/sound.c -lole32 -lwinmm -ldsound
 $cc -O2 -o $r/home/user/wsstall.exe ports/wine/tests/wsstall.c -ladvapi32   # (SCRIPT=ports/wine/tests/wsstall.sh)
+$cc -O2 -o $r/home/user/writecost.exe ports/wine/tests/writecost.c      # (SCRIPT=ports/wine/tests/writecost.sh)
 if [ -n "${WOW64:-}" ]; then
     c32=build/wine-$arch/llvm-mingw/bin/i686-w64-mingw32-clang
     $c32 -O2 -o $r/home/user/hello32.exe ports/wine/tests/hello32.c
