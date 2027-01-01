@@ -68,7 +68,9 @@ val set_contention :
     the address its bus holds then: IR, HL, PC...). A port's 4: [io_early
     now port] gives the T-state after its first, when the port is read or
     written, [io_late now port] the T-state after the other three. An
-    instruction's T-states are then its constant plus the delays. *)
+    instruction's T-states are then its constant plus the delays.
+    Invalid_argument in a core built without contention (a machine's
+    z80_config.ml: [let contention = false], the MSX's). *)
 
 val set_contention_table :
   t -> delays:Bytes.t -> pages:int -> io_early:(int -> int -> int) -> io_late:(int -> int -> int) -> unit
