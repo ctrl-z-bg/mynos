@@ -3270,6 +3270,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     upto b 240 '^recording: /home/user/f\.trace'
     tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; measured f; sleep $((2 * slow))
     # and while it runs a part delegated
+    # (b's disk, 16 MB, is too small for all the recordings: two measured go)
+    tk b 'rm /home/user/d.trace; rm /home/user/c.trace; echo room-made\n'; upto b 30 '^room-made$'
     for m in a b; do start_on $m 'cp /home/user/plain.env /etc/agent.env; echo rules-plain\n' 'rules-plain$'; done
     start_on a 'agentd.byte &\n' 'agentd: service agent'
     n=$(tasks_on_a 'agentd: task [0-9]+, for b ')
@@ -3321,7 +3323,7 @@ after = s[s.index("\nunimp-listed"):]
 print("ipcunimport: " + ("ok imported again" if "\na/whoami\n" in after else "FAIL not imported again"))
 ' >> "$part"
     if [ -n "${KEEP:-}" ]; then
-        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/home/user/m.trace ::/home/user/m.json ::/home/user/d.trace ::/home/user/c.trace ::/home/user/o.trace ::/home/user/f.trace ::/home/user/g.trace ::/home/user/n.trace $w/" ;
+        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/home/user/m.trace ::/home/user/m.json ::/home/user/o.trace ::/home/user/f.trace ::/home/user/g.trace ::/home/user/n.trace $w/" ;
             cp "$w"/*.trace "$w/m.json" "$tmp/" 2>/dev/null || true
     fi
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'tracetest: .*' | sed 's/^tracetest:/ipctrace:/' >> "$part"

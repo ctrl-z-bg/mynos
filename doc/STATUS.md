@@ -6185,3 +6185,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   1.25, not published yet.
 - **2027-01-01** — `gputop` (mynos-64qu): is the GPU working, and for which programs; utils 1.8 published for MyNOS 2.1 (mynos-packages
   395a64f, from next a96ab31f). The engines' busy time needs a system from a96ab31f on; an older one's services say they do not tell it.
+- **2027-01-01** — The pointer held (mynos-ep9e): a window with the keys may take the mouse's distances (display/1 `hold_pointer`, the event
+  `motion`), so a game that looks round has no screen edge; Ctrl-Alt-Esc, or anything that takes the keys, gives the pointer back. Xmynos
+  and SDL 3 ask for it. Tests: tests/viewer ("hold: ..."), lane c; not tried on a real board yet. xserver revision 3 not published.
+- **2027-01-01** — mesa 26.3.3-3 published for MyNOS 2.1 (mynos-packages 7bfcf2e): on Intel buffers up to 64 MB, as Wine's Direct3D
+  takes them (mynos-rozu). `ports/mesa/build.sh` unpacks a source again when its patch changed.
