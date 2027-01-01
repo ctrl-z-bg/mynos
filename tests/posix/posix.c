@@ -5162,6 +5162,40 @@ static int fc_spawned(void)
   if (posix_spawn(&c, "/posix", NULL, NULL, av, environ) != 0) return 1;
   return waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }
+/* libmynos's own emulator (MYNOS_FOREIGN=linux's), on a thread: a call,
+   then one from a thread-local destructor that runs after the emulator's
+   stack was freed (the key made after its key: run after it). The freed
+   stack was switched to and the call faulted at its top (mynos-n1kt.5:
+   Claude Code, Bun's thread-local destructors) */
+void __mynos_foreign_on(void);                    /* faults.c */
+static volatile long fc_late = -1;
+static pthread_key_t fc_key;
+static void fc_late_call(void * v) { (void)v; fc_late = foreign_raw(SYS_getpid); }
+static void * fc_thread(void * x)
+{
+  long a = foreign_raw(SYS_getpid);
+  (void)x;
+  pthread_key_create(&fc_key, fc_late_call);
+  pthread_setspecific(fc_key, (void *)1);
+  return (void *)a;
+}
+static int fc_emulated(void)
+{
+  pthread_t t;
+  void * a = NULL;
+  __mynos_foreign_on();
+  native51(MYNOS_FAULTS_FOREIGN, (long)__executable_start, (long)foreign_raw);
+  if (pthread_create(&t, NULL, fc_thread, NULL) != 0) return 2;
+  pthread_join(t, &a);
+  return (long)a == getpid() && fc_late == getpid() ? 7 : 1;
+}
+static int fc_emulated_child(void)
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) fc_end(fc_emulated());
+  return c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
 #endif
 
 static void foreign_calls(void)
@@ -5172,6 +5206,8 @@ static void foreign_calls(void)
   check("foreign: from inside the range: run as before", fc_child(fc_inside) == 7);
   check("foreign: a fork keeps the range", fc_child(fc_forked) == 7);
   check("foreign: a spawned program starts without", fc_child(fc_spawned) == 7);
+  check("foreign: libmynos's emulator on a thread, a call after its stack was freed (a thread-local destructor's)",
+        fc_emulated_child() == 7);
   check("foreign: a range not the caller's refused",
         native51(MYNOS_FAULTS_FOREIGN, 0x10, 0x8) != 0 && native51(MYNOS_FAULTS_FOREIGN, 0, 0) == 0);
 #endif

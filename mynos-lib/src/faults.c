@@ -268,10 +268,18 @@ long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f
    on it already (a handler's, in a call that waits) goes on below. */
 #define FOREIGN_STACK (256 * 1024)
 static __thread char * foreign_top;
+static __thread int foreign_ended;      /* (its stack freed: the thread is ending) */
 static pthread_key_t foreign_key;
 static pthread_once_t foreign_once = PTHREAD_ONCE_INIT;
+/* the key's destructor, on the ending thread. Calls may still come after it
+   (Bun's and JavaScriptCore's thread-local destructors, made later): they
+   run on the thread's own stack, as before there was this one; foreign_top
+   kept pointing at the freed stack, and the next call's switch faulted at
+   its top (mynos-n1kt.5: Claude Code's Bash tool, its screen) */
 static void foreign_stack_free(void * top)
 {
+  foreign_top = NULL;
+  foreign_ended = 1;
   munmap((char *)top - FOREIGN_STACK - 4096, FOREIGN_STACK + 4096);
 }
 static void foreign_key_make(void) { pthread_key_create(&foreign_key, foreign_stack_free); }
@@ -299,6 +307,7 @@ static long foreign_run(void * p)
 /* the thread's (0: none, no memory) */
 static int foreign_stack(void)
 {
+  if (foreign_ended) return 0;
   if (!foreign_top) {
     char * m = mmap(NULL, FOREIGN_STACK + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (m == MAP_FAILED) return 0;
