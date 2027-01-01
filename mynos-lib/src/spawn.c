@@ -175,13 +175,16 @@ void * mynos_ramdisk(unsigned long * len) {
 }
 
 /* dmaAlloc (39): npages of RAM in one physical piece, mapped here, its
-   physical address in *phys; NULL if there is none (or without the io
+   physical address in *phys (MYNOS_DMA_SCATTERED: each page's in phys[]); NULL if there is none (or without the io
    privilege). Freed when the process ends. */
 void * mynos_dmaAlloc(int npages, unsigned long * phys) {
   unsigned long p = 0;
-  unsigned long r = (unsigned long)__mynos_syscall(39, npages, (long)&p, 0, 0, 0);
+  int all = (npages & MYNOS_DMA_SCATTERED) != 0;             /* (phys: an array) */
+  unsigned long r;
+  if (all && !phys) return NULL;
+  r = (unsigned long)__mynos_syscall(39, npages, (long)(all ? phys : &p), 0, 0, 0);
   if (r >= (unsigned long)-4096) return NULL;
-  if (phys) *phys = p;
+  if (phys && !all) *phys = p;
   return (void *)r;
 }
 

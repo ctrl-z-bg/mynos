@@ -70,6 +70,7 @@ service on sshd
 | `filesystem fat` or `ext2` | MyNOS's disk FAT (the default) or ext2 (doc/decisions/ext2-system-disk.md) |
 | `verbose yes` | the kernel's and the services' messages on the screen while it starts |
 | `ocaml-native yes` | a Pi: OCaml's native compiler on the card (`pkg optimize`; 35 MB) |
+| `partitions mbr` or `gpt` | MyNOS's imager installing on a PC's own disk: an MBR, as a BIOS starts it, or a GPT, as UEFI does; without it, as this PC started the stick |
 | `keep PATH` | MyNOS's imager, `--from self`: a file or folder of that MyNOS kept on the copy (From MyNOS itself, below) |
 
 ## 2. The plan, first

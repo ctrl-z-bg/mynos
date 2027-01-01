@@ -149,7 +149,7 @@ sshin "echo $SATA1 > /etc/drivers/ahciwrite"
 sshin imager -n /home/user/install.profile ahci0 > "$T/plan"
 sed 's/^/      plan: /' "$T/plan"
 check "the plan: MyNOS installed on it, a GPT and its ESP, ahciwrite; nothing written" \
-    'grep -q "ahci0: MyNOS installed on it, as a UEFI PC starts it: a GPT, an EFI system partition of 4096 MB" "$T/plan" &&
+    'grep -q "ahci0: MyNOS installed on it, as a UEFI PC starts it (this machine was started by UEFI): a GPT, an EFI system partition of 4096 MB" "$T/plan" &&
      grep -q "ahciwrite naming its serial on it" "$T/plan" && ! grep -q writing "$T/plan" && [ "$(sha "$T/tm1.img")" = "$before" ]'
 t0=$(date +%s)
 SSH_TIMEOUT=1200 sshin imager --yes /home/user/install.profile ahci0 --from self > "$T/inst"; st=$?

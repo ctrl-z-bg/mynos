@@ -66,6 +66,7 @@ type t = {
   mutable filesystem : string;
   mutable ocaml_native : bool;
   mutable keep : string list;                (* MyNOS paths of this machine kept on a copy of it *)
+  mutable partitions : string option;        (* a machine's own disk: "mbr" or "gpt" (else as it starts) *)
 }
 
 let published = Pkgdb.default_url
@@ -101,7 +102,7 @@ let parse ~path ~text ~resolve ~load =
   let p = { path; machine = ""; name = None; keymap = None; wifi_ssid = None; wifi_pass = None; wifi_env = None;
             llm = None; telegram = None; ssh_host_key = None; ssh_keys = []; ntp = []; hosts = []; packages = [];
             services = []; files = []; secrets = []; packages_from = published; size = None; verbose = None;
-            filesystem = "fat"; ocaml_native = false; keep = [] } in
+            filesystem = "fat"; ocaml_native = false; keep = []; partitions = None } in
   List.iteri (fun i line ->
       let n = i + 1 in
       let line = String.trim line in
@@ -167,6 +168,11 @@ let parse ~path ~text ~resolve ~load =
           (match int_of_string_opt (one ()) with
            | Some s when s >= 256 && String.for_all (fun c -> c >= '0' && c <= '9') (one ()) -> p.size <- Some s
            | _ -> fail "megabytes, 256 at least")
+        | "partitions" ->
+          (* MyNOS's imager installing on a machine's own disk: an MBR, as a
+             BIOS starts it, or a GPT, as UEFI does (mynos-hxql); without it,
+             as this machine was started *)
+          let w = one () in if w <> "mbr" && w <> "gpt" then fail "mbr or gpt"; p.partitions <- Some w
         | "filesystem" -> let w = one () in if w <> "fat" && w <> "ext2" then fail "fat or ext2"; p.filesystem <- w
         | "verbose" -> p.verbose <- Some (yes_no ())
         | "ocaml-native" -> p.ocaml_native <- yes_no ()

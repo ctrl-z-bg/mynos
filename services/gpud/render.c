@@ -27,6 +27,7 @@
 #include <time.h>
 #include <errno.h>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <sys/random.h>
 #include <mynos.h>
 #include <mynos_wire.h>
@@ -45,19 +46,61 @@ static pthread_cond_t work = PTHREAD_COND_INITIALIZER, news = PTHREAD_COND_INITI
 
 /* ---- memory ---- */
 
-#define ARENAS 24
-#define ARENA_PAGES 4096
+/* Arenas, taken as needed. The buffers': scattered pages (the GPU's own page
+   tables put them in order; a machine hours up has no large pieces left,
+   mynos-9t3u), given back once no program is left and the engine is off: no
+   cache of the GPU's then holds a write to them. An address space's table
+   that must be one physical piece: an arena of its own, kept for the next one. */
+#define ARENAS 128
+#define ARENA_PAGES 1024                      /* (more for a buffer that needs more) */
+#define TOTAL_PAGES (384L << 8)               /* 384 MB */
+#define BUFFER_BYTES (64L << 20)              /* (the kernel's most in one call) */
 #define RETIRED 2048
 struct piece { int a, first, pages; };                       /* pages 0: none */
-static struct { unsigned char * p; unsigned long phys; int pages; unsigned char used[ARENA_PAGES]; } arena[ARENAS];
-static int narena;
+static struct { unsigned char * p, * used; unsigned long * phys; int pages, whole; } arena[ARENAS];   /* (p NULL: none) */
+static long total, loose;                     /* pages in them; in the buffers' */
 static struct { struct piece m; int pid; } retired[RETIRED];
 static int nretired;
 
 static unsigned char * piece_cpu(struct piece m) { return arena[m.a].p + (size_t)m.first * 4096; }
-static unsigned long piece_phys(struct piece m) { return arena[m.a].phys + (unsigned long)m.first * 4096; }
+static const unsigned long * piece_pages(struct piece m) { return arena[m.a].phys + m.first; }
+static unsigned long piece_phys(struct piece m) { return *piece_pages(m); }      /* (the first page's) */
 
 static void piece_mark(struct piece m, int v) { memset(arena[m.a].used + m.first, v, (size_t)m.pages); }
+
+static int arena_new(int a, int pages, int whole)
+{
+  int i;
+  if (total + pages > TOTAL_PAGES) return -1;
+  arena[a].used = calloc(1, (size_t)pages);
+  arena[a].phys = calloc((size_t)pages, sizeof *arena[a].phys);
+  if (arena[a].used && arena[a].phys)
+    arena[a].p = mynos_dmaAlloc(pages | MYNOS_DMA_UNCACHED | (whole ? 0 : MYNOS_DMA_SCATTERED), arena[a].phys);
+  if (!arena[a].p) { free(arena[a].used); free(arena[a].phys); return -1; }
+  if (whole) for (i = 1; i < pages; i++) arena[a].phys[i] = arena[a].phys[0] + (unsigned long)i * 4096;
+  arena[a].pages = pages; arena[a].whole = whole;
+  total += pages;
+  if (!whole) loose += pages;
+  return 0;
+}
+
+/* (hw and lk held, no session, the engine off) the buffers' arenas given
+   back. A page a program still has mapped is that program's until it ends:
+   the kernel counts */
+static void arenas_back(void)
+{
+  int a, i, n = 0;
+  for (a = 0; a < ARENAS; a++) {
+    if (!arena[a].p || arena[a].whole) continue;
+    munmap(arena[a].p, (size_t)arena[a].pages * 4096);
+    free(arena[a].used); free(arena[a].phys);
+    arena[a].p = NULL;
+    total -= arena[a].pages;
+    loose -= arena[a].pages;
+  }
+  for (i = 0; i < nretired; i++) if (arena[retired[i].m.a].p) retired[n++] = retired[i];
+  nretired = n;
+}
 
 static void reap(void)
 {
@@ -68,35 +111,32 @@ static void reap(void)
   nretired = n;
 }
 
-/* (lk held) pages for process pid, zeroed */
-static int piece_get(int pages, int pid, struct piece * m)
+/* (lk held) pages for process pid, zeroed; whole: in one physical piece */
+static int piece_get(int pages, int whole, int pid, struct piece * m)
 {
-  int a, i, run;
+  int a, i, run, none = -1;
   m->pages = 0;
-  if (pages <= 0 || pages > ARENA_PAGES) return -1;
-  for (i = 0; i < nretired; i++)
+  if (pages <= 0) return -1;
+  if (!whole) for (i = 0; i < nretired; i++)
     if (retired[i].pid == pid && retired[i].m.pages == pages) {
       *m = retired[i].m;
       retired[i] = retired[--nretired];
       goto have;
     }
   reap();
-  for (a = 0; ; a++) {
-    if (a == narena) {
-      int want = ARENA_PAGES;
-      if (narena == ARENAS) return -1;
-      arena[a].p = mynos_dmaAlloc(want | MYNOS_DMA_UNCACHED, &arena[a].phys);
-      if (!arena[a].p && pages < want) arena[a].p = mynos_dmaAlloc((want = pages) | MYNOS_DMA_UNCACHED, &arena[a].phys);
-      if (!arena[a].p) return -1;
-      arena[a].pages = want;
-      memset(arena[a].used, 0, sizeof arena[a].used);
-      narena++;
-    }
+  for (a = 0; a < ARENAS; a++) {
+    if (!arena[a].p) { if (none < 0) none = a; continue; }
+    if (arena[a].whole != whole) continue;
     for (i = run = 0; i < arena[a].pages; i++) {
       run = arena[a].used[i] ? 0 : run + 1;
       if (run == pages) { m->a = a; m->first = i + 1 - pages; m->pages = pages; piece_mark(*m, 1); goto have; }
     }
   }
+  if (none < 0) return -1;
+  if ((whole || pages >= ARENA_PAGES || arena_new(none, ARENA_PAGES, 0) < 0) && arena_new(none, pages, whole) < 0) return -1;
+  m->a = none; m->first = 0; m->pages = pages;
+  piece_mark(*m, 1);
+  return 0;                                   /* (the kernel's pages come zeroed) */
 have:
   memset(piece_cpu(*m), 0, (size_t)pages * 4096);
   __sync_synchronize();
@@ -163,10 +203,10 @@ static int buffer_new(struct session * s, int k, unsigned long bytes, unsigned l
   unsigned long long gpu;
   bytes = (bytes + 4095) & ~4095ul;
   if (s->bytes + bytes > SESSION_BYTES || !(gpu = room(s, at, bytes))) return -1;
-  if (piece_get((int)(bytes / 4096), s->pid, &b->m) < 0) return -1;
+  if (piece_get((int)(bytes / 4096), 0, s->pid, &b->m) < 0) return -1;
   b->gpu = gpu; b->fence = 0; b->closing = b->shown = 0; b->used = 1;
   s->bytes += bytes;
-  be->map(piece_cpu(s->table), gpu, piece_phys(b->m), (unsigned int)(bytes / 4096));
+  be->map(piece_cpu(s->table), gpu, piece_pages(b->m), (unsigned int)(bytes / 4096));
   s->dirty = 1;
   return 0;
 }
@@ -178,7 +218,7 @@ static void buffers_sweep(struct session * s, int all)
   for (k = 0; k < BUFFERS + MORE; k++) {
     struct buffer * b = &s->b[k];
     if (!b->used || !(all || (b->closing && b->fence <= s->done))) continue;
-    be->map(piece_cpu(s->table), b->gpu, 0, (unsigned int)b->m.pages);
+    be->map(piece_cpu(s->table), b->gpu, NULL, (unsigned int)b->m.pages);
     s->dirty = 1;
     s->bytes -= (unsigned long)b->m.pages * 4096;
     piece_put(&b->m, s->pid, b->shown);
@@ -215,16 +255,18 @@ static void * engine_thread(void * arg)
     struct page * p;
     int r, dirty;
     while (qin == qout || held) {
-      if (!nsessions && engine_up && !held) {          /* (nobody: no clock, no heat) */
+      if (!nsessions && (engine_up || loose) && !held) {          /* (nobody: no clock, no heat, no memory) */
         pthread_mutex_unlock(&lk);
         pthread_mutex_lock(&hw);
         pthread_mutex_lock(&lk);
-        r = !nsessions && engine_up && !held;
-        if (r) engine_up = 0;
-        pthread_mutex_unlock(&lk);
-        if (r) be->down();
-        pthread_mutex_unlock(&hw);
+        r = !nsessions && !held;
+        { int on = r && engine_up;
+          if (on) engine_up = 0;
+          pthread_mutex_unlock(&lk);
+          if (on) be->down(); }
         pthread_mutex_lock(&lk);
+        if (r && !nsessions && !engine_up) arenas_back();
+        pthread_mutex_unlock(&hw);
         continue;
       }
       pthread_cond_wait(&work, &lk);
@@ -283,8 +325,8 @@ static struct session * session_open(int pid, wire_writer * w)
     memset(s, 0, sizeof *s);
     s->pid = pid;
     s->b = calloc(BUFFERS + MORE, sizeof *s->b);
-    if (!s->b || piece_get((int)(be->table_bytes / 4096), pid, &s->table) < 0 || piece_get(1, pid, &s->page) < 0 ||
-        (be->made && be->made(piece_cpu(s->table), piece_phys(s->table)) < 0)) {
+    if (!s->b || piece_get((int)(be->table_bytes / 4096), !be->loose, pid, &s->table) < 0 || piece_get(1, 0, pid, &s->page) < 0 ||
+        (be->made && be->made(piece_cpu(s->table), piece_pages(s->table)) < 0)) {
       piece_put(&s->table, pid, 0);
       piece_put(&s->page, pid, 0);
       free(s->b);
@@ -346,9 +388,9 @@ static void request(struct session ** ps, int pid, wire_reader * r, wire_writer 
   case 1: {                                   /* create (bytes, address or 0): handle, address */
     long long size = wire_get_int(r), at = wire_get_int(r);
     int k;
-    if (r->error || !wire_at_end(r) || size <= 0 || size > (16 << 20) || at < 0 || (at & 4095) ||
+    if (r->error || !wire_at_end(r) || size <= 0 || size > BUFFER_BYTES || at < 0 || (at & 4095) ||
         (at && at < (1 << 20)) || (unsigned long long)at >= be->space) {
-      wire_reply_error(w, "create: (bytes up to 16 MB, an address on a page or 0)"); return;
+      wire_reply_error(w, "create: (bytes up to 64 MB, an address on a page or 0)"); return;
     }
     pthread_mutex_lock(&lk);
     for (k = 1; k < BUFFERS && s->b[k].used; k++) ;
@@ -503,8 +545,8 @@ void render_status(char * out, int n)
   *out = 0;
   if (!be) return;
   pthread_mutex_lock(&lk);
-  for (a = 0; a < narena; a++) for (i = 0; i < arena[a].pages; i++) pages += arena[a].used[i];
-  snprintf(out, (size_t)n, "render/1: %d programs, %lld jobs, %lld lost; memory %ld KB of %d MB; the engine %s\n", nsessions,
-           njobs, nlost, pages * 4, narena * 16, engine_up ? "on" : "off");
+  for (a = 0; a < ARENAS; a++) for (i = 0; arena[a].p && i < arena[a].pages; i++) pages += arena[a].used[i];
+  snprintf(out, (size_t)n, "render/1: %d programs, %lld jobs, %lld lost; memory %ld KB in %ld KB; the engine %s\n", nsessions,
+           njobs, nlost, pages * 4, total * 4, engine_up ? "on" : "off");
   pthread_mutex_unlock(&lk);
 }

@@ -44,7 +44,10 @@ a SATA disk (`ahci0`) only if its driver takes writes. Without `--yes`, the
 device's name is typed to write it; `-n` shows the plan and writes nothing.
 
 **A machine's own disk** (`ahci0`, `ata0`, `nvme0`...: not a stick nor a card)
-gets MyNOS **installed**, as a UEFI PC starts it (mynos-85gq, `install.ml`):
+gets MyNOS **installed**, as this machine starts: GRUB says how it started
+the stick (`firmware=` on init's line: `pc`, a BIOS; `efi`, UEFI), or the
+profile says `partitions mbr` or `partitions gpt` (mynos-85gq, mynos-hxql,
+`install.ml`). Started by UEFI:
 
 - a GPT: a protective MBR, the primary table, one EFI system partition from
   1 MB, the backup table at the disk's end; the rest unallocated. New disk
@@ -53,7 +56,15 @@ gets MyNOS **installed**, as a UEFI PC starts it (mynos-85gq, `install.ml`):
   they were, its FATs grown): 4 GB, or the profile's `size MB` (the system's
   size at least, the disk's at most). The firmware starts
   `\EFI\BOOT\BOOTX64.EFI` (GRUB), the path it tries on any disk when no boot
-  entry names another: MyNOS sets no EFI variable. Not for a BIOS;
+  entry names another: MyNOS sets no EFI variable.
+
+Started by a BIOS, the disk is laid out as the stick is: an MBR holding
+GRUB's boot code (the stick's), GRUB's core in the first MB, one FAT32
+partition from 1 MB, active, with the same volume, grown. A BIOS starts it
+on a 64-bit or a 32-bit PC; UEFI starts it too, from the partition's
+`\EFI\BOOT\BOOTX64.EFI`, as it starts the stick (`tests/imager/bios.sh`).
+In both:
+
 - all the disk held is lost: before anything its tables are made invalid;
   the first and last MB of each old partition are zeroed (their file
   systems' signatures), everything written is read back, the tables last;

@@ -133,20 +133,31 @@ long _mynos_syscall_ramdisk(uint32_t what) {
    MYNOS_DMA_UNCACHED in npages: mapped non-cacheable (a device that does
    not see the processor's caches and shares structures with it, written
    by both: a Pi's VideoCore); elsewhere than on AArch64, as usual.
+   MYNOS_DMA_SCATTERED: not in one piece, up to 16384 pages (64 MB) from
+   anywhere, each one's physical address in phys[] (a device with page
+   tables of its own, a GPU: memory long in use has pages, not pieces).
    Drivers only (the io privilege). The process's mapping is the pages'
    only reference: they are freed when it ends. */
 long _mynos_syscall_dmaAlloc(uint32_t npages, paddr_t * phys) {
   paddr_t p;
   void * a;
-  int uncached = (npages & MYNOS_DMA_UNCACHED) != 0;
-  npages &= ~(uint32_t)MYNOS_DMA_UNCACHED;
+  int uncached = (npages & MYNOS_DMA_UNCACHED) != 0, scattered = (npages & MYNOS_DMA_SCATTERED) != 0;
+  uint32_t i;
+  npages &= ~(uint32_t)(MYNOS_DMA_UNCACHED | MYNOS_DMA_SCATTERED);
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
     return MYNOS_ERR_DENY;
-  if (npages == 0 || npages > 4096 || !__mem_userArea(phys, sizeof *phys))
+  if (npages == 0 || npages > (scattered ? 16384 : 4096) ||
+      !__mem_userArea(phys, (scattered ? npages : 1) * sizeof *phys))
     return MYNOS_ERR_INVALID;
-  a = __OS_allocDma(npages, &p, uncached);
+  a = __OS_allocDma(npages, uncached, scattered);
   if (a == NULL) return MYNOS_ERR_FULL;
-  if (copy_to_user(phys, &p, sizeof p) < 0) return MYNOS_ERR_INVALID;
+  for (i = 0; i < (scattered ? npages : 1); i++) {
+    p = ARCH_BUS_ADDR(PTE_FRAME(*arch_pte((vaddr_t)a + i * PAGE_SIZE)));   /* as the device sees it */
+    if (copy_to_user(&phys[i], &p, sizeof p) < 0) {
+      __OS_releasePages(a, npages, 1, 0);
+      return MYNOS_ERR_INVALID;
+    }
+  }
   return (long)a;
 }
 

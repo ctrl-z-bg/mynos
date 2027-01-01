@@ -214,6 +214,7 @@ tests/nettools/_*/
 tests/zeta/_*/
 tests/zeta/search/_b/
 tests/smp/heap
+tests/smp/dmapages
 tests/smp/clock
 tests/smp/argrace
 tests/smp/ipchigh

@@ -26,26 +26,28 @@
 struct render_backend {
   const char * device;                  /* the name Mesa's driver is chosen by */
   int engines;                          /* a job names one, from 0 */
-  unsigned long table_bytes;            /* an address space's table (one piece, zeroed) */
+  unsigned long table_bytes;            /* an address space's table (zeroed; one piece, but loose) */
   unsigned long long space;             /* addresses: from 1 MB to this */
   /* The engine up, with power: 0, or -1. Down. What Mesa's driver asks of
      the GPU's identity: its numbers, how many */
   int (*up)(void);
   void (*down)(void);
   int (*identity)(unsigned int * out, int max);
-  /* n pages from physical address phys at the GPU's address gpu, or none
-     there (phys 0) */
-  void (*map)(volatile void * table, unsigned long long gpu, unsigned long phys, unsigned int n);
+  /* n pages at the GPU's address gpu, each one's physical address in phys,
+     or none there (phys NULL) */
+  void (*map)(volatile void * table, unsigned long long gpu, const unsigned long * phys, unsigned int n);
   /* a job run to its end, in the address space of table (dirty: changed
      since its last job): 0, or -1, the engine reset. more: another piece
      of memory for it, the k-th, the size in *bytes: its address, or 0 */
   int (*run)(unsigned long table, int dirty, int engine, const unsigned int * words, int n,
              unsigned int (*more)(void * session, int k, unsigned int * bytes), void * session);
   /* (either may be NULL) a session begins, its table made (zeroed, at the
-     processor's address table, its physical one phys): 0, or -1, no
-     session; it ends, its jobs all done */
-  int (*made)(volatile void * table, unsigned long phys);
+     processor's address table, its pages' physical ones in phys): 0, or
+     -1, no session; it ends, its jobs all done. The first page's names it,
+     here and in run */
+  int (*made)(volatile void * table, const unsigned long * phys);
   void (*gone)(unsigned long phys);
+  int loose;                            /* the table may be in any pages, not in one piece */
 };
 
 /* render/1 served, by threads of its own; again: nothing. 0, or -1 */
