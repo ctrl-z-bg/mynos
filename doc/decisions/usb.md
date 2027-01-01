@@ -259,7 +259,9 @@ DMA memory of its own, since what a bus address is differs (a Pi 4's
 PCIe; the VideoCore's alias at 0xC0000000 a Pi 3's DWC2 sees memory
 through). A copy of at most 64 KB costs nothing next to a USB 2 transfer.
 
-Which controllers: every xHCI on PCI, as now; a Pi 3's or Zero's DWC2
+Which controllers: every xHCI on PCI, up to four (until 2027-01-01 a PC's
+first only: with Thunderbolt that is the port's own, and all the rest is on
+the chipset's: mynos-gx3x.2); a Pi 3's or Zero's DWC2
 (0x3F980000) if its id register says so. One list, so a Pi 500's two
 RP1 xHCIs only add a way of finding them. A device's place starts with
 its root port ("1.2"), as now; on a second controller with its number

@@ -1557,9 +1557,12 @@ sec_usbdev() {
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
 # speaker's streams, sample by sample. The PCs: another on OHCI, and a
-# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1)
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1).
+# The xHCI's is on the machine's second one, the first has a mouse: a
+# laptop with Thunderbolt is such (mynos-gx3x.2)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
-    : > "$tmp/logudev"; uhc= uds= udn=
+    : > "$tmp/logudev"; uds= udn=
+    uhc="-device qemu-xhci,id=uhc0 -device usb-mouse,bus=uhc0.0"
     case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
     cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
@@ -1592,6 +1595,8 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     wait $qemu || true
     kill $uds 2>/dev/null || true
     wait $uds 2>/dev/null || true
+    grep -a '^usbd: ' "$tmp/logudev" | sed 's/^/usbdev-machine /' > "$tmp/udevm.out" || true
+    cat "$tmp/udevm.out" >> "$tmp/logudev"
     sed 's/^/fakedev /' "$tmp/udev1.out" >> "$tmp/logudev"
     [ -f "$tmp/udev3.out" ] && sed 's/^/fakedev3 /' "$tmp/udev3.out" >> "$tmp/logudev"
     cat "$tmp/logudev" >> "$part"
@@ -5513,6 +5518,12 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's de
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
     done
+    # the PC's or virt's two xHCIs both driven: the mouse on the first, the
+    # script's device on the second, its place with the controller's number
+    if grep -aqE "^usbdev-machine usbd: port [0-9]+: a mouse" "$log" &&
+       grep -aqE "^usbdev-machine usbd: port 2-[0-9]+: full speed" "$log"
+    then echo "ok    usbd: two xHCIs, a device on each"
+    else bad "usbd: two xHCIs, a device on each"; fi
     if [ -n "$pc" ]; then
         expect "usbdev 2: no streams: not yet on OHCI"
         # EHCI's isochronous IN and OUT (iTDs), at high speed

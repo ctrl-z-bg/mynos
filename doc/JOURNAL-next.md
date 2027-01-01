@@ -7730,3 +7730,19 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   rewrites the test repository's index: one call for all the packages.
 - **Left open:** mynos-5xe5 (thread hand-over, CSMT off till then);
   mynos-ivkf (ext2's cost per KB written).
+
+## 2027-01-01 — A PC with two xHCIs: usbd drove the first only (mynos-gx3x.2)
+
+- **Found:** by reading, asked whether MyNOS would run on an ASUS TUF Dash
+  F15 (FX517ZM). It has two xHCIs: the Thunderbolt port's at 00:0d.0 and the
+  chipset's at 00:14.0, which has the keyboard, the mouse, the sound, the
+  camera and the other ports.
+- **Cause:** `xhci_find` stopped at the first on PCI. Two controllers were
+  driven on a Pi 5 alone (the RP1's), by a path of its own.
+- **Fix:** each xHCI on PCI started in turn, four at most, the state of each
+  kept as the Pi 5's two; one that does not start is said, and the next tried.
+- **Checked:** lane c's machine with the script's USB device has one xHCI
+  more before it, with a mouse: both found, the device's streams on the
+  second (`usbd: two xHCIs, a device on each`). Not on a real PC.
+- **Lesson:** "the first one found" in a driver is a guess on the machine;
+  the log now says each controller's place.

@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 ---
 
@@ -6183,3 +6183,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
   used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
   1.25, not published yet.
+- **2027-01-01** — usbd drives every xHCI of a PC, four at most, not the first on PCI alone (mynos-gx3x.2): a laptop with Thunderbolt
+  has that port's first, and its keyboard, sound and sticks on the chipset's. Lane c has a machine with two. Not tried on a real PC.
