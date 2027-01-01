@@ -91,7 +91,7 @@ struct linux_dirent64_ { unsigned long long ino; long long off; unsigned short r
 static struct { int fd; DIR * d; } dirs[DIRS];
 /* statx (332): Linux's stat of today, its own layout (256 bytes), from
    fstatat's answer. What programs built on a newer Linux ask first, and
-   Bun's without falling back: Claude Code took "/home/user" for missing
+   Bun's without falling back: Claude Code took its home folder for missing
    (mynos-n1kt.5). The basic fields only (STATX_BASIC_STATS); no birth time */
 struct lx_statx_time { int64_t sec; uint32_t nsec; int32_t reserved; };
 struct lx_statx {
