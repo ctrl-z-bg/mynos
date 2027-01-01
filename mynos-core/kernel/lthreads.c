@@ -339,6 +339,8 @@ int32_t _linux_syscall_set_tid_address(int32_t * tidptr) {
 }
 
 int32_t _linux_syscall_sched_yield(void) {
-  sched();
+  /* EXPERIMENT (mynos-5xe5, not to merge): a yield sleeps 1 ms */
+  timerQueueInsert(currThread, 1);
+  privP();
   return 0;
 }
