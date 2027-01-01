@@ -211,6 +211,18 @@ int main(void)
       for (k = 0; k < 20000; k++) fprintf(f, "%05d\n", k);
       fclose(f);
     } else check("fdopen, a file", 0);
+    /* a flush first (the bigger buffer then taken at a write of nothing) */
+    fd = open("/tmp/fdopen2.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (f) {
+      fputs("head\n", f);
+      fflush(f);
+      for (k = 0; k < 10000; k++) fputc('b', f);
+      check("fdopen, a flush first: then 10000 kept", fstat(fd, &st) == 0 && st.st_size == 5);
+      fclose(f);
+      check("fdopen, a flush first: all there at fclose", stat("/tmp/fdopen2.bin", &st) == 0 && st.st_size == 10005);
+    } else check("fdopen, a flush first", 0);
+    unlink("/tmp/fdopen2.bin");
     fd = open("/tmp/fdopen.bin", O_RDONLY);
     f = fd >= 0 ? fdopen(fd, "r") : NULL;
     good = f != NULL;

@@ -168,9 +168,25 @@ size_t __stdio_write(FILE * ff, const unsigned char * buf, size_t len)
 {
   struct mynos_file * f = F(ff);
   size_t buffered = f->wpos - f->wbase;
-  int bad = (buffered && write_all(f->fd, f->wbase, buffered) < 0);
-  int keep;
-  if (!bad) grow(f);                        /* (the old buffer written out) */
+  int bad, keep;
+  if (!f->cookie) {                         /* the first time: a bigger buffer? */
+    unsigned char * old = f->wbase;
+    grow(f);
+    /* (what musl's held moved into it; not at a flush, len 0: musl drops
+       the buffer's pointers after it, and the bytes are written now) */
+    if (BIG(f) && len) {
+      if (buffered) memcpy(f->buf, old, buffered);
+      f->wbase = f->buf;
+      f->wpos = f->buf + buffered;
+      f->wend = f->buf + f->buf_size;
+      if (buffered + len < f->buf_size) {
+        memcpy(f->wpos, buf, len);
+        f->wpos += len;
+        return len;
+      }
+    }
+  }
+  bad = (buffered && write_all(f->fd, f->wbase, buffered) < 0);
   keep = BIG(f) && len < f->buf_size;       /* a file: small writes wait */
   if (!bad && len && !keep) bad = write_all(f->fd, buf, len) < 0;
   if (bad) {
