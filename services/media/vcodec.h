@@ -39,9 +39,10 @@ struct vdec;
 /* a decoder for a codec (VCODEC_*), its configuration (the container's:
    CodecPrivate, avcC), its pictures' size as the container says it (a
    hardware decoder's: 0 if not known), with threads of its own (1:
-   none): NULL with *err if it cannot be */
+   none), for process whom (the client's client, only said to a hardware
+   decoder: gputop shows it; 0: this one): NULL with *err if it cannot be */
 struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int width, int height, int threads,
-                        const char ** err);
+                        int whom, const char ** err);
 /* a packet decoded: 0, or -1 with *err (a corrupt packet: the decoder
    goes on with the next key frame) */
 int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err);

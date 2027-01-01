@@ -23,12 +23,13 @@
  * A connection's first request is open (a session), caps or quit; the
  * service answers each request (wire_reply_ok, or an error and its text).
  *
- *   0 open (width:I, height:I [, codec:C, profile:I, level:I, layouts:I])
+ *   0 open (width:I, height:I [, codec:C, profile:I, level:I, layouts:I [, for:I]])
  *          -> (slot_bytes:I [, layout:I, slots:I, name:C])
  *        a session for a stream of that size (the container's: 0 if not
  *        known), codec "h264" or "hevc", its profile_idc and
  *        level_idc (avcC's; hvcC's), the picture layouts the client takes (a bit
- *        each: 1 << D1_I420, 1 << D1_NV12). The reply: a slot's bytes,
+ *        each: 1 << D1_I420, 1 << D1_NV12), the process the client decodes
+ *        for (its own client; 0: itself; only shown, usage). The reply: a slot's bytes,
  *        the layout of its pictures, the slots it wants (2 to 8), its name
  *        for the logs. An error: the service cannot take it (busy, too
  *        large, a profile it has not), the client decodes in software.
@@ -55,6 +56,8 @@
  *        request, no session.
  *   8 quit -> U: the service ends (its hardware given back), if no session
  *        is open; else an error.
+ *   9 usage -> how busy, for whom, and who was refused: ../gpud/usage.h
+ *        (the command gputop); a connection's first request, no session.
  *
  * A service bounds every wait of its own (a hardware decoder that hangs
  * is an error, never a request without an answer); a client bounds its
@@ -79,6 +82,7 @@
 #define D1_CLOSE   6
 #define D1_CAPS    7
 #define D1_QUIT    8
+#define D1_USAGE   9
 
 #define D1_I420 0
 #define D1_NV12 1
@@ -125,6 +129,11 @@ struct d1_backend {
   void (*more)(void * cookie);
   const char * service;            /* the name it is registered under (NULL: D1_SERVICE) */
   long long rate;                  /* caps: pixels a second it keeps up with (0: not said) */
+  /* (either NULL, or) usage: the hardware's time at work so far, in
+     microseconds, all sessions; its state, usage.h's USAGE_* (0: works).
+     Asked at any time, from another thread */
+  long long (*busy)(void * cookie);
+  int (*state)(void * cookie);
 };
 
 /* a picture in a slot, for the client */

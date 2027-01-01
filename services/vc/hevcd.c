@@ -269,6 +269,8 @@ static int wait_int(unsigned int bit)
 static void addr(unsigned int r, unsigned long a) { HW(r) = (unsigned int)(a >> 6); }
 static void len(unsigned int r, size_t n) { HW(r) = (unsigned int)((n + 63) >> 6); }
 
+static long long busy_total;                /* (the decoder's time at work, all sessions) */
+
 static const char * run(const uint8_t * au, size_t n, const struct hevc_picture * pic)
 {
   static char why[160];
@@ -316,6 +318,7 @@ static const char * run(const uint8_t * au, size_t n, const struct hevc_picture 
       return why;
     }
     D.us1 += d1_now_us() - t0;
+    busy_total += d1_now_us() - t0;
     if (HW(CFSTATUS) == HW(CFNUM)) break;
     st = HW(STATUS) & 24;
     if (!st || tries == 6) { snprintf(why, sizeof why, "the bitstream: stopped at command %u of %u (status %x)", HW(CFSTATUS), j.n, HW(STATUS)); return why; }
@@ -352,6 +355,7 @@ static const char * run(const uint8_t * au, size_t n, const struct hevc_picture 
   barrier();
   if (wait_int(IC_INT2) < 0) { D.broken = 1; return "the HEVC decoder's second phase does not end"; }
   D.us2 += d1_now_us() - t0;
+  busy_total += d1_now_us() - t0;
   D.pictures++;
   return NULL;
 }
@@ -486,13 +490,16 @@ static void h_close(void * c)
   if (!D.broken) give_all_back();           /* (hanging: it may write yet) */
 }
 
+static long long h_busy(void * c) { (void)c; return busy_total; }
+static int h_state(void * c) { (void)c; return D.broken ? 2 : 0; }
 static int h_quit(void * c) { (void)c; down(); return 0; }
 
 static const struct d1_backend backend = {
   .codecs = "hevc", .service = D1_SERVICE_HEVC, .max_width = MAX_DIM, .max_height = MAX_DIM, .profiles = 0, .layouts = 1 << D1_I420,
   /* (3840x2160 at 30: a Pi 400 decodes a picture of it in 25 ms, a Pi 500 in 18; 1080p in 7 and 5) */
   .rate = 3840LL * 2160 * 30,
-  .name = "the Pi's HEVC decoder", .open = h_open, .send = h_send, .flush = h_flush, .reset = h_reset, .close = h_close, .quit = h_quit, .more = h_more };
+  .name = "the Pi's HEVC decoder", .open = h_open, .send = h_send, .flush = h_flush, .reset = h_reset, .close = h_close, .quit = h_quit, .more = h_more,
+  .busy = h_busy, .state = h_state };
 
 /* ---- --test: a raw stream through the service, as mediad does ---- */
 

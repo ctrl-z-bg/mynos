@@ -46,6 +46,7 @@
 #include "intel_int.h"
 #include "intel_regs.h"
 #include "render.h"
+#include "usage.h"
 
 #if defined __x86_64__
 
@@ -648,6 +649,15 @@ void ig_render_down(void)
   render_free();
 }
 
+int ig_render_state(char * out, int n)
+{
+  *out = 0;
+  if (ig_info()->gen != 7) { snprintf(out, (size_t)n, "no 3D for this GPU yet"); return USAGE_OFF; }
+  if (!enabled) { snprintf(out, (size_t)n, "/etc/drivers/gpu3d"); return USAGE_OFF; }
+  if (!tested) { snprintf(out, (size_t)n, "its test wrong (the kernel's log)"); return USAGE_BROKEN; }
+  return USAGE_WORKS;
+}
+
 void ig_render_status(char * out, int n)
 {
   int k;
@@ -662,6 +672,7 @@ void ig_render_status(char * out, int n)
 
 void ig_render_up(void) { }
 void ig_render_down(void) { }
+int ig_render_state(char * out, int n) { if (n) *out = 0; return 1; }
 void ig_render_status(char * out, int n) { snprintf(out, (size_t)n, "the render engine: not in this gpud"); }
 
 #endif
