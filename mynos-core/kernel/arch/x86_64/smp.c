@@ -135,9 +135,16 @@ void x86_lapic_tick_start(uint32_t hz, uint64_t tsc_hz)
    the way out (trap_return), unless nested (a fault inside a call): the
    kernel stays one at a time, as on one processor, and processes run in
    parallel. A processor waiting for it flushes its TLB when asked, so
-   that the one holding it can wait for that (smp_tlb_shootdown). */
+   that the one holding it can wait for that (smp_tlb_shootdown).
 
-static volatile int big_lock;
+   Taken in turn, as tickets (mynos-5xe5): each processor takes the next
+   number and enters when it is served. Taken by whoever grabbed it first,
+   a thread that entered the kernel flat out (sched_yield in a loop:
+   wined3d's waiting thread) took it back every time it left, and the
+   others waited 21 us on average for it instead of 1.7: Direct3D's
+   command thread in Wine got 0-1 frames a second done. */
+
+static volatile uint32_t big_next, big_serving;
 
 /* (the request taken, then the TLB flushed: a request made meanwhile,
    for an entry changed after this flush began, stays set and is served
@@ -155,16 +162,15 @@ void kernel_enter(void)
   struct cpu * c = arch_cpu();
   if (c->depth++ == 0) {
     struct kstat_cpu * k = &kstat.cpu[c->id];
+    uint32_t me = __atomic_fetch_add(&big_next, 1, __ATOMIC_RELAXED);
     k->lock_enter++;
-    if (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&big_serving, __ATOMIC_ACQUIRE) != me) {
       uint64_t t0 = kstat_now();
       k->lock_wait++;
-      do
-        while (big_lock) {
-          if (c->flush) flush_tlb(c);
-          __asm__ volatile ("pause");
-        }
-      while (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE));
+      while (__atomic_load_n(&big_serving, __ATOMIC_ACQUIRE) != me) {
+        if (c->flush) flush_tlb(c);
+        __asm__ volatile ("pause");
+      }
       k->lock_cycles += kstat_now() - t0;
     }
     if (c->flush) flush_tlb(c);
@@ -174,7 +180,7 @@ void kernel_enter(void)
 void kernel_exit(void)
 {
   struct cpu * c = arch_cpu();
-  if (--c->depth == 0) __atomic_store_n(&big_lock, 0, __ATOMIC_RELEASE);
+  if (--c->depth == 0) __atomic_store_n(&big_serving, big_serving + 1, __ATOMIC_RELEASE);
 }
 
 /* A process ended by another processor while this one ran its thread
