@@ -482,6 +482,43 @@ the 32-bit FS in the record (JOURNAL-next). Wine's:
 - *Not there:* display mode changes (Xmynos's RandR has one mode: a game
   asking 640x480 stays that size in a corner), MIDI, Direct3D.
 
+**11.0nb4** (2027-01-01, mynos-rawl.17): OpenGL and Direct3D, through
+the mesa package (26.3.3-2), which the package now depends on.
+- *Build:* `--with-opengl`, pkgsrc's MesaLib buildlink pointing at
+  graphics/mynos-mesa; `CROSSCFLAGS="-g -O2 -DWINE_MYNOS"`, so that the
+  Windows side's patches compile too (without it the CSMT default below
+  compiled to nothing).
+- *Patches* (`WINE_MYNOS`): winex11's `use_egl` FALSE (Wine would try
+  EGL on X first; mesa's EGL has no X platform); GLX asked through
+  VirtualGL's own `XQueryExtension`, found by `dlsym` on Wine's libGL
+  handle (Wine's call is libX11's, and Xmynos has no GLX: VirtualGL says
+  it is there), which also gives the GLX opcode; the GL extension string
+  copied (`strdup`): Wine kept a pointer into a context it destroyed, and
+  `ChoosePixelFormat` then found no format (found with a debug build);
+  wined3d's command thread (CSMT) off by default: a frame's hand-over
+  between two threads takes so long on MyNOS that Direct3D 9 drew 0-1
+  frames a second with it, 42 without (mynos-5xe5 for the hand-over).
+- *mesa 26.3.3-2* (`ports/mesa`): VirtualGL finds `dlopen` by
+  `RTLD_DEFAULT` when `RTLD_NEXT` finds nothing (a libGL that was itself
+  `dlopen`ed); `libOpenGL`'s functions asked of libEGL by its handle
+  (Wine's win32u loads libEGL before libGL); VirtualGL's own
+  `glXCreateContextAttribsARB` under EGL (its optional one was a bad
+  pointer, and wined3d hung).
+- *Checks* (`tests/gl.c`, `check-x11.sh GL=1`, `GL=32`): a WGL triangle
+  and a Direct3D 9 one, each read back, in QEMU with KVM on the processor:
+  WGL 54-59 frames a second, 64-bit and 32-bit; Direct3D 9 about 81 (the
+  CSMT default and libmynos's stdio buffers both in). With 11.0nb3 no
+  pixel format, and `Direct3DCreate9` failed. Cave Story again, with its
+  music (DirectDraw, now through OpenGL).
+- *The pauses of mynos-m3mx.36:* two causes. Whole-VM pauses are the
+  host's (seen only while aleforce2 was busy, at the same second its own
+  vmstat skipped). Wine's own: wineserver's first registry save writes
+  `system.reg`, 3.1 MB, through musl's stdio with fdopen's 1 KB buffer,
+  3100 writes on ext2, 730 ms in which no program's call was answered.
+  libmynos now gives any stdio FILE on a regular file a 16 KB buffer
+  (next 73721866): 86 ms (`tests/wsstall.c`, `tests/writecost.c`).
+- *Not there:* Vulkan, CSMT, display mode changes, MIDI.
+
 ## X's extensions (2026-12-30, mynos-m3mx.25)
 
 Wine's X11 driver loads an extension's library by name when configure

@@ -7714,3 +7714,19 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   `SDL_InitSubSystem`, and our loader knows no symbol versions, so OpenAL got
   SDL 2's, whose 0 means done. **Fix:** OpenAL through SDL 2. It opens and
   plays to soundd; nobody has listened yet.
+
+## 2027-01-01 — Wine 11.0nb4 and mesa 26.3.3-2: OpenGL and Direct3D in Windows programs (mynos-rawl.17)
+
+- **What:** Wine built `--with-opengl` on the mesa package's `libGL.so.1`
+  (VirtualGL over Mesa); four winex11/wined3d patches (`WINE_MYNOS`, now
+  on the Windows side too by `CROSSCFLAGS`) and three fixes to mesa's
+  VirtualGL and libOpenGL. doc/decisions/wine.md, "11.0nb4".
+- **Checks:** `tests/gl.c` by `check-x11.sh GL=1` and `GL=32`: WGL
+  triangle 54-59 frames a second (64 and 32-bit), Direct3D 9 about 81,
+  both read back; 11.0nb3 found no pixel format. Cave Story with music.
+- **Traps:** a `-DWINE_MYNOS` in CFLAGS only reaches the Unix side; the
+  PE side needs CROSSCFLAGS. A pkgsrc package rebuilt for a debug build
+  was not: a stale `.packages` archive. Each `pkg-build-native.sh` call
+  rewrites the test repository's index: one call for all the packages.
+- **Left open:** mynos-5xe5 (thread hand-over, CSMT off till then);
+  mynos-ivkf (ext2's cost per KB written).

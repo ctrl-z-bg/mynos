@@ -5,8 +5,9 @@ Wine runs Windows programs by turning their calls into the host's
 console ones (`wine cmd /c echo hello`), and windowed ones through Wine's
 X11 driver on Xmynos, each Windows window a MyNOS window (`notepad`, typed
 into: mynos-m3mx.23), with sound on soundd (since 11.0nb2); and 32-bit
-ones too, through Wine's WoW64 (since 11.0nb3, mynos-m3mx.31). Not yet:
-MIDI, OpenGL and Direct3D, display mode changes.
+ones too, through Wine's WoW64 (since 11.0nb3, mynos-m3mx.31); OpenGL and
+Direct3D through the mesa package (since 11.0nb4, mynos-rawl.17). Not yet:
+MIDI, Vulkan, display mode changes.
 
 **Wine's package is pkgsrc's** (mynos-m3mx.8): MyNOS's own package in
 pkgsrc's tree, `ports/pkgsrc/pkgs/emulators/wine-mynos`, the same Wine,
@@ -103,6 +104,17 @@ notepad, typed into; Cave Story (freeware, 2004: DirectDraw drawn without
 OpenGL, its DirectSound music, keys held). A program that asks for
 another display mode is refused (Xmynos has one) and stays at its own
 size in a corner.
+
+OpenGL and Direct3D (since 11.0nb4, mynos-rawl.17): Wine's GLX path on
+the mesa package's `libGL.so.1` (VirtualGL over Mesa), which Wine loads
+after libX11; Direct3D 1 to 11 are Wine's wined3d over that OpenGL. The
+graphics chip draws where mesa has one (a Pi 4, 400, 5 or 500, an Ivy
+Bridge PC), the processor elsewhere. In QEMU (the processor, KVM):
+`tests/gl.c`, a WGL triangle 54-59 frames a second, 64-bit and 32-bit,
+and a Direct3D 9 triangle about 81, both read back. wined3d's command
+thread (CSMT) is off by default on MyNOS: with it Direct3D drew 0-1
+frames a second (mynos-5xe5, the hand-over between two threads).
+`check-x11.sh GL=1` (or `GL=32`) runs it.
 
 `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
 the X server, X's libraries and FreeType on an ext2 disk of its own, starts
