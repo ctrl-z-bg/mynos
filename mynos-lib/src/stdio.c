@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <mynos_fs.h>
 
 #define F_EOF 16
@@ -82,9 +83,29 @@ size_t __stdio_write(FILE *, const unsigned char *, size_t);
    writing in small pieces (GNU ld, as) made thousands. The buffer is in
    the FILE's cookie (unused by FILEs on a descriptor), freed when it
    closes; reads and writes smaller than it go through it. Terminals and
-   the standard streams keep musl's way. */
+   the standard streams keep musl's way. FILEs on a regular file that
+   fopen did not make get it at their first read or write (grow). */
 #define FILE_BUF (FS_IOMAX + 8)          /* (musl keeps 8 bytes for ungetc) */
-#define BIG(f) ((f)->cookie != NULL)
+static unsigned char looked;            /* a cookie: looked at, no bigger buffer */
+#define BIG(f) ((f)->cookie != NULL && (f)->cookie != &looked)
+
+/* the bigger buffer for a FILE that fdopen made on a regular file (wineserver
+   saves its 3 MB registry so: through musl's 1 KB, 3100 requests and 730 ms,
+   mynos-m3mx.36), tmpfile's, stdout redirected to a file: at its first read
+   or write, once. Not for a FILE given its own buffer or mode (setvbuf:
+   F_SVB), an unbuffered or line-buffered one, a terminal, a pipe, a socket.
+   Nothing is buffered then: the old buffer (musl's, in the FILE) is left. */
+static void grow(struct mynos_file * f)
+{
+  struct stat st;
+  unsigned char * b;
+  if (f->cookie || (f->flags & F_SVB) || f->buf_size == 0 || f->lbf >= 0) return;
+  f->cookie = &looked;
+  if (fstat(f->fd, &st) || !S_ISREG(st.st_mode) || !(b = malloc(FILE_BUF))) return;
+  f->cookie = b;
+  f->buf = b + 8;
+  f->buf_size = FILE_BUF - 8;
+}
 
 /* read: as musl's, which fills the caller's buffer and the FILE's in one
    readv; here one read, into the caller's buffer when it wants more than
@@ -93,8 +114,11 @@ size_t __stdio_write(FILE *, const unsigned char *, size_t);
 size_t __stdio_read(FILE * ff, unsigned char * buf, size_t len)
 {
   struct mynos_file * f = F(ff);
-  size_t first = len - !!f->buf_size;
+  size_t first;
   ssize_t cnt;
+
+  if (f->rpos == f->rend) grow(f);
+  first = len - !!f->buf_size;
 
   if (BIG(f) && len < f->buf_size) {   /* a file: its buffer refilled at once */
     size_t n;
@@ -145,7 +169,9 @@ size_t __stdio_write(FILE * ff, const unsigned char * buf, size_t len)
   struct mynos_file * f = F(ff);
   size_t buffered = f->wpos - f->wbase;
   int bad = (buffered && write_all(f->fd, f->wbase, buffered) < 0);
-  int keep = BIG(f) && len < f->buf_size;   /* a file: small writes wait */
+  int keep;
+  if (!bad) grow(f);                        /* (the old buffer written out) */
+  keep = BIG(f) && len < f->buf_size;       /* a file: small writes wait */
   if (!bad && len && !keep) bad = write_all(f->fd, buf, len) < 0;
   if (bad) {
     f->wpos = f->wbase = f->wend = 0;
@@ -182,7 +208,7 @@ off_t __stdio_seek(FILE * f, off_t off, int whence)
 int __stdio_close(FILE * f)
 {
   int r = close(F(f)->fd);
-  free(F(f)->cookie);                   /* fopen's buffer: fclose has flushed */
+  if (BIG(F(f))) free(F(f)->cookie);    /* the bigger buffer: fclose has flushed */
   F(f)->cookie = NULL;
   return r;
 }
