@@ -17,7 +17,7 @@
 #include <unistd.h>
 #include "mynos.h"
 
-#define CPUS 8
+#define CPUS 16
 struct kstat_cpu {
   uint64_t lock_enter, lock_wait, lock_cycles;
   uint64_t ipi_sent, ipi_tlb, ipi_recv;

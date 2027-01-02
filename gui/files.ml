@@ -784,9 +784,19 @@ let () =
         no_search st; choose st []; st.mode <- Network;
         if Netplace.(locked (fun () -> st.hosts)) = None || Netplace.(locked (fun () -> st.at)) = None then Netplace.look ()
       end;
-      ignore (Gui.paragraph ~colour:Gui.muted ui 18 (max 160 (ny + 36)) (side_w - 28)
+      let said_at = max 160 (ny + 36) in
+      let said = (Gui.paragraph ~colour:Gui.muted ui 18 said_at (side_w - 28)
                 (if in_net then "The network: the machines that share files (SMB), found by mDNS and NetBIOS. A folder opened is served by smbfs, at /net."
-                 else served st st.dir));
+                 else served st st.dir)) in
+      (* a drive that can be taken out: let go (as the command eject) *)
+      (match place_of st.dir with
+       | place, service when not in_net && Filename.dirname place = "/mnt" && place <> "/mnt/disk0"
+                             && Gui.button ui 18 (said_at + said + 8) 64 "Eject" && not busy ->
+         (match Fs.call (Fs.connect service) Fs.Finish with
+          | () -> go st (Users.home ()); st.message <- Filename.basename place ^ " can be taken out"
+          | exception Ipc.Remote_error (_, m) -> st.message <- "Not ejected: " ^ m
+          | exception _ -> st.message <- "Not ejected: its service does not answer")
+       | _ -> ());
       if st.copied <> "" then begin
         ignore (Gfx.text g 18 (height - 64) "Clipboard:" Gui.muted);
         ignore (Gfx.text ~max:19 g 18 (height - 46) st.copied Gui.foreground)

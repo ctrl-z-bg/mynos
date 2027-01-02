@@ -148,6 +148,13 @@ let default_size = size
 let cell_w c = c.cell_w
 let cell_h c = c.cell_h
 
+(* what Liberation Mono has not, from the faces Ariadne falls back on too
+   (ariadne/fonts.ml): DejaVu Sans (symbols, dingbats, arrows), then Noto
+   Emoji. Claude Code's marks (the stars of its spinner, ❯, ✓, ⏺, ⏸) came
+   out as Terminus's diamond (mynos-n1kt.5) *)
+let fallback_names = [ "DejaVuSans.ttf"; "NotoEmoji.ttf" ]
+let fallback : face list ref = ref []
+
 let load_mono () =
   if not !mono_loaded then begin
     mono_loaded := true;
@@ -157,7 +164,10 @@ let load_mono () =
       | Some c ->
         faces.(0) <- load c "LiberationMono-Regular.ttf";
         faces.(1) <- load c "LiberationMono-Bold.ttf";
-        if faces.(0) <> None then fontd := Some c
+        if faces.(0) <> None then begin
+          fontd := Some c;
+          fallback := List.filter_map (load c) fallback_names
+        end
   end
 
 let by_size : (int, cells) Hashtbl.t = Hashtbl.create 8
@@ -209,10 +219,57 @@ let terminus c bold cp =
 
 let boxes cp = cp >= 0x2500 && cp <= 0x259F
 
+(* the block elements (U+2580-259F) drawn, not Terminus's scaled: whole
+   pixels of the cell, so that they join and fill it at any size (Claude
+   Code's logo is of quadrants, which Terminus has not). Ink is 0 in a
+   mask, nothing 255 *)
+let blocks cp = cp >= 0x2580 && cp <= 0x259F
+
+let block c cp =
+  let w = c.cell_w and h = c.cell_h in
+  let hw = w / 2 and hh = h / 2 in
+  (* the parts inked: rectangles x0 y0 x1 y1, or one shade *)
+  let eighth_h n = h * n / 8 and eighth_w n = w * n / 8 in
+  let quads q =        (* 1 upper left, 2 upper right, 4 lower left, 8 lower right *)
+    List.filter_map (fun (b, r) -> if q land b <> 0 then Some r else None)
+      [ 1, (0, 0, hw, hh); 2, (hw, 0, w, hh); 4, (0, hh, hw, h); 8, (hw, hh, w, h) ] in
+  let rects, shade = match cp with
+    | 0x2580 -> [ 0, 0, w, hh ], 0
+    | n when n >= 0x2581 && n <= 0x2588 -> [ 0, h - eighth_h (n - 0x2580), w, h ], 0
+    | n when n >= 0x2589 && n <= 0x258F -> [ 0, 0, eighth_w (0x2590 - n), h ], 0
+    | 0x2590 -> [ hw, 0, w, h ], 0
+    | 0x2591 -> [ 0, 0, w, h ], 191
+    | 0x2592 -> [ 0, 0, w, h ], 128
+    | 0x2593 -> [ 0, 0, w, h ], 64
+    | 0x2594 -> [ 0, 0, w, max 1 (eighth_h 1) ], 0
+    | 0x2595 -> [ w - max 1 (eighth_w 1), 0, w, h ], 0
+    | 0x2596 -> quads 4, 0 | 0x2597 -> quads 8, 0 | 0x2598 -> quads 1, 0
+    | 0x2599 -> quads 13, 0 | 0x259A -> quads 9, 0 | 0x259B -> quads 7, 0
+    | 0x259C -> quads 11, 0 | 0x259D -> quads 2, 0 | 0x259E -> quads 6, 0
+    | _ -> quads 14, 0 (* 0x259F *) in
+  let grey = Bytes.make (w * h) '\255' in
+  List.iter (fun (x0, y0, x1, y1) ->
+      for y = y0 to y1 - 1 do for x = x0 to x1 - 1 do Bytes.set grey (y * w + x) (Char.chr shade) done done)
+    rects;
+  Glyph { left = 0; top = c.base; mask = { Gfx.mask_width = w; mask_height = h; grey = Bytes.to_string grey } }
+
+(* marks no face here has, drawn as one near it: ⎿ (Claude Code's answer
+   to a tool) as └, ⏵ as ▸ *)
+let alias = function 0x23BF -> Some 0x2514 | 0x23F5 -> Some 0x25B8 | _ -> None
+
 (* the glyphs of [cps] not kept yet: the face's asked for at once *)
-let fill_cells c bold cps =
+let rec fill_cells c bold cps =
   let kept = c.kept.(if bold then 1 else 0) in
   let want = List.sort_uniq compare (List.filter (fun cp -> cp > 32 && not (Hashtbl.mem kept cp)) cps) in
+  (* the block elements drawn, the aliases as their glyphs *)
+  let want = List.filter (fun cp ->
+      if c.ttf && blocks cp then (Hashtbl.replace kept cp (block c cp); false)
+      else match (if c.ttf then alias cp else None) with
+        | Some a ->
+          fill_cells c bold [ a ];
+          (match Hashtbl.find_opt kept a with Some g -> Hashtbl.replace kept cp g | None -> ());
+          false
+        | None -> true) want in
   if want <> [] then begin
     let fc = if c.ttf then face_of bold else None in
     let from_face = match fc with
@@ -232,6 +289,25 @@ let fill_cells c bold cps =
         with e ->
           prerr_endline ("uifont: Terminus in the cells from now on: " ^ Printexc.to_string e);
           c.ttf <- false; Array.iter Hashtbl.reset c.kept)
+     | _ -> ());
+    (* what the face has not, from the fallback faces in turn (not box
+       drawing: Terminus's join), centred in the cell *)
+    (match !fontd with
+     | Some d when c.ttf ->
+       List.iter (fun (fb : face) ->
+           let left = List.filter_map (fun cp ->
+               if boxes cp || Hashtbl.mem kept cp then None else
+               let g = Fontd.glyph_index fb.f cp in if g = 0 then None else Some (cp, g)) want in
+           if left <> [] then
+             try
+               let bms = Fontd.glyphs ~fontd:d fb.f ~size:c.size (List.map snd left) in
+               List.iter2 (fun (cp, _) (b : Fontd.bitmap) ->
+                   Hashtbl.replace kept cp
+                     (Glyph { left = max 0 ((c.cell_w - b.width) / 2); top = b.top;
+                              mask = { Gfx.mask_width = b.width; mask_height = b.height; grey = b.grey } }))
+                 left bms
+             with e -> prerr_endline ("uifont: a fallback face: " ^ Printexc.to_string e))
+         !fallback
      | _ -> ());
     List.iter (fun cp -> if not (Hashtbl.mem kept cp) then Hashtbl.replace kept cp (terminus c bold cp)) want
   end

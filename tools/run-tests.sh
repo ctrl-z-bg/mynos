@@ -151,7 +151,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="homes_ok pc_disk pc_net pc_off virtio_disk virtio_net virtio_gui sound_restart raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
+results="homes_ok pc_disk pc_net pc_off e1k_same e1k_cable virtio_disk virtio_net virtio_gui sound_restart raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -603,6 +603,14 @@ if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" != i386 ]; then
     MEM=256 timeout "${WAIT:-60}" tools/run-qemu.sh "tests/smp/thsig 15" \
         -- -display none -serial null -serial "file:$tmp/logts" || true
     cat "$tmp/logts" >> "$part"
+fi
+# getrusage(RUSAGE_THREAD) in a large address space: its cost, what it
+# costs the others' calls, the thread's own time (mynos-5xe5: Wine asks
+# at each sched_yield)
+if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rusage \
+        -- -display none -serial null -serial "file:$tmp/logru" || true
+    cat "$tmp/logru" >> "$part"
 fi
 }
 
@@ -1558,14 +1566,52 @@ if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f system/usbd ] && [ -f tests
 fi
 }
 
+sec_e1000e() {
+# a PC's Intel Ethernet (e1000e.c, mynos-e8c3) on QEMU's 82574L: an
+# address by DHCP, 3 MB fetched from the host and given back, their sum
+# the same; then the cable taken out and put in again. An I219's own part
+# (its PHY, its reset) is seen on a real PC only
+e1k_same= e1k_cable=
+if [ -n "$pc" ] && [ -f system/ramdisk.dsk ]; then
+    : > "$tmp/loge1k"; mkdir -p "$tmp/e1k"
+    python3 -c 'import random, sys
+random.seed(1); sys.stdout.buffer.write(random.randbytes(3000000))' > "$tmp/e1k/big"
+    python3 tests/net/putget.py "$tmp/e1k" 47188 > "$tmp/e1k.out" 2>&1 & e1kh=$!
+    MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loge1k" -monitor "unix:$tmp/mon-e1k,server,nowait" \
+           -netdev user,id=e1 -device e1000e,netdev=e1,id=e1k &
+    qemu=$!
+    i=0; while [ $i -lt 90 ] && ! { grep -aq 'mynos:/' "$tmp/loge1k" && grep -aq 'netd: address' "$tmp/loge1k"; }; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-e1k" 'fetch -o /tmp/big http://10.0.2.2:47188/big; fetch -X PUT -d @/tmp/big http://10.0.2.2:47188/back; echo e1k-end-$?\n'
+    i=0; while [ $i -lt 90 ] && ! grep -aq '^e1k-end-' "$tmp/loge1k"; do sleep 1; i=$((i + 1)); done
+    cmp -s "$tmp/e1k/big" "$tmp/e1k/back" && e1k_same=yes
+    printf 'set_link e1k off\n' | socat - "UNIX-CONNECT:$tmp/mon-e1k" >/dev/null || true
+    i=0; while [ $i -lt 20 ] && ! grep -aq 'e1000e: link down' "$tmp/loge1k"; do sleep 1; i=$((i + 1)); done
+    printf 'set_link e1k on\n' | socat - "UNIX-CONNECT:$tmp/mon-e1k" >/dev/null || true
+    i=0; while [ $i -lt 30 ] && [ "$(grep -ac 'e1000e: link up' "$tmp/loge1k")" -lt 2 ]; do sleep 1; i=$((i + 1)); done
+    sleep 2
+    tools/type-keys.py "$tmp/mon-e1k" 'fetch -o /tmp/b2 http://10.0.2.2:47188/big; fetch -X PUT -d @/tmp/b2 http://10.0.2.2:47188/back2; echo e1k-again-$?\n'
+    i=0; while [ $i -lt 40 ] && ! grep -aq '^e1k-again-' "$tmp/loge1k"; do sleep 1; i=$((i + 1)); done
+    cmp -s "$tmp/e1k/big" "$tmp/e1k/back2" && e1k_cable=yes
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-e1k" >/dev/null || true
+    wait $qemu || true
+    kill $e1kh 2>/dev/null || true; wait $e1kh 2>/dev/null || true
+    cat "$tmp/loge1k" >> "$part"
+fi
+}
+
 sec_usbdev() {
 # A USB device made of a script (tests/usb/fakedev.py, QEMU's usb-redir),
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
 # speaker's streams, sample by sample. The PCs: another on OHCI, and a
-# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1)
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1).
+# The xHCI's is on the machine's second one, the first has a mouse: a
+# laptop with Thunderbolt is such (mynos-gx3x.2)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
-    : > "$tmp/logudev"; uhc= uds= udn=
+    : > "$tmp/logudev"; uds= udn=
+    uhc="-device qemu-xhci,id=uhc0 -device usb-mouse,bus=uhc0.0"
     case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
     cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
@@ -1598,6 +1644,8 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     wait $qemu || true
     kill $uds 2>/dev/null || true
     wait $uds 2>/dev/null || true
+    grep -a '^usbd: ' "$tmp/logudev" | sed 's/^/usbdev-machine /' > "$tmp/udevm.out" || true
+    cat "$tmp/udevm.out" >> "$tmp/logudev"
     sed 's/^/fakedev /' "$tmp/udev1.out" >> "$tmp/logudev"
     [ -f "$tmp/udev3.out" ] && sed 's/^/fakedev3 /' "$tmp/udev3.out" >> "$tmp/logudev"
     cat "$tmp/logudev" >> "$part"
@@ -1625,6 +1673,70 @@ if [ -f system/usbd ]; then
     kill $uhd 2>/dev/null || true; wait $uhd 2>/dev/null || true
     sed 's/^/fakehub /' "$tmp/uhub.out" >> "$tmp/loguhub"
     cat "$tmp/loguhub" >> "$part"
+fi
+}
+
+sec_eject() {
+# A USB stick taken out safely (mynos-e35k.12): refused while a program has
+# a file open there; then written, unmounted and let go (the image read on
+# the host at once, still plugged in); not mounted again by itself; taken
+# out and put in again, mounted again, the file there
+if [ -f system/umsd ] || [ -f services/umsd/umsd ]; then
+    : > "$tmp/logeject"; cp $disk16 "$tmp/ejdisk.img"; cp tests/fat/fat16.img "$tmp/ejstick.img"
+    DISK=$tmp/ejdisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logeject" -monitor "unix:$tmp/mon-eject,server,nowait" \
+           -device qemu-xhci,id=ejx &
+    qemu=$!
+    emon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-eject" >/dev/null; }
+    etype() { tools/type-keys.py "$tmp/mon-eject" "$1\\n"; }
+    ewait() { i=0; while [ $i -lt $1 ] && [ "$(grep -acE "$2" "$tmp/logeject")" -lt "${3:-1}" ]; do sleep 0.5; i=$((i + 1)); done; }
+    ewait 180 'mynos:/'; sleep 1
+    emon "drive_add 0 if=none,id=ejs,file=$tmp/ejstick.img,format=raw"
+    emon "device_add usb-storage,bus=ejx.0,port=1,drive=ejs,id=ejdev"
+    ewait 120 'fatfs-usb0 mounted at /mnt/usb0'; sleep 1
+    etype 'sleep 12 < /mnt/usb0/home/user/hello.txt &'; sleep 1
+    etype 'eject usb0; echo eject-busy-$?'; ewait 20 '^eject-busy-'
+    sleep 13
+    etype 'echo kept > /mnt/usb0/kept.txt; eject usb0; echo eject-done-$?'; ewait 40 '^eject-done-'
+    mcopy -n -o -i "$tmp/ejstick.img" ::/kept.txt "$tmp/ejkept" 2>/dev/null &&
+        echo "eject-host: $(tr -d '\r\n' < "$tmp/ejkept")" > "$tmp/ejhost"
+    sleep 5; etype 'eject; echo eject-list-$?'; ewait 20 '^eject-list-'
+    emon "device_del ejdev"; sleep 3
+    emon "drive_add 0 if=none,id=ejs2,file=$tmp/ejstick.img,format=raw"
+    emon "device_add usb-storage,bus=ejx.0,port=1,drive=ejs2,id=ejdev2"
+    ewait 120 'fatfs-usb[0-9] mounted at /mnt/usb' 2; sleep 1
+    etype 'cat /mnt/usb*/kept.txt; echo eject-again-$?'; ewait 20 '^eject-again-'
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-eject" >/dev/null || true
+    wait $qemu || true
+    cat "$tmp/logeject" "$tmp/ejhost" >> "$part" 2>/dev/null
+fi
+}
+
+sec_usbhub3() {
+# A USB 3 hub made of a script (fakedev.py hub3, on xHCI; mynos-e35k.2):
+# told its depth, a port's device enabled by a reset, an inactive link by
+# a warm one; then an over-current's port powered again, and a device
+# that comes later. (The devices themselves are not there: each gets as
+# far as its address, asked through the hub)
+if [ -f system/usbd ]; then
+    : > "$tmp/loguhub3"; rm -f "$tmp/uhub3"
+    python3 tests/usb/fakedev.py "$tmp/uhub3" 120 hub3 > "$tmp/uhub3.out" 2>&1 & uhd=$!
+    i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/uhub3" ]; do sleep 0.5; i=$((i + 1)); done
+    MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loguhub3" -monitor "unix:$tmp/mon-uhub3,server,nowait" \
+           -device qemu-xhci,id=uh3 -chardev socket,id=ur3,path=$tmp/uhub3 -device usb-redir,bus=uh3.0,chardev=ur3 &
+    qemu=$!
+    i=0; while [ $i -lt 60 ] && ! grep -aqE 'usbd: port [0-9]+\.3: powered again' "$tmp/loguhub3"; do sleep 1; i=$((i + 1)); done
+    sleep 2
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-uhub3" >/dev/null || true
+    wait $qemu || true
+    kill $uhd 2>/dev/null || true; wait $uhd 2>/dev/null || true
+    # (from its last reset on: before it, what a PC's BIOS asked)
+    awk '/hub3: reset/ { n = 0; next } { l[n++] = $0 } END { for (i = 0; i < n; i++) print "fakehub3 " l[i] }' \
+        "$tmp/uhub3.out" >> "$tmp/loguhub3"
+    cat "$tmp/loguhub3" >> "$part"
 fi
 }
 
@@ -1884,7 +1996,8 @@ fi
 sec_reboots() {
 # restarting again and again (shutdown -r): after a reset memory holds the
 # previous run's data, which the kernel once read as its own (a page given
-# twice at the third boot); four boots, each must reach the shell
+# twice at the third boot); four boots, each must reach the shell (a minute
+# each: without a disk login waits 10 s for one, mynos-zhrm)
 reboots_ok=
 if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     : > "$tmp/logr"
@@ -1897,7 +2010,7 @@ if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     k=1
     while [ $k -le 4 ]; do
         i=0
-        while [ $i -lt 60 ] && [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] &&
+        while [ $i -lt 120 ] && [ "$(grep -ac 'MyNOS sh. help' "$tmp/logr")" -lt $k ] &&
               ! grep -aq PANIC "$tmp/logr"; do
             sleep 0.5; i=$((i + 1))
         done
@@ -2669,7 +2782,22 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    tools/type-keys.py "$tmp/mon-v2" '/home/user/vncd.byte\n'
+    # (an argument: a mouse that says how far it goes is there, moved below;
+    # the AArch64's is a tablet, which the monitor's mouse_move does not move)
+    real=mouse; [ "${ARCH:-i386}" = aarch64 ] && real=
+    tools/type-keys.py "$tmp/mon-v2" "/home/user/vncd.byte $real\\n"
+    [ -n "$real" ] && (
+        i=0
+        while [ $i -lt $((120 * slow)) ] && ! grep -aq 'viewer: mouse\|viewer: done' "$tmp/logv"; do
+            sleep 1; i=$((i + 1))
+        done
+        # 3000 right and 600 up, past any edge of its screen; then the key
+        i=0
+        while [ $i -lt 30 ]; do printf 'mouse_move 100 -20\n'; sleep 0.05; i=$((i + 1)); done |
+            socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null
+        sleep 1
+        printf 'sendkey ctrl-alt-esc\n' | socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null
+    ) &
     # (120 s: its checks of the display's animations, kernels and present
     # wait for what the display does in time; 60 was passed at 64 on a
     # loaded test machine, mynos-ss2l)
@@ -3254,6 +3382,8 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     upto b 240 '^recording: /home/user/f\.trace'
     tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; measured f; sleep $((2 * slow))
     # and while it runs a part delegated
+    # (b's disk, 16 MB, is too small for all the recordings: two measured go)
+    tk b 'rm /home/user/d.trace; rm /home/user/c.trace; echo room-made\n'; upto b 30 '^room-made$'
     for m in a b; do start_on $m 'cp /home/user/plain.env /etc/agent.env; echo rules-plain\n' 'rules-plain$'; done
     start_on a 'agentd.byte &\n' 'agentd: service agent'
     n=$(tasks_on_a 'agentd: task [0-9]+, for b ')
@@ -3305,7 +3435,7 @@ after = s[s.index("\nunimp-listed"):]
 print("ipcunimport: " + ("ok imported again" if "\na/whoami\n" in after else "FAIL not imported again"))
 ' >> "$part"
     if [ -n "${KEEP:-}" ]; then
-        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/home/user/m.trace ::/home/user/m.json ::/home/user/d.trace ::/home/user/c.trace ::/home/user/o.trace ::/home/user/f.trace ::/home/user/g.trace ::/home/user/n.trace $w/" ;
+        tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/home/user/m.trace ::/home/user/m.json ::/home/user/o.trace ::/home/user/f.trace ::/home/user/g.trace ::/home/user/n.trace $w/" ;
             cp "$w"/*.trace "$w/m.json" "$tmp/" 2>/dev/null || true
     fi
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'tracetest: .*' | sed 's/^tracetest:/ipctrace:/' >> "$part"
@@ -4206,7 +4336,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_eject; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
@@ -4364,6 +4494,7 @@ if [ -f tests/smp/heap ]; then
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
+    [ "${ARCH:-i386}" != x86_64 ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi
@@ -5254,7 +5385,9 @@ PY
     if [ -n "$pc" ]; then
         expect "ata: disk of 32768 sectors"            # the PC's own devices
         expect "netd: NE2000 at 0x300"
-        for v in "$pc_net:netd on an NE2000, httpd reached by the host" "$pc_off:shutdown turns the machine off" \
+        for v in "$pc_net:netd on an NE2000, httpd reached by the host" \
+                 "$e1k_same:netd on an Intel 82574L: 3 MB fetched and given back, the same" \
+                 "$e1k_cable:the 82574L's cable out and in again: 3 MB more, the same" "$pc_off:shutdown turns the machine off" \
                  "$pc_disk:a file written just before the shutdown, read by the host; the file system whole"; do
             if [ "${v%%:*}" = yes ]; then echo "ok    PC devices: ${v#*:}"; else bad "PC devices: ${v#*:}"; fi
         done
@@ -5518,12 +5651,39 @@ if [ -f system/usbd ] && grep -aq '^fakehub ' "$log"; then        # a hub's over
     then echo "ok    usbhub: a lasting over-current: the port off, tried every 30 s"
     else bad "usbhub: a lasting over-current: the port off, tried every 30 s"; fi
 fi
+if grep -aq '^eject-busy-' "$log"; then                           # a stick taken out safely (mynos-e35k.12)
+    of c
+    expect "usb0: busy: files are open there, by sh (pid "
+    expect "eject-busy-1"
+    expect "usb0 can be taken out"
+    expect "eject-done-0"
+    expect "eject-host: kept"                                     # all of it on the stick, still plugged in
+    expect "no drives to take out"                                # nor mounted again by itself
+    expect "eject-again-0"                                        # plugged in again
+fi
+if [ -f system/usbd ] && grep -aq '^fakehub3 ' "$log"; then       # a USB 3 hub (mynos-e35k.2)
+    of c
+    h3() { if grep -aqE "$2" "$log" && grep -aqE "$3" "$log"; then echo "ok    usbhub3: $1"; else bad "usbhub3: $1"; fi; }
+    h3 "a USB 3 hub, told its depth" "^usbd: port [0-9]+: a USB 3 hub, 4 ports" "^fakehub3 .* hub3: depth 0"
+    h3 "a device enabled by a reset, asked for its address" "^usbd: port [0-9]+\.1: no address" "^fakehub3 .* port 1: hot reset, enabled"
+    h3 "an inactive link brought back by a warm reset" "^usbd: port [0-9]+\.2: no address" "^fakehub3 .* port 2: warm reset, enabled"
+    h3 "a port's over-current over: powered again" "^usbd: port [0-9]+\.3: powered again" "^fakehub3 .* port 3 powered again"
+    h3 "a device plugged in later" "^usbd: port [0-9]+\.4: no address" "^fakehub3 .* port 4: hot reset, enabled"
+    if grep -aqE "^fakehub3 .*(refused|before the depth)" "$log"
+    then bad "usbhub3: nothing asked that a USB 3 hub refuses"; else echo "ok    usbhub3: nothing asked that a USB 3 hub refuses"; fi
+fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
     for n in 1 ${pc:+2 3}; do
         of c
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
     done
+    # the PC's or virt's two xHCIs both driven: the mouse on the first, the
+    # script's device on the second, its place with the controller's number
+    if grep -aqE "^usbdev-machine usbd: port [0-9]+: a mouse" "$log" &&
+       grep -aqE "^usbdev-machine usbd: port 2-[0-9]+: full speed" "$log"
+    then echo "ok    usbd: two xHCIs, a device on each"
+    else bad "usbd: two xHCIs, a device on each"; fi
     if [ -n "$pc" ]; then
         expect "usbdev 2: no streams: not yet on OHCI"
         # EHCI's isochronous IN and OUT (iTDs), at high speed

@@ -65,6 +65,7 @@ struct xw {
 static struct xw *all;
 static struct xw *over;                 /* the one the pointer is over, displayd says */
 static struct xw *warped;               /* its program moved the pointer (windows_warp) */
+static struct xw *holder;               /* displayd holds the pointer for it */
 static struct xw *focus;                /* the one with the keys */
 static int by_stack;                    /* a button held outside: X's stacking */
 static ClientPtr wm;                    /* the window manager's client */
@@ -214,6 +215,8 @@ unrealize(WindowPtr win)
             over = NULL;
         if (warped == x)
             warped = NULL;
+        if (holder == x)
+            holder = NULL;
         if (focus == x)
             focus = NULL;
         free(x);
@@ -540,6 +543,31 @@ windows_sync(void)
 static uint32_t picture[64 * 64];
 static int pic_w, pic_h, pic_x, pic_y, pic_serial = 1;
 static int pic_hidden;                  /* the program shows no pointer */
+static int asked;                       /* it was asked, since the keys came */
+
+/* A program that hides the pointer and moves it, or keeps it in its
+   window, looks round with the mouse (a game): displayd holds the pointer
+   for it, and says how far the mouse goes, past the screen's edge too
+   (mynos-ep9e). For the window with the keys; asked once each time they
+   come, since an older displayd says no */
+static void
+hold(struct xw *x)
+{
+    if (holder || !x || x != focus || !x->id || !pic_hidden || asked)
+        return;
+    asked = 1;
+    if (d_bool(D_HOLD_POINTER, x->id, 1) >= 0)
+        holder = x;
+}
+
+static void
+let_go(void)
+{
+    asked = 0;
+    if (holder && holder->id)
+        d_bool(D_HOLD_POINTER, holder->id, 0);
+    holder = NULL;
+}
 
 static void
 give_picture(struct xw *x)
@@ -610,6 +638,8 @@ windows_cursor(CursorPtr c)
 {
     make_picture(c);
     give_picture(over);
+    if (!pic_hidden)
+        let_go();
 }
 
 /* -rooted -fullscreen: X's cursor as displayd's pointer over its one
@@ -679,6 +709,27 @@ windows_warp(int x, int y)
     warped = over;
     at_x = x;
     at_y = y;
+    hold(over);
+}
+
+/* the mouse's way, the pointer held: X's goes as far as the screen does,
+   or from where the program puts it */
+static void
+motion(struct xw *x, int dx, int dy, int now)
+{
+    if (x != holder)
+        return;                         /* (let go meanwhile) */
+    if (warped != x) {
+        warped = x;
+        at_x = real_x;
+        at_y = real_y;
+    }
+    over = x;
+    at_x = at_x + dx < 0 ? 0 : at_x + dx >= screen_w ? screen_w - 1 : at_x + dx;
+    at_y = at_y + dy < 0 ? 0 : at_y + dy >= screen_h ? screen_h - 1 : at_y + dy;
+    in_motion(at_x, at_y, dx, dy);
+    in_buttons(now);
+    ProcessInputEvents();
 }
 
 static void
@@ -725,6 +776,8 @@ pointer(struct xw *x, int a, int b, int now)
     by_stack = 0;
     if (!in && !now && over == x)       /* (let go outside: over nothing, till told) */
         over = NULL;
+    if (pic_hidden && over && in_confined())
+        hold(over);
 }
 
 void
@@ -738,6 +791,9 @@ windows_event(const struct ev *e)
     case E_MOUSE:
         pointer(x, e->a, e->b, e->c);
         break;
+    case E_MOTION:
+        motion(x, e->a, e->b, e->c);
+        break;
     case E_WHEEL:
         in_wheel(e->a);
         break;
@@ -745,6 +801,10 @@ windows_event(const struct ev *e)
         in_key(e->a);
         break;
     case E_FOCUS:
+        if (e->a || focus == x) {       /* (displayd has let the pointer go) */
+            holder = NULL;
+            asked = 0;
+        }
         if (e->a) {
             focus = x;
             wm_tell(W_FOCUS, x->win->drawable.id, (int) currentTime.milliseconds, 0);

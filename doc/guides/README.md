@@ -20,4 +20,4 @@ it says so: the suite keeps it true.
 
 | [Building a program for MyNOS with pkgsrc](pkgsrc.md) | a program of pkgsrc's collection (zlib, Lua, less, git, Emacs with and without X, tmux, SQLite, Tcl) cross-built for MyNOS x86-64 as a package, and tried in MyNOX; what to do when one does not build, and when its build runs what it builds (Emacs) |
 | [MyNOX: a Unix-like system on MyNOS](mynox.md) | MyNOX started in QEMU: BusyBox's shell, an SSH login from your PC, a program compiled inside, git over https, X, on MyNOS's kernel and services; the suite's lane c runs most of its steps |
-| [Claude Code on MyNOS](claude-code.md) | Anthropic's Claude Code (its Linux musl build, unmodified) started on MyNOS x86-64; bash and BusyBox for its Bash tool, BusyBox's commands at the end of bash's `PATH` only; `--version` today, `-p` and the Terminal next |
+| [Claude Code on MyNOS](claude-code.md) | Anthropic's Claude Code (its Linux musl build, unmodified) started on MyNOS x86-64; bash and BusyBox for its Bash tool, BusyBox's commands at the end of bash's `PATH` only; `claude -p` and its full screen in the Terminal, with your own account; a memory telling it it is on MyNOS |

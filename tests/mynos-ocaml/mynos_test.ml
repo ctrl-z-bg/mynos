@@ -127,7 +127,8 @@ let () =
       | Block.Write (lba, s) -> Bytes.blit_string s 0 disk (lba * 512)
                                   (String.length s)
       | Block.Flush -> ()
-      | Block.Model -> "a test disk" } in
+      | Block.Model -> "a test disk"
+      | Block.Eject -> () } in
   let via r = Block.read_reply (Block.answer h (Block.request_message r)) r in
   ok &&& check "ipc: block requests round trip"
     (via Block.Info = 4

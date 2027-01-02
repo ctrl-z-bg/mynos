@@ -370,7 +370,7 @@ without a leading slash; `""` is its root.
 | 22 | `link` | `(from:S,to:S)` | `U`: another name of a file | |
 | 23 | `symlink` | `(text:S,path:S)` | `U` | |
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
-| 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
+| 25 | `finish` | nothing | nothing. From init, before the power goes: all is on the disk, and (ext2) no change is taken for 30 s at most. From a program of this machine's, to the service of a drive that is not the system's: all written, the drive unmounted and let go, the service ended | `busy`: files are open there, and by which programs; `denied`: the system's disk |
 | 26 | `access` | `(path:S,what:I,pid:I)` | `U`: the caller may (what: 1 run or pass, 2 write, 4 read; 0: it is there), or `denied`, as an open would say. For the system's programs, whether process `pid` may | yes |
 | 27 | `wait` | `(fds:L<(fd:I,want:I)>,block:B)` | `L<I>`: `ready` of each descriptor, in one request (`poll`); with `block`, answered only once one of them has some of its `want` (`ready`'s bits), the caller giving up by freeing the channel. tmpfs's pipes; the others answer `invalid` | yes |
 
@@ -450,6 +450,8 @@ The driver of the first ATA disk (`services/ata/ata.ml`, OCaml, a
 | 1 | `read` | `(lba:I,count:I)`, 1 to 32 sectors | `S`: their bytes | yes |
 | 2 | `write` | `(lba:I,bytes:S)`, whole sectors, up to 32 | `U` | |
 | 3 | `flush` | `U`: the drive's cache to the disk | `U` | |
+| 4 | `model` | `U` | `S`: what the device says it is | yes |
+| 5 | `eject` | `U`: the drive let go, to be taken out (umsd; the others refuse) | `U` | |
 
 Whoever serves block/1 answers only programs of the system's namespace: the
 sectors are all the files, also those that the file services do not show to a
@@ -521,7 +523,10 @@ code 0, and there is no `/home/user`.
   disk's `fatfs` looks every two seconds for `usb0`-`usb3` and `sd1`
   (not its own): each with a FAT volume gets a `fatfs` of its own. That
   one reads the drive's first sector every two seconds; three failures
-  in a row (umsd: "the drive was removed"), it unmounts and ends.
+  in a row (umsd: "the drive was removed"), it unmounts and ends. Asked
+  `finish` by a program of this machine's (`eject`, Files) it refuses while
+  files are open there, else writes everything, unmounts, and asks the
+  drive's service to let it go (block/1's `eject`): mynos-e35k.12.
 - *FAT16 and FAT32* as `mkfs.fat` makes them, 512-byte sectors only;
   directories, 8.3 names with Windows NT's lower-case flags, VFAT long
   names; names compared without regard to case.
@@ -742,8 +747,11 @@ the firmware), else a PC's Realtek RTL8111/8168 (`rtl8168.c`: PCI
 `10ec:8168`, `8161`, `8136`, polled, a receive ring of 128 frames and a
 transmit ring of 64; the chip's version from its XID, the RTL8168E-VL's
 own settings as Linux's r8169 makes them; what one boot saw in
-`/var/hwinfo/<processor>/rtl8168.txt`), else an NE2000 (`ne2k.c`, port
-`0x300`, IRQ 9). On a PC with a Wi-Fi the RTL8168 is taken if its link
+`/var/hwinfo/<processor>/rtl8168.txt`) or Intel I219 and 82574L
+(`e1000e.c`: polled too, 128 frames each way; only the card's MAC is
+reset, its PHY as the firmware left it, shared with the chipset's
+management engine; its record `e1000e.txt`), else an NE2000 (`ne2k.c`, port
+`0x300`, IRQ 9). On a PC with a Wi-Fi such a card is taken if its link
 comes in 4 s, else later when a cable is plugged in while the Wi-Fi is
 not connected. Protocol **net/1**
 (`mynos-lib/ocaml/net.ml`), whose case numbers netd follows:
@@ -765,7 +773,7 @@ not connected. Protocol **net/1**
 | 12 | `send_to` | `((socket:I,address:S),(port:I,data:S))` | `I`: its size | |
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
-| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `wifi` or `usb`; 1 if its link is up | yes |
+| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `e1000e`, `wifi` or `usb`; 1 if its link is up | yes |
 | 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
 | 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
 | 25 | `nodelay` | `(socket:I,on:I)` | `U`: a TCP socket's small sends go at once (1), or wait for the acknowledgement of those before, to go together (0, as sockets begin). SSH and `ipcd` ask it: a call through `ipcd` took 300 ms without | |

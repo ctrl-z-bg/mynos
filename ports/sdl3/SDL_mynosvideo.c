@@ -33,9 +33,9 @@
  * Events, window by window (next_event):
  * - keys as they are (raw_keys: scan codes, set 1) as SDL's scancodes, the
  *   text the layout gives as SDL's text input;
- * - the mouse in the window, its buttons and wheel; in relative mode the
- *   motion between two events (displayd has no grab: the pointer still stops
- *   at the screen's edge);
+ * - the mouse in the window, its buttons and wheel; in relative mode
+ *   the pointer held (hold_pointer: how far the mouse went, with no edge;
+ *   a displayd without it: the motion between two events);
  * - close, focus, resize (the user's grip, the whole screen and back).
  *
  * Also: the pointer's shapes (an arrow, a hand, an I-beam, none; a cursor
@@ -72,9 +72,9 @@ enum { D_INFO = 0, D_CREATE = 1, D_ATTACH = 2, D_DAMAGE = 3, D_NEXT_EVENT = 4,
        D_DESTROY = 5, D_SET_TITLE = 6, D_MOVE = 10, D_RESIZE = 11, D_RESIZABLE = 12,
        D_SIZES = 14, D_RAW_KEYS = 15, D_FULLSCREEN = 23, D_POINTER = 24,
        D_BUFFERS = 38, D_SHOW = 39, D_LAYER = 40, D_LAYER_SHOW = 41, D_LAYER_DROP = 43,
-       D_LAYER_VIEW = 45 };
+       D_LAYER_VIEW = 45, D_HOLD_POINTER = 69 };
 enum { E_KEY = 0, E_MOUSE = 1, E_CLOSE = 2, E_TICK = 3, E_FOCUS = 4,
-       E_WHEEL = 5, E_KEY_UP = 6, E_RESIZE = 7, E_SCAN = 8 };
+       E_WHEEL = 5, E_KEY_UP = 6, E_RESIZE = 7, E_SCAN = 8, E_MOTION = 11 };
 enum { P_ARROW = 0, P_HAND = 1, P_TEXT = 2, P_NONE = 3 };
 /* how a window's frames reach the display */
 enum { F_NONE, F_ATTACH, F_BUFFERS, F_LAYER };
@@ -231,6 +231,20 @@ static void set_pointer(SDL_WindowData *data, int shape)
     if (simple(&w)) {
         data->pointer = shape;
     }
+}
+
+/* the pointer held for a window with the keys, or let go; an older displayd
+   says no, and the mouse's events go on */
+static void hold_pointer(SDL_WindowData *data, bool on)
+{
+    wire_writer w;
+    if (data->gone) {
+        return;
+    }
+    start(&w, D_HOLD_POINTER);
+    wire_put_int(&w, data->id);
+    wire_put_bool(&w, on);
+    simple(&w);
 }
 
 static void set_resizable(SDL_Window *window, bool on)
@@ -767,13 +781,36 @@ static void text_event(const char *s, unsigned int n)
 
 /* ---- events ---- */
 
-static void mouse_event(SDL_VideoData *vd, SDL_WindowData *data, int x, int y, int b)
+static void buttons_event(SDL_WindowData *data, int b)
 {
     static const struct { int bit; Uint8 button; } map[] = {
         { 1, SDL_BUTTON_LEFT }, { 2, SDL_BUTTON_RIGHT }, { 4, SDL_BUTTON_MIDDLE }
     };
-    SDL_Window *window = data->window;
     unsigned int i;
+    for (i = 0; i < SDL_arraysize(map); i++) {
+        if ((b ^ data->buttons) & map[i].bit) {
+            SDL_SendMouseButton(0, data->window, SDL_DEFAULT_MOUSE_ID, map[i].button, (b & map[i].bit) != 0);
+        }
+    }
+    data->buttons = b;
+}
+
+/* the pointer held: how far the mouse went */
+static void motion_event(SDL_WindowData *data, int dx, int dy, int b)
+{
+    if (SDL_GetMouseFocus() != data->window) {
+        SDL_SetMouseFocus(data->window);
+    }
+    if (dx || dy) {
+        SDL_SendMouseMotion(0, data->window, SDL_DEFAULT_MOUSE_ID, true, (float)dx, (float)dy);
+    }
+    data->have_pos = false;
+    buttons_event(data, b);
+}
+
+static void mouse_event(SDL_VideoData *vd, SDL_WindowData *data, int x, int y, int b)
+{
+    SDL_Window *window = data->window;
     if (data->way == F_LAYER && data->lw > 0 && data->lh > 0) {
         /* (the screen's pixels, back to the mode's) */
         x = (int)((Sint64)(x - data->lx) * data->fw / data->lw);
@@ -795,12 +832,7 @@ static void mouse_event(SDL_VideoData *vd, SDL_WindowData *data, int x, int y, i
     data->mx = x;
     data->my = y;
     data->have_pos = true;
-    for (i = 0; i < SDL_arraysize(map); i++) {
-        if ((b ^ data->buttons) & map[i].bit) {
-            SDL_SendMouseButton(0, window, SDL_DEFAULT_MOUSE_ID, map[i].button, (b & map[i].bit) != 0);
-        }
-    }
-    data->buttons = b;
+    buttons_event(data, b);
 }
 
 /* one event of display/1's, its kind read already */
@@ -824,6 +856,11 @@ static void handle_event(SDL_VideoData *vd, SDL_WindowData *data, int kind, wire
         mouse_event(vd, data, x, y, (int)wire_get_int(r));
         break;
     }
+    case E_MOTION: {                            /* the pointer held: how far it went */
+        int dx = (int)wire_get_int(r), dy = (int)wire_get_int(r);
+        motion_event(data, dx, dy, (int)wire_get_int(r));
+        break;
+    }
     case E_WHEEL:                               /* notches, down positive */
         SDL_SendMouseWheel(0, window, SDL_DEFAULT_MOUSE_ID, 0.0f,
                            (float)-(int)wire_get_int(r), SDL_MOUSEWHEEL_NORMAL);
@@ -831,6 +868,7 @@ static void handle_event(SDL_VideoData *vd, SDL_WindowData *data, int kind, wire
     case E_FOCUS:
         if (wire_get_bool(r)) {
             SDL_SetKeyboardFocus(window);
+            hold_pointer(data, vd->relative);   /* (let go when the keys went) */
         } else {
             data->have_pos = false;
             data->buttons = 0;
@@ -1029,6 +1067,9 @@ static bool MYNOS_SetRelativeMouseMode(bool enabled)
     for (window = _this->windows; window; window = window->next) {
         if (window->internal) {
             window->internal->have_pos = false;
+            if (!enabled || SDL_GetKeyboardFocus() == window) {
+                hold_pointer(window->internal, enabled);
+            }
         }
     }
     return true;

@@ -350,6 +350,7 @@ let handle sectors : Block.handler = {
     | Block.Info -> sectors
     | Block.Flush -> device "flush" flush_now
     | Block.Model -> !model
+    | Block.Eject -> failwith "invalid: this disk stays"
     | Block.Read (lba, count) ->
       check lba count;
       device "read" (fun () -> again "read" (fun () -> read_sectors lba count))

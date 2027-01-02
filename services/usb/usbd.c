@@ -25,7 +25,8 @@
  * configured, its ports powered and reset, and each device on them
  * attached the same way, reached by its route string; a low- or
  * full-speed one behind a high-speed hub through that hub's transaction
- * translator.
+ * translator. A USB 3 hub is two: a USB 2 one, and a USB 3 one on the
+ * root port's other half, for the devices that run at USB 3's speeds.
  *
  * A keyboard's reports (8 bytes: modifiers, six keys held) become a PC
  * keyboard's scan codes (set 1) for consoled's "keys" service: what was
@@ -545,7 +546,7 @@ void usb_intr_done(struct dev * d, int addr, int status, const unsigned char * r
 
 const char * usb_speed_name(int s)
 {
-  return s == 1 ? "full" : s == 2 ? "low" : s == 3 ? "high" : s == 4 ? "super" : "?";
+  return s == 1 ? "full" : s == 2 ? "low" : s == 3 ? "high" : USB_SUPER(s) ? "super" : "?";
 }
 #define speed_name usb_speed_name
 
@@ -707,20 +708,23 @@ void usb_attach(struct usb_hc * hc, int port, unsigned int route, int speed,
     }
   }
   if (iface < 0 || !ep) return;       /* not a keyboard, a mouse or a hub */
-  if (kind == 9 && speed == 4) {
-    mynos_log("usbd: port %s: a USB 3 hub: not yet\n", d->loc);
-    return;
-  }
   d->own_iface = iface;
   if (control(d, 0x00, 9, config, 0, 0) < 0) return;            /* SET_CONFIGURATION */
   d->configured = 1;
   if (kind == 9) {
     /* the hub's descriptor: its ports, its TT's think time (its slot's
        context says it is a hub when its endpoint is configured) */
-    if (control(d, 0xA0, 6, 0x2900, 0, 7) < 7) return;
+    int super = USB_SUPER(speed), size = super ? 12 : 7;
+    if (control(d, 0xA0, 6, super ? 0x2A00 : 0x2900, 0, size) < size) return;
     d->hub_ports = ctl_buf[2] > 15 ? 15 : ctl_buf[2];
     d->ttt = speed == 3 ? (ctl_buf[3] >> 5) & 3 : 0;
     d->power_ms = ctl_buf[5] * 2;
+    /* a USB 3 hub is told how deep it is: which part of a packet's route
+       is its own (SET_HUB_DEPTH: USB 3.2, 10.16.2.9) */
+    if (super && control(d, 0x20, 12, d->depth, 0, 0) < 0) {
+      mynos_log("usbd: port %s: a USB 3 hub, its depth refused\n", d->loc);
+      return;
+    }
   } else {
     /* a mouse: its report descriptor understood, the report protocol
        (the wheel); else, and a keyboard, the boot protocol */
@@ -743,7 +747,7 @@ void usb_attach(struct usb_hc * hc, int port, unsigned int route, int speed,
     return;
   }
   if (kind == 9) {
-    mynos_log("usbd: port %s: a hub, %d ports\n", d->loc, d->hub_ports);
+    mynos_log("usbd: port %s: a %shub, %d ports\n", d->loc, USB_SUPER(speed) ? "USB 3 " : "", d->hub_ports);
     hub_scan(d);
     queue_report(d);                  /* its ports' changes, from now on */
     return;
@@ -788,11 +792,21 @@ static void port_detach(struct dev * h, int n)
 }
 
 /* a hub's port's status (wPortStatus) and changes (wPortChange << 16),
-   or -1 */
+   or -1. A USB 3 hub's (USB 3.2, 10.16.2.6) put as a USB 2 one's, its
+   power in the same bit; P_DEAD: its link inactive or in compliance,
+   which only a warm reset ends */
+#define P_POWER  0x100
+#define P_DEAD   0x8000
 static int hub_port_status(struct dev * h, int n)
 {
+  int st, link;
   if (control(h, 0xA3, 0, 0, n, 4) < 4) return -1;
-  return ctl_buf[0] | ctl_buf[1] << 8 | ctl_buf[2] << 16 | ctl_buf[3] << 24;
+  st = ctl_buf[0] | ctl_buf[1] << 8;
+  if (USB_SUPER(h->speed)) {
+    link = (st >> 5) & 15;
+    st = (st & 0x1B) | ((st & 0x200) ? P_POWER : 0) | (link == 6 || link == 10 ? P_DEAD : 0);
+  }
+  return st | ctl_buf[2] << 16 | (ctl_buf[3] & 0x7F) << 24;
 }
 
 #define HUB_SET_FEATURE(H, F, N)   control(H, 0x23, 3, F, N, 0)
@@ -801,11 +815,61 @@ static int hub_port_status(struct dev * h, int n)
 #define F_PORT_POWER     8
 #define F_C_CONNECTION   16
 #define F_C_RESET        20
+#define F_WARM_RESET     28           /* (a USB 3 hub's: BH_PORT_RESET) */
+
+/* a port's changes [st] acknowledged, each by its feature: USB 2's in
+   order (connection, enable, suspend, over-current, reset); USB 3's
+   connection, over-current, reset, warm reset, link state, configuration
+   error */
+static void hub_ack(struct dev * h, int n, int st)
+{
+  static const unsigned char usb2[8] = { 16, 17, 18, 19, 20 }, usb3[8] = { 16, 0, 0, 19, 20, 29, 25, 26 };
+  const unsigned char * f = USB_SUPER(h->speed) ? usb3 : usb2;
+  int i;
+  for (i = 0; i < 8; i++)
+    if (f[i] && (st & (1 << (16 + i)))) HUB_CLEAR_FEATURE(h, f[i], n);
+}
+
+/* a USB 3 hub's port reset (warm: its link trained from the start): its
+   status, its changes acknowledged; or -1 */
+static int hub_reset3(struct dev * h, int n, int warm)
+{
+  int ms, st = -1, done = warm ? 1 << 21 : 1 << 20;
+  HUB_SET_FEATURE(h, warm ? F_WARM_RESET : F_PORT_RESET, n);
+  for (ms = 0; ms < 500; ms += 10) {
+    nap(10000);
+    st = hub_port_status(h, n);
+    if (st >= 0 && (st & done) && !(st & 0x10)) break;
+  }
+  if (st >= 0) hub_ack(h, n, st);
+  return st;
+}
+
+/* a USB 3 hub's port with a device, or a link that is dead: reset, warm
+   if the link is dead or the reset did not bring it back; attached (at 5
+   Gb/s as far as the controller is told, whatever the link's rate) */
+static void hub_port_attach3(struct dev * h, int n)
+{
+  int st = hub_port_status(h, n), warm = st >= 0 && (st & P_DEAD) != 0;
+  if (st < 0) return;
+  hub_ack(h, n, st);
+  if (warm) mynos_log("usbd: port %s.%d: its USB 3 link inactive: a warm reset\n", h->loc, n);
+  st = hub_reset3(h, n, warm);
+  if (!warm && (st < 0 || !(st & 2) || (st & P_DEAD))) st = hub_reset3(h, n, 1);
+  if (st < 0 || !(st & 1)) return;    /* (nothing there, or not yet: its connection will be told) */
+  if (!(st & 2) || (st & P_DEAD)) {
+    mynos_log("usbd: port %s.%d: not enabled (%08x)\n", h->loc, n, st);
+    return;
+  }
+  nap(20000);
+  usb_attach(h->hc, h->port, h->route | (unsigned int)n << (4 * h->depth), 4, h, n);
+}
 
 /* a hub's port with a device: reset, the device attached */
 static void hub_port_attach(struct dev * h, int n)
 {
   int ms, st, speed;
+  if (USB_SUPER(h->speed)) { hub_port_attach3(h, n); return; }
   HUB_CLEAR_FEATURE(h, F_C_CONNECTION, n);
   HUB_SET_FEATURE(h, F_PORT_RESET, n);
   for (ms = 0, st = -1; ms < 500; ms += 10) {
@@ -823,8 +887,8 @@ static void hub_port_attach(struct dev * h, int n)
   usb_attach(h->hc, h->port, h->route | (unsigned int)n << (4 * h->depth), speed, h, n);
 }
 
-/* a USB 2 hub's ports (USB 2.0, chapter 11.24): powered, those with a
-   device reset, each device attached */
+/* a hub's ports (USB 2.0, chapter 11.24; USB 3.2, 10.16): powered, those
+   with a device reset, each device attached */
 static void hub_scan(struct dev * h)
 {
   int n, st;
@@ -834,7 +898,7 @@ static void hub_scan(struct dev * h)
   nap((h->power_ms < 100 ? 100 : h->power_ms) * 1000);
   for (n = 1; n <= h->hub_ports; n++) {
     st = hub_port_status(h, n);
-    if (st < 0 || !(st & 1)) continue;             /* nothing connected */
+    if (st < 0 || !(st & (1 | (USB_SUPER(h->speed) ? P_DEAD : 0)))) continue;   /* nothing connected */
     hub_port_attach(h, n);
   }
 }
@@ -1003,7 +1067,7 @@ static void recover2(struct dev * d)
 static void hub_changes(struct dev * h)
 {
   unsigned int bits = h->report[0] | (h->intr_len > 1 ? h->report[1] << 8 : 0);
-  int n, st, f;
+  int n, st;
   h->hub_change = 0;
   /* the hub itself (bit 0): its over-current (a hub that switches its
      ports' power together): every port let go, powered again later */
@@ -1023,8 +1087,7 @@ static void hub_changes(struct dev * h)
     if (st < 0) continue;
     mynos_log("usbd: port %s.%d: changed (status %04x, changes %04x)\n", h->loc, n,
               st & 0xFFFF, (st >> 16) & 0xFFFF);
-    for (f = 0; f < 5; f++)          /* C_PORT_CONNECTION, ENABLE, SUSPEND, OVER_CURRENT, RESET */
-      if (st & (1 << (16 + f))) HUB_CLEAR_FEATURE(h, 16 + f, n);
+    hub_ack(h, n, st);
     /* an over-current: its power off, its device gone with it; powered
        again once it is over (repower_due) */
     if ((st & (1 << 19)) && !(st & 0x100)) {
@@ -1044,7 +1107,10 @@ static void hub_changes(struct dev * h)
         nap(100000);          /* (the connection settled) */
         hub_port_attach(h, n);
       }
-    } else if ((st & (1 << 17)) && (st & 1) && !(st & 2)) {
+    } else if (USB_SUPER(h->speed) && (st & P_DEAD)) {
+      port_detach(h, n);              /* (the link lost: trained again) */
+      hub_port_attach(h, n);
+    } else if (!USB_SUPER(h->speed) && (st & (1 << 17)) && (st & 1) && !(st & 2)) {
       /* the hub disabled a port still connected (an error on it: noise
          while a plug settles; the owner's pad, a hub plugged in again):
          its device reset and attached again, as Linux does */

@@ -3,6 +3,10 @@
 # here each command is a file "#!!/usr/local/bin/busybox NAME" (MyNOS runs
 # it as busybox NAME ARGS...), in a folder at the END of PATH, so a command
 # of the system's or of a package comes first. tar -z finds gzip so.
+# Installed as ~/.claude/busybox-path.sh: ~/.bashrc sources it (bash
+# itself), and Claude Code runs it before each command of its Bash tool
+# (CLAUDE_ENV_FILE, claude-code.sh): from ~/.bashrc it keeps aliases and
+# functions only, not PATH.
 bb=/usr/local/bin/busybox d=$HOME/.claude/busybox-bin
 if [ -x "$bb" ] && [ ! -f "$d/.made" ]; then
   "$bb" mkdir -p "$d"   # (mkdir: sh's own on MyNOS, not a program)

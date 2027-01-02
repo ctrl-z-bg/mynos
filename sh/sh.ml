@@ -325,11 +325,13 @@ let long name = List.mem name [ "ping"; "host"; "wifi"; "cat"; "cp"; "sleep" ]
 
 (* every command: built-ins, and the programs of PATH (NAME.byte and
    NAME.opt as NAME, and the other programs and scripts by their whole
-   name, dots too: pkgsrc's python3.13) *)
-let commands () =
+   name, dots too: pkgsrc's python3.13), those starting with prefix: the
+   others' files are not opened (is_command reads up to three times each:
+   seconds, from a USB stick) *)
+let commands ?(prefix = "") () =
   let progs = List.concat_map (fun d ->
       match Sys.readdir d with
-      | names -> Array.to_list names |> List.filter_map (fun f ->
+      | names -> Array.to_list names |> List.filter (String.starts_with ~prefix) |> List.filter_map (fun f ->
           if Filename.check_suffix f ".byte" then Some (Filename.chop_suffix f ".byte")
           else if Filename.check_suffix f ".opt" then Some (Filename.chop_suffix f ".opt")
           else if is_command (Filename.concat d f) then Some f
@@ -1450,7 +1452,7 @@ let common_prefix = function
 
 (* the commands starting with prefix: built-ins, and the programs of PATH *)
 let complete_command prefix =
-  commands ()
+  commands ~prefix ()
   |> List.filter (fun c -> String.starts_with ~prefix c)
   |> List.map (fun c -> (c, false))
 

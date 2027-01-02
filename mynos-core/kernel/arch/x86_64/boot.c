@@ -21,14 +21,21 @@
 #include "kutils.h"
 #include "mem/mem.h"
 #include "boot.h"
+#include "speed.h"
 
 #define MB1_MAGIC 0x2BADB002
 #define MB2_MAGIC 0x36D76289
 
-/* the RAM used: as far as the boot's page bitmap reaches (mem.c: at
-   0x32000, below 640 KB, until the allocator copies it): 14 GB. The direct
-   map is extended to it (mm.c) */
-#define BOOT_BITMAP_TOP (((0x9F000ULL - 0x32000) * 8) << 12)
+/* the RAM used: as far as the boot's page bitmap reaches (mem.c, until
+   the allocator copies it). At 0x32000, below 640 KB, 13.6 GB; for more it
+   goes where the map gives room, above the kernel (mynos-cdeq: a PC of
+   48 GB), up to RAM_MAX: each page has 4 bytes too in the kernel's
+   gigabyte (physicalmem.c), 128 MB then. The direct map is extended to
+   the RAM's end (mm.c) */
+#define LOW_BITMAP 0x32000
+#define BOOT_BITMAP_TOP (((0x9F000ULL - LOW_BITMAP) * 8) << 12)
+#define RAM_MAX (128ULL << 30)
+unsigned int x86_boot_bitmap = LOW_BITMAP;
 
 struct x86_boot_fb x86_boot_fb;
 const uint8_t * x86_boot_rsdp;
@@ -40,15 +47,22 @@ static memory_map_t map[MAP_MAX];
 static int map_n;                 /* Multiboot2's map, kept: the holes */
 static uint8_t rsdp_copy[36];
 
-/* a page's frame is RAM (the map's type 1) */
+/* a page's frame is RAM (the map's type 1); the range it was in the last
+   time looked at first: asked of each page at boot, millions of them */
+static int ram_in(int i, paddr_t a)
+{
+  paddr_t base = ((paddr_t)map[i].base_addr_high << 32) | map[i].base_addr_low;
+  paddr_t len = ((paddr_t)map[i].length_high << 32) | map[i].length_low;
+  return map[i].type == 1 && a >= base && a + 4096 <= base + len;
+}
+
 static int is_ram(paddr_t a)
 {
+  static int last;
   int i;
-  for (i = 0; i < map_n; i++) {
-    paddr_t base = ((paddr_t)map[i].base_addr_high << 32) | map[i].base_addr_low;
-    paddr_t len = ((paddr_t)map[i].length_high << 32) | map[i].length_low;
-    if (map[i].type == 1 && a >= base && a + 4096 <= base + len) return 1;
-  }
+  if (last < map_n && ram_in(last, a)) return 1;
+  for (i = 0; i < map_n; i++)
+    if (ram_in(i, a)) { last = i; return 1; }
   return 0;
 }
 
@@ -296,7 +310,16 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
   }
   move_low_modules((uint32_t)addr, (uint32_t)(end - (uint8_t *)(vaddr_t)addr));
   /* the memory: to the RAM's end (the holes reserved) */
-  if (ram_top > BOOT_BITMAP_TOP) ram_top = BOOT_BITMAP_TOP;
+  if (ram_top > BOOT_BITMAP_TOP) {
+    uint32_t len, at;
+    if (ram_top > RAM_MAX) ram_top = RAM_MAX;
+    len = (uint32_t)((ram_top + 0x7FFF) >> 15);      /* a bit a page */
+    at = room_for(len, (uint32_t)addr, (uint32_t)(end - (uint8_t *)(vaddr_t)addr));
+    if (at) {
+      x86_boot_bitmap = at;
+      mem_reserveAtBoot(at, len);           /* (mapped and kept until it is copied) */
+    } else ram_top = BOOT_BITMAP_TOP;
+  }
   if (ram_top) _asm_global_mem_size = (uint32_t)(ram_top >> 20);
   else _asm_global_mem_size = info.mem_upper / 1024 + 1;
   x86_fb_text_init();                       /* the screen, before any message */
@@ -304,19 +327,26 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
 }
 
 /* "nopit" on the kernel's command line: the PIT taken for one that does
-   not count (clock.c's way tried where it does) */
+   not count (clock.c's way tried where it does); "nohwp", "nodeep": speed.c */
 int x86_option_nopit;
-static void options(const multiboot_info_t * mb)
+static int option(const multiboot_info_t * mb, const char * w)
 {
-  const char * s, * w = "nopit";
+  const char * s;
   int i;
-  if (!(mb->flags & 0x4)) return;
+  if (!(mb->flags & 0x4)) return 0;
   for (s = (const char *)(vaddr_t)mb->cmdline; *s; s++) {
     for (i = 0; w[i] && s[i] == w[i]; i++) ;
     if (!w[i] && (s[i] == 0 || s[i] == ' ') &&
         (s == (const char *)(vaddr_t)mb->cmdline || s[-1] == ' '))
-      x86_option_nopit = 1;
+      return 1;
   }
+  return 0;
+}
+static void options(const multiboot_info_t * mb)
+{
+  x86_option_nopit = option(mb, "nopit");
+  x86_option_nohwp = option(mb, "nohwp");
+  x86_option_nodeep = option(mb, "nodeep");
 }
 
 /* start.asm's: the information in Multiboot 1's form, the memory's size

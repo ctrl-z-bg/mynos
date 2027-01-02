@@ -1230,8 +1230,24 @@ let () = users_file := fun () ->
       close me fd d;
       Some s
 
+(* the drive ejected (Drives.let_go): `Waits for one that could not be let go,
+   until it is taken out *)
+let ended : [ `No | `Waits | `Ejected ] ref = ref `No
+
+let eject caller =
+  match only with
+  | Some device when not boot_partition && not read_only && Drives.may_eject caller ~service:service_name ->
+    Drives.not_busy (Hashtbl.fold (fun _ d l ->
+        if d.client = Fsguard.pager () then (if d.holds then d.lender :: l else l)
+        else if alive d.client then d.client :: l else l) descs []);
+    if Sectors.owes sectors > 0 then raise (Status Fs.io);
+    let say m = Mynos.log ("fatfs: " ^ m) in
+    ended := if Drives.let_go ~say ~at:("/mnt/" ^ device) device then `Ejected else `Waits
+  | _ -> raise (Status denied)
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
+    if !ended <> `No then failwith "not_found: the drive was ejected";
     (* the internal functions take a request as an array: type, client, fd,
        arg1, arg2 *)
     let r ?(fd = 0) ?(a1 = 0) ?(a2 = 0) () = [| 0; me; fd; a1; a2 |] in
@@ -1329,7 +1345,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _ -> raise (Status invalid)
       (* (who may: said above, by Homes; FAT has no more to say) *)
       | Fs.Access (name, _, _) -> ignore (entry_of name)
-      | Fs.Finish -> if me <> 1 then raise (Status denied)     (* (written above) *)
+      | Fs.Finish -> if me <> 1 then eject caller              (* (written above) *)
       | Fs.Lend fd ->
         let f = owned (r ~fd ()) in
         let client = Fsguard.pager () in
@@ -1400,9 +1416,12 @@ let mount_and_watch dev_name =
     else match Block.read d 0 1 with
       | _ -> false
       | exception _ -> Mynos.sleep 0.5; gone (n - 1) in
-  while not (gone 3) do Mynos.sleep 2. done;
-  (try Mount.call (Mount.Umount at) with _ -> ());
-  say (Printf.sprintf "%s gone: %s unmounted" dev_name at);
+  while not (!ended = `Ejected || gone 3) do Mynos.sleep 2. done;
+  if !ended = `No then begin
+    (try Mount.call (Mount.Umount at) with _ -> ());
+    say (Printf.sprintf "%s gone: %s unmounted" dev_name at)
+  end;
+  Mynos.sleep 0.2;                          (* (the answer to who ejected it gone out) *)
   exit 0
 
 let () =

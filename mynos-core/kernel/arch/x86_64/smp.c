@@ -33,6 +33,7 @@
 #include "idt.h"
 #include "mem/dynalloc.h"
 #include "kstat.h"
+#include "speed.h"
 
 extern paddr_t kernel_pml4;
 extern void ipi_entry(void), lapic_timer_entry(void);
@@ -449,7 +450,7 @@ static paddr_t ap_tables(void)
   pte_t * top, * k = PHYS_TO_VIRT(kernel_pml4);
   int i;
   for (i = 0; i < 3; i++) {
-    t[i] = (paddr_t)pmem_findAFreePhysicalPage() << 12;
+    t[i] = (paddr_t)pmem_findALowPage() << 12;
     if (t[i] == 0 || t[i] >= 0x100000000ULL) return 0;
     pmem_set(t[i] >> 12);
     kbzero(PHYS_TO_VIRT(t[i]), PAGE_SIZE);
@@ -476,6 +477,13 @@ void arch_smp_start(void)
   uint32_t ids[MAXCPUS], me;
   int count, i, k, t;
 
+  x86_speed_init(0);
+  boot_enter();
+  printk("Processor 0");
+  x86_speed_say(0);
+  printk("\n");
+  x86_idle_say();
+  boot_exit();
   lapic = PHYS_TO_VIRT(rdmsr(0x1B) & 0xFFFFF000);
   lapic_enable();
   me = lapic_id();
@@ -563,6 +571,7 @@ void ap_main(uint64_t n)
   idt_load();
   arch_init_calls();
   fpu_init();
+  x86_speed_init((int)n);
   arch_write_protect_kernel();
   lapic_enable();
   lapic_write(LAPIC_LINT0, 1 << 16);         /* the 8259's interrupts: processor 0's */
@@ -584,7 +593,9 @@ void ap_main(uint64_t n)
   print_uint(n);
   printk(" started (APIC ");
   print_uint(c->apic_id);
-  printk(")\n");
+  printk(")");
+  x86_speed_say((int)n);
+  printk("\n");
   kernel_exit();
 
   /* its time slices: the timer, periodic, every 10 ms */
@@ -594,5 +605,5 @@ void ap_main(uint64_t n)
   ap_started = 1;
 
   /* the idle loop: interrupts (its timer, an IPI) bring threads */
-  for (;;) __asm__ volatile ("sti; hlt; cli");
+  for (;;) x86_idle((int)n);
 }

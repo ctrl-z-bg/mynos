@@ -35,6 +35,9 @@ type event =
           the window's), its iterations in thousandths *)
   | Moved of int * int
       (** where the window's content is on the screen, after {!place} *)
+  | Motion of { dx : int; dy : int; buttons : int }
+      (** how far the mouse went, its buttons, while the window holds the
+          pointer ({!hold_pointer}): in place of [Mouse] *)
 
 (** What the screen changed, for a viewer ({!changes}). *)
 type changes = {
@@ -125,6 +128,7 @@ type _ request =
   | Physical : (int * int) request
       (** the screen's picture size in millimetres, from its EDID; (0, 0) not known *)
   | Keep_above : int * int -> unit request
+  | Hold_pointer : int * bool -> unit request
       (** [(window, over)]: kept just above another of the caller's windows (0: no more) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -250,6 +254,15 @@ val video_layer : window -> x:int -> y:int -> w:int -> h:int -> int option
     seen. Again: the rectangle moved; [w = 0]: the layer gone ([None]).
     [None] where there is no such controller: the window draws the
     pictures itself. *)
+
+val hold_pointer : window -> bool -> unit
+(** [hold_pointer w true]: the pointer held for [w], the window with the
+    keys (a game that looks round with the mouse): no arrow, and {!Motion}
+    events, how far the mouse went, with no edge of the screen, in place of
+    [Mouse]. Let go by [false] and whenever the window loses the keys: ask
+    again at [Focus true]. The user takes both with Ctrl-Alt-Esc, and a click
+    gives them back. [Ipc.Remote_error]: the window has not the keys, or a
+    displayd without it. *)
 
 val destroy : window -> unit
 

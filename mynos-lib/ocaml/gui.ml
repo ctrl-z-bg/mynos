@@ -989,7 +989,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan c -> scan_code c; loop state        (* (asked for by modifiers) *)
-       | Display.Moved _ | Display.Animation_ended _ -> loop state         (* (a program's keyframes: its own business) *)
+       | Display.Moved _ | Display.Motion _ | Display.Animation_ended _ -> loop state         (* (a program's keyframes: its own business) *)
        | exception Ipc.Remote_error _ -> ()
        (* a channel to displayd broken now and then (a long run of pages,
           Ariadne's): asked again; failing on, the display is gone *)
@@ -1376,7 +1376,7 @@ let sub_events s =
         (match Display.resize ui.window nw nh with
          | win -> ui.window <- win; ui.g <- Gfx.create nw nh; scaled ui.g; s.slast := None
          | exception (Ipc.Remote_error _ | Mynos.Error _) -> ())
-      | Display.Tick | Display.Scan _ | Display.Animation_ended _ | Display.Moved _ -> ())
+      | Display.Tick | Display.Scan _ | Display.Animation_ended _ | Display.Moved _ | Display.Motion _ -> ())
     s.q;
   s.q <- []
 

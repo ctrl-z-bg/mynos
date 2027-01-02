@@ -245,6 +245,29 @@ static void empty_path(void)
   check("  the folder is still there", stat(".", &st) == 0 && S_ISDIR(st.st_mode));
   fd = open(".", O_RDONLY);
   check("  AT_EMPTY_PATH: the descriptor's own", fd >= 0 && fstatat(fd, "", &st, AT_EMPTY_PATH) == 0 && S_ISDIR(st.st_mode) && close(fd) == 0);
+  /* what Linux's /proc/self/fd/N says: the path it was opened by (Bun's
+     realpath opens with O_PATH, then reads it: mynos-n1kt.5) */
+  {
+    char cwd[PATH_MAX], in[64], got[PATH_MAX], rp[PATH_MAX];
+    ssize_t n;
+    int pf, ff;
+    getcwd(cwd, sizeof cwd);
+    pf = open(".", O_PATH | O_CLOEXEC);
+    snprintf(in, sizeof in, "/proc/self/fd/%d", pf);
+    n = readlink(in, got, sizeof got - 1);
+    check("  /proc/self/fd/N: a folder's path (O_PATH)", pf >= 0 && n == (ssize_t)strlen(cwd) && !memcmp(got, cwd, n) && close(pf) == 0);
+    ff = open("f", O_CREAT | O_WRONLY, 0644);
+    snprintf(in, sizeof in, "/proc/%d/fd/%d", (int)getpid(), ff);
+    n = readlink(in, got, sizeof got - 1);
+    got[n < 0 ? 0 : n] = 0;
+    check("  /proc/PID/fd/N: a file's", ff >= 0 && n > 0 && !strncmp(got, cwd, strlen(cwd)) && !strcmp(got + strlen(cwd), "/f")
+          && close(ff) == 0 && unlink("f") == 0);
+    check("  realpath of the folder", realpath(".", rp) && !strcmp(rp, cwd));
+    pf = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    snprintf(in, sizeof in, "/proc/self/fd/%d/sub", pf);
+    check("  a path through /proc/self/fd/N: mkdir in the folder (Bun's)", pf >= 0 && mkdir(in, 0700) == 0
+          && stat("sub", &st) == 0 && S_ISDIR(st.st_mode) && rmdir("sub") == 0 && close(pf) == 0);
+  }
   check("  back", chdir(was) == 0 && rmdir(F("empty/in")) == 0 && rmdir(F("empty")) == 0);
 }
 
@@ -5139,6 +5162,40 @@ static int fc_spawned(void)
   if (posix_spawn(&c, "/posix", NULL, NULL, av, environ) != 0) return 1;
   return waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }
+/* libmynos's own emulator (MYNOS_FOREIGN=linux's), on a thread: a call,
+   then one from a thread-local destructor that runs after the emulator's
+   stack was freed (the key made after its key: run after it). The freed
+   stack was switched to and the call faulted at its top (mynos-n1kt.5:
+   Claude Code, Bun's thread-local destructors) */
+void __mynos_foreign_on(void);                    /* faults.c */
+static volatile long fc_late = -1;
+static pthread_key_t fc_key;
+static void fc_late_call(void * v) { (void)v; fc_late = foreign_raw(SYS_getpid); }
+static void * fc_thread(void * x)
+{
+  long a = foreign_raw(SYS_getpid);
+  (void)x;
+  pthread_key_create(&fc_key, fc_late_call);
+  pthread_setspecific(fc_key, (void *)1);
+  return (void *)a;
+}
+static int fc_emulated(void)
+{
+  pthread_t t;
+  void * a = NULL;
+  __mynos_foreign_on();
+  native51(MYNOS_FAULTS_FOREIGN, (long)__executable_start, (long)foreign_raw);
+  if (pthread_create(&t, NULL, fc_thread, NULL) != 0) return 2;
+  pthread_join(t, &a);
+  return (long)a == getpid() && fc_late == getpid() ? 7 : 1;
+}
+static int fc_emulated_child(void)
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) fc_end(fc_emulated());
+  return c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
 #endif
 
 static void foreign_calls(void)
@@ -5149,6 +5206,8 @@ static void foreign_calls(void)
   check("foreign: from inside the range: run as before", fc_child(fc_inside) == 7);
   check("foreign: a fork keeps the range", fc_child(fc_forked) == 7);
   check("foreign: a spawned program starts without", fc_child(fc_spawned) == 7);
+  check("foreign: libmynos's emulator on a thread, a call after its stack was freed (a thread-local destructor's)",
+        fc_emulated_child() == 7);
   check("foreign: a range not the caller's refused",
         native51(MYNOS_FAULTS_FOREIGN, 0x10, 0x8) != 0 && native51(MYNOS_FAULTS_FOREIGN, 0, 0) == 0);
 #endif

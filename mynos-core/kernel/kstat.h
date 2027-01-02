@@ -24,7 +24,9 @@
 #include "global.h"
 #include "arch.h"
 
-#define KSTAT_CPUS 8                    /* MAXCPUS (process.h) */
+#define KSTAT_CPUS 16                   /* MAXCPUS at most (process.h); its readers
+                                           have the number too: mynos-runtime/
+                                           mynos_stubs.c, tests/smp */
 
 struct kstat_cpu {
   uint64_t lock_enter;      /* its ways into the kernel (the outermost) */
@@ -48,7 +50,7 @@ enum { KSTAT_OTHER, KSTAT_SEND, KSTAT_RECV, KSTAT_FUTEX, KSTAT_PORT, KSTAT_KINDS
 struct kstat {
   uint64_t size;            /* sizeof (struct kstat) */
   uint64_t ncpus;
-  uint64_t cycles;          /* now (at the read) */
+  uint64_t cycles;          /* since the kernel's start (at the read) */
   uint64_t ticks;           /* the timer's ticks now: ms */
   uint64_t wakes;           /* threads made ready (readyQueueInsert) */
   uint64_t wake_local;      /* of which first run on the processor that woke them */
@@ -65,6 +67,7 @@ struct kstat {
 };
 
 extern struct kstat kstat;
+extern uint64_t kstat_start;   /* kstat_now() at the kernel's start: a PC's TSC counts from power-on */
 
 /* the wakes in [stmt] were [who]'s (needs process.h's arch_cpu) */
 #define KSTAT_WAKE(who, stmt) do { \

@@ -209,6 +209,38 @@ let mount ~say at service ~ro =
   | () -> say (Printf.sprintf "%s mounted at %s%s" service at (if ro then ", read only" else ""))
   | exception e -> say (Printf.sprintf "%s not mounted at %s: %s" service at (Printexc.to_string e))
 
+(* ---- a drive taken out safely (mynos-e35k.12) ----
+
+   Fs.Finish from a person's program (eject, Files), not init, to the file
+   service of one of the other drives: refused, with their names, while
+   programs have files open there; else all is written, the drive's own cache
+   too, the folder unmounted and the drive let go (Block.Eject). The service
+   then ends, as when the drive is gone. *)
+
+(* who may ask: a program of this machine's, not a confined one *)
+let may_eject caller ~service =
+  Ipc.remote caller = None && not (Fsguard.confined caller.Ipc.pid ~service)
+
+(* [holders]: the processes that have files open there *)
+let not_busy holders =
+  match List.sort_uniq compare holders with
+  | [] -> ()
+  | pids ->
+    let all = try Mynos.processes () with _ -> [] in
+    let name pid = match List.find_opt (fun p -> p.Mynos.p_pid = pid) all with
+      | Some p -> Printf.sprintf "%s (pid %d)" p.Mynos.name pid | None -> Printf.sprintf "pid %d" pid in
+    failwith ("busy: files are open there, by " ^ String.concat ", " (List.map name pids))
+
+(* false: a drive that cannot be let go (a card's slot): all is written all
+   the same, and its service waits for it to go, serving nothing *)
+let let_go ~say ~at device =
+  let d = Block.connect ~service:device () in
+  Block.flush d;
+  (try Mount.call (Mount.Umount at) with _ -> ());
+  let ejected = match Block.call d Block.Eject with () -> true | exception _ -> false in
+  say (Printf.sprintf "%s ejected: %s unmounted, all of it written" device at);
+  ejected
+
 (* ---- the other drives (mynos-ewyy.3) ----
 
    Who has the system's disk looks for the drives that come after it (a USB
@@ -218,7 +250,7 @@ let mount ~say at service ~ro =
    two seconds too: gone (umsd: "the drive was removed"), it unmounts it and
    ends; another is started when it is back. *)
 
-let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "sd1"; "ahci0" ]
+let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "usb4"; "usb5"; "usb6"; "usb7"; "sd1"; "ahci0" ]
 
 (* what is started for a drive: a FAT volume's fatfs, an ext2 one's ext2fs.
    A PC's SATA disk (ahci0) only when it holds MyNOS (the imager's install,

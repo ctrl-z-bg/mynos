@@ -1062,7 +1062,7 @@ CAMLprim value caml_mynos_trace_info(value unit)
    of which the cycles now and each processor's cycles in its idle thread,
    as floats (exact to 2^53: a 32-bit OCaml's ints are too small). Only
    the counters' head and the processors' part are read: as kstat.h. */
-#define KSTAT_CPUS 8
+#define KSTAT_CPUS 16
 struct kstat_head {
   uint64_t size, ncpus, cycles, ticks;
   uint64_t wakes, wake_local, wake_local_cycles, wake_remote, wake_remote_cycles;
@@ -1165,9 +1165,11 @@ CAMLprim value caml_mynos_floats_send_shared(value ch, value ba)
 {
   CAMLparam2(ch, ba);
   size_t bytes = ((size_t)Caml_ba_array_val(ba)->dim[0] * 4 + 4095) / 4096 * 4096;
+  void * p = Caml_ba_data_val(ba);     /* (read before the runtime is released:
+                                          a collection meanwhile may move ba's header) */
   int ret;
   caml_enter_blocking_section();
-  ret = mynos_send(Int_val(ch), Caml_ba_data_val(ba), (unsigned int)bytes, MYNOS_IPC_SHARED);
+  ret = mynos_send(Int_val(ch), p, (unsigned int)bytes, MYNOS_IPC_SHARED);
   caml_leave_blocking_section();
   CAMLreturn(Val_int(ret));
 }

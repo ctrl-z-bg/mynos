@@ -271,6 +271,8 @@ const char * __mynos_own_exe(const char * path)
   return exe && exe[0] == '/' ? exe : NULL;
 }
 
+ssize_t __mynos_fd_link(int fd, char * buf, size_t n);   /* fileio.c */
+
 ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
 {
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
@@ -281,6 +283,17 @@ ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
     if (len > n) len = n;
     memcpy(buf, exe, len);
     return len;
+  }
+  /* /proc/self/fd/N, /proc/PID/fd/N of our own: the path it was opened by */
+  if (!strncmp(path, "/proc/", 6)) {
+    char own[32];
+    const char * q = NULL, * e;
+    long fd;
+    snprintf(own, sizeof own, "/proc/%d/fd/", (int)getpid());
+    if (!strncmp(path, "/proc/self/fd/", 14)) q = path + 14;
+    else if (!strncmp(path, own, strlen(own))) q = path + strlen(own);
+    if (q && *q >= '0' && *q <= '9' && (fd = strtol(q, (char **)&e, 10)) >= 0 && !*e && fd < INT_MAX)
+      return __mynos_fd_link((int)fd, buf, n);
   }
   return __mynos_readlink(path, buf, n);
 }
