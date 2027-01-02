@@ -175,7 +175,8 @@ def judge(a):
     touched = {}
     for e in events:
         if e[1] == "TOUCH": touched.setdefault(e[2], []).append(e[3])
-    promised, stays, out, marks, i, looked = {}, None, [], [], 0, 0
+    promised, stays, seen, out, marks, i, looked = {}, None, False, [], [], 0, 0
+    kept = set()                            # (those an operation touches, promised until it began)
     v = volume(b); meta = None
     for k in range(hi):
         if k:
@@ -184,9 +185,12 @@ def judge(a):
         while i < len(events) and events[i][0] <= k:
             _, what, x, p = events[i]
             if what == "BEGIN":
+                kept = {p for p in touched.get(x, []) if promised.get(p)}
                 for p in touched.get(x, []): promised.pop(p, None)
             elif what == "END": stays = None
-            elif what == "STAYS": stays = p
+            # (a file made less than a second before, and not asked for by an
+            # fsync, may not be there yet: then from when it is, mynos-69f2)
+            elif what == "STAYS": stays = p; seen = p in kept
             elif what == "SAFE": promised[p] = ("D",) if x[0] == "dir" else (int(x[0]), x[1]); ended = True
             elif what == "GONE": promised[p] = None; ended = True
             i += 1
@@ -195,7 +199,8 @@ def judge(a):
         if k > lo and not ended and writes[k - 1][0] >= v.data and writes[k - 1][0] not in meta and not stays: continue
         looked += 1
         files, wrong, marked, meta = v.walk()
-        if stays and stays not in files: wrong.append("%s, given to another file: not there" % stays)
+        if stays and stays in files: seen = True
+        elif stays and seen: wrong.append("%s, given to another file: not there" % stays)
         for p, x in promised.items():
             f = files.get(p)
             if x is None: ok = f is None

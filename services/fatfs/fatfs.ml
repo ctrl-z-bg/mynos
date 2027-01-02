@@ -8,10 +8,10 @@
    lower-case flags of Windows NT) and VFAT long names, read and written.
    The whole FAT is kept in memory. Data goes to the disk when it is
    written, only the sectors it is in; the FAT's changed sectors (to
-   every copy) and the files' entries go before any request but a read, a
-   write or a seek (a close, an open, a listing), during writes once a
-   second, and a second after the last write: a power cut leaves a file
-   as it was a second before, and never a cluster in two files (sync,
+   every copy) and the files' entries, new ones too, go together once a
+   second, and before a request that takes something away or wants them
+   there (a removal, a rename, an fsync): a power cut leaves a file as it
+   was a second before, and never a cluster in two files (sync, flush_held,
    flush_fat, moves: tests/ext2/fatcuts.py looks after every write). The
    sectors read are cached (a 128th of the RAM, 2 MB to 64 MB,
    write-through), missing ones read in runs, and an open file keeps its
@@ -128,6 +128,30 @@ let write_sectors, write_data =
   if read_only then ((fun _ _ -> raise (Status denied)), (fun _ _ -> raise (Status denied)))
   else (write_sectors, write_data)
 
+(* the directories' sectors held: changed in memory, on the disk together with
+   those of the files made next, a second later at most ([sync], below; a USB
+   stick takes 10 ms for each write, however small: mynos-69f2). What is read
+   has them in it *)
+let held : (int, Bytes.t) Hashtbl.t = Hashtbl.create 64
+let holding = ref false                 (* what [store] is given is held *)
+let read_sectors lba n =
+  let b = read_sectors lba n in
+  if Hashtbl.length held > 0 then
+    for k = 0 to n - 1 do
+      match Hashtbl.find_opt held (lba + k) with
+      | Some s -> Bytes.blit s 0 b (k * bps) bps
+      | None -> ()
+    done;
+  b
+(* a directory's sectors, from lba (a sector held stays so until the FAT it may
+   need is written) *)
+let store lba b =
+  for k = 0 to Bytes.length b / bps - 1 do
+    let s = Bytes.sub b (k * bps) bps in
+    if !holding || Hashtbl.mem held (lba + k) then Hashtbl.replace held (lba + k) s
+    else write_sectors (lba + k) s
+  done
+
 (* ---- the FAT ---- *)
 
 (* kept whole in memory: read once, not through the cache *)
@@ -235,9 +259,22 @@ let flush_fat () =
     dirty_list := []
   end
 
-let next_free = ref 2
+(* where the next cluster is looked for: at first (0) in the first 4 MB free in
+   one piece, not at the first free cluster: new files go together, not into the
+   holes that removed ones left, each a jump of 10-15 ms on a USB stick
+   (mynos-69f2). The holes are for when the disk's end is reached *)
+let next_free = ref 0
+let first_room () =
+  let want = max 1 (4 * 1024 * 1024 / cluster_bytes) in
+  let rec go c n =
+    if c >= clusters + 2 then 2
+    else if get_fat c <> 0 then go (c + 1) 0
+    else if n + 1 >= want then c - n
+    else go (c + 1) (n + 1) in
+  go 2 0
 
 let alloc_cluster () =
+  if !next_free = 0 then next_free := first_room ();
   let rec find c n =
     if n = 0 then raise (Status no_space)
     else
@@ -247,6 +284,21 @@ let alloc_cluster () =
   set_fat c eoc;
   next_free := c + 1;
   c
+
+(* what is held, on the disk: the FAT first, as an entry may lead only to
+   clusters that are its file's there; sectors that follow each other in one
+   write. To stop after any write leaves clusters of nobody, at worst *)
+let flush_held () =
+  flush_fat ();
+  let rec runs = function
+    | [] -> ()
+    | lba :: rest ->
+      let rec last j = function k :: rest when k = j + 1 && k < lba + 32 -> last k rest | rest -> j, rest in
+      let j, rest = last lba rest in
+      write_sectors lba (Bytes.concat Bytes.empty (List.init (j - lba + 1) (fun k -> Hashtbl.find held (lba + k))));
+      runs rest in
+  runs (List.sort compare (Hashtbl.fold (fun lba _ l -> lba :: l) held []));
+  Hashtbl.reset held
 
 (* the clusters of a chain *)
 let chain first =
@@ -346,7 +398,7 @@ let sector_at l off =
   | Chain _ ->
     let per = cluster_bytes / bps in
     cluster_lba l.clus.(s / per) + s mod per
-let store_sector l off = write_sectors (sector_at l off) (Bytes.sub l.data (off / bps * bps) bps)
+let store_sector l off = store (sector_at l off) (Bytes.sub l.data (off / bps * bps) bps)
 
 (* only the sectors holding bytes [first] to [last]: a new entry, or a
    removed one, is a few slots, and the whole directory written each time
@@ -541,6 +593,7 @@ let finish_moves l =
     Bytes.blit l.data (off + 24) l.data (off + 18) 2;
     store_sector l off in
   let said e = Mynos.log (Printf.sprintf "%s: %s: its move, interrupted, brought to its end" service_name e.name) in
+  if Hashtbl.length held > 0 && (marked moved_from <> [] || marked moved_to <> []) then flush_held ();
   List.iter (fun e -> if other e moved_to <> None then (said e; delete_entry l e) else unmark e) (marked moved_from);
   List.iter (fun e ->
       (match other e moved_from with
@@ -917,21 +970,33 @@ let update_entry (f : file) =
     store_sector l off
   end
 
-(* what writes leave to write: the FAT's changed sectors (dirty) and the
-   entries of the files written, put on the disk before any request but
-   a read, a write or a seek (a close, an open, a listing...), and during
-   writes once a second. Written after each write, they were three
-   sectors more for 16 KB of data (two FATs, the entry), each 1.9 ms of
-   the Pi 500's card programming (mynos-yd80). A power cut meanwhile
-   leaves the file as at the last time: the FAT on the disk does not yet
-   give the new clusters to it *)
+(* what writes and new files leave to write: the FAT's changed sectors
+   (dirty), the entries of the files written (pending) and the directories'
+   sectors with them (held). On the disk once a second, and before any request
+   that takes something away or that wants it there (a removal, a rename, a
+   folder made, an fsync: [waits], below), which is then written in an order of
+   its own. Written after each write, they were three sectors more for 16 KB
+   of data (two FATs, the entry), each 1.9 ms of the Pi 500's card programming
+   (mynos-yd80); at each open and close, five writes for each small file, 60 ms
+   on a USB stick: Emacs has 4380 (mynos-69f2). A power cut meanwhile leaves
+   the files as at the last time: the FAT on the disk does not yet give the new
+   clusters to them *)
 let pending : file list ref = ref []
 let last_sync = ref 0.
+let owed () = !pending <> [] || !dirty_list <> [] || Hashtbl.length held > 0
+
+(* the entries of the files written, as they are now, in memory *)
+let settle () =
+  if !pending <> [] then begin
+    holding := true;
+    Fun.protect ~finally:(fun () -> holding := false) (fun () ->
+        List.iter update_entry (List.rev !pending);
+        pending := [])
+  end
 
 let sync () =
-  flush_fat ();
-  List.iter update_entry (List.rev !pending);
-  pending := [];
+  settle ();
+  flush_held ();
   last_sync := Mynos.uptime ()
 
 (* the users' homes (doc/decisions/users.md): the system's disk only *)
@@ -967,7 +1032,9 @@ let do_open r name =
       f
     | None when r.(3) land o_creat <> 0 ->
       (* (FAT keeps one bit of a mode: read only) *)
-      let slot = add_entry d last (if Fs.new_mode r.(3) land 0o222 = 0 then 0x21 else 0x20) 0 in
+      holding := true;
+      let slot = Fun.protect ~finally:(fun () -> holding := false) (fun () ->
+          add_entry d last (if Fs.new_mode r.(3) land 0o222 = 0 then 0x21 else 0x20) 0) in
       { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None }
     | None -> raise (Status not_found) in
   let f = { client = r.(1); file; whose = 0; pos = ref 0; writable; append = r.(3) land o_append <> 0;
@@ -1305,8 +1372,20 @@ let set d slot (c : Fs.change) =
       set_u16 b (off + 24) date
     end;
     refresh l slot;
-    store_sector l off
+    holding := true;
+    store_sector l off;
+    holding := false
   end
+
+(* whether what is owed is written before this request: those that only look,
+   or make a file, close one or set its dates, leave it owed for its second *)
+let waits (type a) (q : a Fs.request) = match q with
+  | Fs.Open (name, flags) when flags land Fs.o_trunc <> 0 ->
+    (match entry_of name with Some _ -> true | None -> false | exception Status _ -> false)
+  | Fs.Close fd -> (match Hashtbl.find_opt descs fd with Some d -> d.file.fslot < 0 | None -> false)
+  | Fs.List "/" -> true                                   (* (fsync) *)
+  | Fs.Open _ | Fs.List _ | Fs.Stat _ | Fs.Access _ | Fs.Set _ | Fs.Space -> false
+  | _ -> true
 
 (* what a request changes on the disk (an Open for writing alone, nothing) *)
 let changes (type a) (q : a Fs.request) = match q with
@@ -1391,7 +1470,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
        | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
        | Fs.Lend _ | Fs.Lent _ | Fs.Fstat _ -> ()
        | _ ->
-         if !pending <> [] || !dirty_list <> [] then sync ();
+         settle ();
+         if owed () && (waits q || Mynos.uptime () -. !last_sync >= 1.0) then sync ();
          if !nameless_files <> [] && ((match q with Fs.Space -> true | _ -> false) || Mynos.uptime () -. !last_drop > 2.) then drop_nameless ());
       match q with
       | Fs.Open (name, flags) ->
@@ -1501,9 +1581,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
 let ticker () =
   let client = ref None in
   while true do
-    Mynos.sleep 1.0;
+    (* (what is owed waits 1.25 s at most) *)
+    Mynos.sleep (if owed () then 0.25 else 1.0);
     if Sectors.owes sectors > 0
-    || (!pending <> [] && Mynos.uptime () -. !last_sync >= 1.0)
+    || (owed () && Mynos.uptime () -. !last_sync >= 1.0)
     || (!nameless_files <> [] && Mynos.uptime () -. !last_drop > 5.) then
       try
         let c = match !client with

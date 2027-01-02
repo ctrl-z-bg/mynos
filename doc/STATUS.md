@@ -6237,3 +6237,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   that driver runs now (since when, restarts, processor, memory, its last lines), each driver's devices, a device plugged in or taken out
   said within seconds. From Settings' "This machine..."; sysmonitor 1.5 (not published) opens it on a driver. No start or stop there, by the
   owner's choice. Lane c: `sec_hwsupport` plugs devices in and out with the window open. Seen on i386 in QEMU only.
+- **2027-01-02** — fatfs (mynos-69f2): new files' entries and the FAT written together once a second, new data in a free piece of the disk: on a USB
+  stick a small file made in 15 ms, not 60. A closed file is on the disk within 1.25 s; an fsync, a removal or a rename writes at once.
