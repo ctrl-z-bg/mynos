@@ -112,8 +112,10 @@ graphics chip draws where mesa has one (a Pi 4, 400, 5 or 500, an Ivy
 Bridge PC), the processor elsewhere. In QEMU (the processor, KVM):
 `tests/gl.c`, a WGL triangle 54-59 frames a second, 64-bit and 32-bit,
 and a Direct3D 9 triangle about 81, both read back. wined3d's command
-thread (CSMT) is off by default on MyNOS: with it Direct3D drew 0-1
-frames a second (mynos-5xe5, the hand-over between two threads).
+thread (CSMT) is on, as Wine has it, from 11.0nb5: until then it was off,
+since with it Direct3D drew 0-1 frames a second, which was libmynos's
+getrusage walking all the page tables under the kernel's lock at each
+sched_yield (mynos-5xe5); now about as many as without it.
 `check-x11.sh GL=1` (or `GL=32`) runs it.
 
 `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
