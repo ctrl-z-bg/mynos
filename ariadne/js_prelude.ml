@@ -15267,9 +15267,14 @@ let source = {js|
       has(t, k) { return isIndex(k) ? +k < els().length : (k in t) || (typeof k === "string" && HTMLAllCollection.prototype.namedItem.call(p, k) !== null); },
       apply(t, self, args) { return args.length ? HTMLAllCollection.prototype.item.call(p, args[0]) : null; },
     });
-    g[$htmlDDA](p);
-    allCollections.set(doc, p);
-    return p;
+    // (QuickJS's jsd marks p itself; V8's cannot mark an object made, and
+    // returns one of its own that does what p does: the one given out, or
+    // document.all is a plain callable Proxy, typeof "function" and truthy,
+    // as no browser's: so with jsd-v8 since December; jsd-jit had the line,
+    // next had not. mynos-ra82)
+    const made = g[$htmlDDA](p), all = made === undefined ? p : made;
+    allCollections.set(doc, all);
+    return all;
   };
   if (typeof g[$htmlDDA] === "function") {
     Object.defineProperty(Document.prototype, "all", { configurable: true, enumerable: true, get() { return allCollectionOf(this); } });
