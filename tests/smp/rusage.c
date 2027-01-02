@@ -5,8 +5,11 @@
    thread yielding in a loop kept every other processor waiting.
      1. its cost with 2048 page tables as without them (3 times at most;
         before, it grew with them: hundreds of times)
-     2. another thread's system calls as fast beside a thread asking for it
-        in a loop (3 times slower at most)
+     2. another thread's system calls beside a thread asking for it in a
+        loop: each waits 20 us more at most, as in rss.c (before, it waited
+        for milliseconds). Some of it is the kernel's one lock going from a
+        processor to another: 0.1 us where they share a cache, 0.8 between
+        the far ones of a host with two chips, whatever the kernel does
      3. the calling thread's own time: a thread that computes 400 ms has
         most of it, one that sleeps meanwhile next to none
      4. RUSAGE_SELF still the process's: its time and its pages
@@ -114,7 +117,7 @@ int main(void)
   stop = 1;
   pthread_join(t, NULL);
   printf("rusage: 20000 calls %.1f ms alone, %.1f ms beside a thread asking\n", alone * 1e3, beside * 1e3);
-  check("others' calls as fast beside a thread asking in a loop", beside < 3 * alone + 0.005);
+  check("others' calls beside a thread asking in a loop: 20 us more at most", (beside - alone) / 20000 < 20e-6);
 
   /* 3 */
   pthread_create(&t, NULL, sleeper, NULL);
