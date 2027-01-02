@@ -499,6 +499,19 @@ if [ -f tests/fat/ramdisk.dsk ]; then
 fi
 }
 
+sec_exfat() {
+# exfatfs (mynos-e35k.13): operations at random on clusters of several sizes,
+# judged by fsck.exfat and a reader of the test's; a stick that Linux filled;
+# the machine stopped dead while it writes. Each a boot, two at once
+if [ -f services/exfat/exfatfs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 1 600 4K; LIMIT=$((120 * slow)) tests/exfat/run.sh linux
+      for i in 0 13 15; do LIMIT=$((60 * slow)) tests/exfat/run.sh broken $i; done ) > "$tmp/exfat1" 2>&1 &
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 2 600 64K; LIMIT=$((120 * slow)) tests/exfat/run.sh cut 3 1000 ) > "$tmp/exfat2" 2>&1 &
+    wait
+    cat "$tmp/exfat1" "$tmp/exfat2" >> "$part"
+fi
+}
+
 sec_ext2() {
 # ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
 # MyNOS and compared with the folder; disks to refuse, a USB stick, images
@@ -4335,7 +4348,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
@@ -4564,6 +4577,20 @@ fi
 if [ -f tests/domains/domains.byte ]; then
     of a
     expect "domains: all checks passed"
+fi
+if [ -f services/exfat/exfatfs.byte ]; then                       # (mynos-e35k.13)
+    of k
+    for i in 'exfat: 600 operations, .* ok' 'exfat: written, fsck.exfat finds nothing wrong: ok' \
+             'exfat: written, .* things read back as they should be: ok'; do
+        if [ "$(grep -ac "^$i" "$log")" = 2 ]; then echo "ok    $i, twice"; else bad "$i, twice"; fi
+    done
+    expect "exfat: broken 0: 274 files and folders"                 # (the four others lead out of their folder)
+    for i in 13 15; do
+        if grep -aq "^exfat: broken $i: .*: ok" "$log"; then echo "ok    exfat: a damaged stick, $i"; else bad "exfat: a damaged stick, $i"; fi
+    done
+    expect "exfat: 278 files and folders that Linux wrote, as it wrote them: ok"
+    if grep -aq '^exfat: cut off, .* things read back as they should be: ok' "$log"; then echo "ok    exfat: cut off while written, then used again"
+    else bad "exfat: cut off while written, then used again"; fi
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
     of k

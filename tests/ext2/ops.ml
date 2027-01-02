@@ -2,9 +2,11 @@
      posix DRIVER DEVICE   tests/posix on the machine's disk
      many 0 NAMES DRIVER DEVICE   a folder of that many names, changed in every
         way there is; then as write
-     write SEED OPERATIONS DRIVER DEVICE  operations at random on the machine's
+     write SEED OPERATIONS DRIVER DEVICE [PROGRAM]  operations at random on the machine's
         disk, with a model of them in memory; then what the model has, one
         line each, for the host to compare with what Linux's tools find
+     read DRIVER DEVICE PROGRAM   what a disk made elsewhere has, as such lines
+     big DRIVER DEVICE PROGRAM   a file longer than 4 GB
      cuts SEED OPERATIONS DRIVER DEVICE   the file system on an image in
         memory (/img/work), each write to it put down on the machine's disk,
         in order (a sector: "WRITE lba sectors", then the data), and between
@@ -201,6 +203,42 @@ let full () =
   Sys.rmdir (real "room");
   !n
 
+(* exFAT's own (tests/exfat): names in any letters, one whatever its capitals;
+   a length given and never written is zeros; a file in pieces *)
+let exfat_ones () =
+  let make p s = save (real p) (fun oc -> output_string oc s); Hashtbl.replace model p (File (ref (Bytes.of_string s))) in
+  let refused what f = match f () with () -> fail "%s: done, and it could not be" what | exception (Sys_error _ | Unix.Unix_error _) -> () in
+  List.iter (fun n -> make n ("in " ^ n)) [ "\xc3\x89t\xc3\xa9 \xe2\x82\xac"; "\xe6\x97\xa5\xe6\x9c\xac"; "\xf0\x9f\x90\xa7.txt"; "a.b..c"; String.make 255 'L' ];
+  make "Mixed Case.TXT" "one";
+  if read "mixed case.txt" <> "one" then fail "a name is not found by other capitals";
+  refused "the same name in other capitals" (fun () -> Sys.mkdir (real "MIXED CASE.txt") 0o755);
+  refused "the same, letters not ASCII" (fun () -> Sys.mkdir (real "\xc3\xa9t\xc3\xa9 \xe2\x82\xac") 0o755);
+  Sys.rename (real "Mixed Case.TXT") (real "mixed CASE.txt");
+  Hashtbl.replace model "mixed CASE.txt" (Hashtbl.find model "Mixed Case.TXT"); Hashtbl.remove model "Mixed Case.TXT";
+  List.iter (fun n -> refused n (fun () -> save (real n) ignore)) [ "a:b"; "a?"; "a*"; "a|b"; "a\"b"; String.make 256 'n'; "\xff" ];
+  (* two files written in turns: neither has its clusters in a row *)
+  let a = open_out_bin (real "in turns 1") and b = open_out_bin (real "in turns 2") in
+  let sa = Buffer.create 1000000 and sb = Buffer.create 1000000 in
+  for i = 1 to 60 do
+    let x = String.make 9000 (Char.chr (i + 32)) and y = String.make 7000 (Char.chr (i + 100)) in
+    output_string a x; flush a; output_string b y; flush b; Buffer.add_string sa x; Buffer.add_string sb y
+  done;
+  close_out a; close_out b;
+  Hashtbl.replace model "in turns 1" (File (ref (Buffer.to_bytes sa))); Hashtbl.replace model "in turns 2" (File (ref (Buffer.to_bytes sb)));
+  (* longer and never written; then written in the middle *)
+  make "longer" "begins";
+  let fd = Unix.openfile (real "longer") [ Unix.O_RDWR ] 0 in
+  Unix.ftruncate fd 300000;
+  ignore (Unix.lseek fd 100000 Unix.SEEK_SET); ignore (Unix.write_substring fd "middle" 0 6);
+  Unix.close fd;
+  let l = Bytes.make 300000 '\000' in
+  Bytes.blit_string "begins" 0 l 0 6; Bytes.blit_string "middle" 0 l 100000 6;
+  Hashtbl.replace model "longer" (File (ref l));
+  (* dates *)
+  Unix.utimes (real "a.b..c") 1e9 1234567891.;
+  if (Unix.stat (real "a.b..c")).Unix.st_mtime <> 1234567891. then fail "a date: %.2f" (Unix.stat (real "a.b..c")).Unix.st_mtime;
+  compare_all ()
+
 (* a large folder, whose names ext2fs keeps an index of (mynos-h57l) *)
 let many n =
   let t = ref (Mynos.uptime ()) in
@@ -332,9 +370,13 @@ let () =
   ignore (ocamlrun [ "tmpfs.byte" ]);
   let t0 = Mynos.uptime () in
   (match String.split_on_char ' ' (String.trim (In_channel.with_open_text "/plan" In_channel.input_all)) with
-   | [ ("write" | "many" as what); seed; n; d; dev ] ->
+   | ("write" | "many" as what) :: seed :: n :: d :: dev :: program when List.length program < 2 ->
      driver d dev;
-     ignore (start dev);
+     let program = match program with [ p ] -> p | _ -> "ext2fs.byte" in
+     links := program = "ext2fs.byte";
+     ignore (start ~program dev);
+     (* (one that was cut off before: in a folder of our own there) *)
+     if program = "exfatfs.byte" && Sys.readdir !top <> [||] then (Sys.mkdir (real "again") 0o755; top := real "again");
      let rnd = Random.State.make [| int_of_string seed |] in
      (try if what = "many" then many (int_of_string n) else begin
         for i = 1 to int_of_string n do
@@ -342,6 +384,7 @@ let () =
           if i mod 400 = 0 then compare_all ()
         done;
         open_ones ();
+        if program = "exfatfs.byte" then exfat_ones ();
         let n = full () in
         say "ops: the disk filled with %d KB more, and room again" (n / 1024);
         compare_all ()
@@ -353,6 +396,40 @@ let () =
         | File { contents = b } -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
      say "ops: %d operations, %d things left, in %.1f s: %s" (int_of_string n) (Hashtbl.length model) (Mynos.uptime () -. t0)
        (if !bad = 0 then "ok" else "FAIL")
+   | [ "read"; d; dev; program ] ->               (* a disk made elsewhere: what it has, as the model's lines *)
+     driver d dev;
+     ignore (start ~program dev);
+     let rec walk rel = Array.iter (fun n ->
+         let p = if rel = "" then n else rel ^ "/" ^ n in
+         if Sys.is_directory (real p) then begin
+           say "model: D %s" p;
+           if String.length p < 400 then try walk p with Sys_error e -> say "ops: %s" e    (* (a broken one may go round) *)
+         end
+         else match read p with b -> say "model: F %s %d %s" p (String.length b) (Digest.to_hex (Digest.string b))
+           | exception Sys_error e -> say "ops: %s" e)
+         (Sys.readdir (if rel = "" then !top else real rel)) in
+     (try walk "" with e -> fail "%s" (Printexc.to_string e))
+   | [ "big"; d; dev; program ] ->                (* a file longer than FAT's 4 GB (64-bit machines) *)
+     driver d dev;
+     ignore (start ~program dev);
+     (try
+        let t = Mynos.uptime () in
+        say "ops: big: mounted, %d files there" (Array.length (Sys.readdir !top));
+        let at = 4300 * 1048576 + 77 in
+        let fd = Unix.openfile (real "big") [ Unix.O_RDWR; Unix.O_CREAT ] 0o600 in
+        ignore (Unix.write_substring fd "begins" 0 6);
+        Unix.ftruncate fd (at + 1000);
+        say "ops: big: made longer in %.2f s" (Mynos.uptime () -. t);
+        ignore (Unix.lseek fd at Unix.SEEK_SET);
+        ignore (Unix.write_substring fd "the end" 0 7);
+        let get o n = ignore (Unix.lseek fd o Unix.SEEK_SET); let b = Bytes.create n in let k = Unix.read fd b 0 n in Bytes.sub_string b 0 k in
+        if get 0 7 <> "begins\000" || get (at - 1) 9 <> "\000the end\000" || get (at + 999) 5 <> "\000" || get ((1 lsl 32) - 6) 12 <> String.make 12 '\000'
+        then fail "a file of 4.2 GB is not what was written";
+        if (Unix.fstat fd).Unix.st_size <> at + 1000 then fail "its length: %d" (Unix.fstat fd).Unix.st_size;
+        Unix.close fd;
+        say "ops: big: written and read in %.1f s: %s" (Mynos.uptime () -. t) (if !bad = 0 then "ok" else "FAIL")
+      with e -> fail "%s" (Printexc.to_string e));
+     Mynos.sleep 4.
    | [ "save"; program; d; dev ] ->               (* module Save (mynos-5vxi): a disk that fills *)
      driver d dev;
      ignore (start ~program dev);
@@ -465,7 +542,8 @@ let () =
                Bytes.blit_string s 0 image (lba * 512) (String.length s);
                put (sectors (Printf.sprintf "WRITE %d %d\n" lba (String.length s / 512)) ^ s)
              | Block.Flush -> ()
-             | Block.Model -> "" }) ());
+             | Block.Model -> ""
+             | Block.Eject -> () }) ());
      ignore (wait_for (service "work0") 100);
      ignore (start "work0");
      let rnd = Random.State.make [| int_of_string seed |] in

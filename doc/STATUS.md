@@ -6209,6 +6209,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-02** — A PC's five Wi-Fi drivers (athd, ath5kd, iwmd; sta.c's rt2860d and brcmsd) scan again before a join if their list of networks is older than 15 s, so at every try again
   (mynos-hgx9): a router started again on another channel was tried for ever on the old one (the TravelMate, off the network for
   hours after a power cut). Compiled; not tried on a machine yet.
+- **2027-01-02** — exFAT (mynos-e35k.13): USB sticks over 32 GB and external disks, read and written, by a service of its own
+  (`services/exfat/exfatfs.ml`, `doc/decisions/exfat.md`), started as fatfs is for a drive that is plugged in. Lane k: `sec_exfat`
+  (random operations judged by fsck.exfat; a stick Linux filled; the machine stopped while it writes). Not tried on a real stick.
 - **2027-01-02** — USB drives taken out safely (mynos-e35k.12): `eject usb0`, or Eject in Files: refused, with the program's name, while
   files are open there; else all written (the drive's cache too, an ext2 left clean), unmounted, the drive let go (fs/1's `finish` from a
   program; block/1's new request `eject`), and not mounted again until it is plugged in again. Eight USB drives mounted by themselves, not
