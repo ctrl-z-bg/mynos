@@ -814,13 +814,18 @@ static void one_file(void)
 }
 
 /* threads that open, write, read again and close files of their own, at once:
-   more than the requests that can wait at a service (10) */
+   more than the requests that can wait at a service (10). 40 rounds each, or
+   what 10 s allow, 8 at least: on ext2 on QEMU's IDE disk a round takes 50 ms
+   (a write there 6.5 ms, most of it the words' way to the port; on virtio a
+   round takes 3 ms), and the 40 took 47 s: the run, cut off at its limit,
+   looked like a hang (mynos-c40r) */
 #define OPENERS 24
+static long openers_from;
 static void * opener(void * name)
 {
   char b[64];
   int i, fd;
-  for (i = 0; i < 40; i++) {
+  for (i = 0; i < 40 && (i < 8 || ms_now() - openers_from < 10000); i++) {
     int n = snprintf(b, sizeof b, "%s %d", (char *)name, i);
     if ((fd = open(name, O_RDWR | O_CREAT | O_TRUNC, 0600)) < 0) return "open";
     if (write(fd, b, n + 1) != n + 1) return "write";
@@ -837,6 +842,7 @@ static void open_at_once(void)
   pthread_t t[OPENERS];
   void * r, * bad = NULL;
   int i;
+  openers_from = ms_now();
   for (i = 0; i < OPENERS; i++) {
     snprintf(names[i], sizeof names[i], "%s-%d", F("th"), i);
     pthread_create(&t[i], NULL, opener, names[i]);

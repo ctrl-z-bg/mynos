@@ -34,6 +34,7 @@
 # doc/decisions/ext2-system-disk.md): in the test container, which has
 # e2fsprogs
 set -eu
+umask 022        # (the tests' disks take their files' modes from the host: mynos-3kc0)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"

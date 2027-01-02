@@ -129,10 +129,13 @@ if [ -n "${hold:-}" ]; then
 fi
 while kill -0 $q 2>/dev/null && ! grep -aq '^ext2: ended\|^ops: ended\|PANIC\|^process 1 ' "$log"; do sleep 0.3; done
 fi
+quiet=$(($(date +%s) - $(stat -c %Y "$log")))
 kill $q 2>/dev/null || true; wait $q 2>/dev/null || true
 [ -n "${OUT:-}" ] && cp "$log" "$OUT"
 say() { echo "ext2: $1 $2"; }
-grep -aq '^ext2: ended\|^ops: ended' "$log" || say "$part: the boot came to its end" FAIL
+# (cut off at the limit: where it was, and how long it had said nothing: still at work, or stopped)
+grep -aq '^ext2: ended\|^ops: ended' "$log" ||
+    say "$part: the boot came to its end" "FAIL (${LIMIT:-240} s at most; the last line, $quiet s before: $(tr -d '\r' < "$log" | tail -n 1))"
 # (EXT2FS_CHECK, ops.ml: an index that is not what the directory is)
 grep -aq '^ext2fs: CHECK' "$log" && say "$part: $(grep -a '^ext2fs: CHECK' "$log" | tr -d '\r' | head -n 1)" FAIL
 case $part in
