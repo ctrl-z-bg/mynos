@@ -627,7 +627,23 @@ int getrusage(int who, struct rusage * ru)
   unsigned int st[6];
   if (!ru) { errno = EFAULT; return -1; }
   memset(ru, 0, sizeof *ru);
-  if (who == RUSAGE_SELF || who == RUSAGE_THREAD) {
+  /* the thread's own time, from the process's threads (native 41): not
+     procstat, which counts the pages in memory through all the page
+     tables, under the kernel's lock. Wine's NtYieldExecution asks twice
+     at each sched_yield, and a thread yielding in a loop (wined3d's, for
+     its command thread) kept every other processor waiting for the lock:
+     Direct3D 0-1 frames a second (mynos-5xe5) */
+  if (who == RUSAGE_THREAD) {
+    mynos_thread_t th[256];
+    int n = mynos_threads(getpid(), th, 256), i, me = gettid();
+    for (i = 0; i < n; i++)
+      if (th[i].tid == me) {
+        ru->ru_utime.tv_sec = th[i].ms / 1000;
+        ru->ru_utime.tv_usec = (th[i].ms % 1000) * 1000;
+      }
+    return 0;
+  }
+  if (who == RUSAGE_SELF) {
     if (mynos_procstat(getpid(), st) == 0) {
       ru->ru_utime.tv_sec = st[0] / 100;
       ru->ru_utime.tv_usec = (st[0] % 100) * 10000;
