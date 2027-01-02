@@ -1,10 +1,13 @@
-(* claude: Claude Code on MyNOS (mynos-n1kt.5). Anthropic's Linux build,
-   unmodified, is not in this package: at the first run it is downloaded
+(* talos: installs and runs Claude Code on MyNOS (mynos-n1kt.5). Its Linux
+   build by Anthropic, unmodified, is not in this package: at the first run
+   it is downloaded
    from npm (the version below, checked against its SHA-512) into
    ~/.claude/mynos/VERSION; then, each time, the user's ~/.claude is made
    ready (BusyBox's commands for its Bash tool, a memory that this is
    MyNOS) and it is started in this program's place, with its arguments.
-   doc/guides/claude-code.md says the same by hand. *)
+   Signing in is Claude Code's own (/login, or the variables the user sets):
+   Talos never reads nor passes credentials. doc/guides/claude-code.md says
+   the same by hand. *)
 
 let version = "2.1.358"
 let sha512 =
@@ -16,8 +19,8 @@ let url = Printf.sprintf
 let busybox = "/usr/local/bin/busybox"
 let bash = "/usr/local/bin/bash"
 
-let say fmt = Printf.ksprintf (fun s -> prerr_endline ("claude: " ^ s)) fmt
-let fail fmt = Printf.ksprintf (fun s -> prerr_endline ("claude: " ^ s); exit 1) fmt
+let say fmt = Printf.ksprintf (fun s -> prerr_endline ("talos: " ^ s)) fmt
+let fail fmt = Printf.ksprintf (fun s -> prerr_endline ("talos: " ^ s); exit 1) fmt
 
 let rec mkdir_p d =
   if not (Sys.file_exists d) then begin
@@ -32,10 +35,10 @@ let write_file f s = Out_channel.with_open_bin f (fun oc -> output_string oc s)
    program (a tree's build) *)
 let own name =
   let exe = Filename.dirname Sys.executable_name in
-  let cands = [ "/usr/local/pkg/claude-code"; exe; Filename.concat exe ".." ] in
+  let cands = [ "/usr/local/pkg/talos"; exe; Filename.concat exe ".." ] in
   match List.find_opt (fun d -> Sys.file_exists (Filename.concat d name)) cands with
   | Some d -> Filename.concat d name
-  | None -> fail "%s not found (the package claude-code is not whole: pkg install claude-code again)" name
+  | None -> fail "%s not found (the package talos is not whole: pkg install talos again)" name
 
 (* a program run to its end: its exit code *)
 let run prog args =
@@ -67,7 +70,7 @@ let fetch dir =
               got := !got + String.length s;
               if !got - !shown >= 8 * 1024 * 1024 then begin
                 shown := !got;
-                Printf.eprintf "\rclaude: %d MB" (!got / (1024 * 1024)); flush stderr
+                Printf.eprintf "\rtalos: %d MB" (!got / (1024 * 1024)); flush stderr
               end))
     with Http.Error e -> close_out_noerr oc; Sys.remove part; fail "the download: %s" e in
   close_out oc;
@@ -111,19 +114,13 @@ let () =
   let bin = Filename.concat dir "claude" in
   if not (Sys.file_exists bin) then fetch dir;
   (* the folder made now (bash runs the file), and for claude itself too *)
-  ignore (run bash [ "-c"; ". \"$1\""; "claude"; env_file ]);
+  ignore (run bash [ "-c"; ". \"$1\""; "talos"; env_file ]);
   let bbdir = Filename.concat dot "busybox-bin" in
   let path = match Sys.getenv_opt "PATH" with Some p when p <> "" -> p ^ ":" ^ bbdir | _ -> bbdir in
   let set = [ "DISABLE_AUTOUPDATER", "1";        (* it would put another binary in this one's place *)
               "CLAUDE_CODE_SHELL", bash;
               "CLAUDE_ENV_FILE", env_file;
               "PATH", path ] in
-  (* the account: an API key or a token given already, else ~/.claude/token *)
-  let token_file = Filename.concat dot "token" in
-  let set =
-    if Sys.getenv_opt "ANTHROPIC_API_KEY" = None && Sys.getenv_opt "CLAUDE_CODE_OAUTH_TOKEN" = None
-       && Sys.file_exists token_file
-    then ("CLAUDE_CODE_OAUTH_TOKEN", String.trim (read_file token_file)) :: set else set in
   let keep = Array.to_list (Unix.environment ()) |> List.filter (fun kv ->
       match String.index_opt kv '=' with
       | Some i -> not (List.mem_assoc (String.sub kv 0 i) set)

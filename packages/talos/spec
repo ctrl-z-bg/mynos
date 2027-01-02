@@ -1,0 +1,19 @@
+# The package talos (tools/pkg-build.sh): Talos installs and runs Claude
+# Code on MyNOS (mynos-n1kt.5). The binary by Anthropic is not in it:
+# talos.ml downloads it from npm at the first run (the version it names,
+# checked by SHA-512) into ~/.claude/mynos, and starts it with bash and
+# BusyBox for its Bash tool (doc/guides/claude-code.md). The user signs in
+# through Claude Code itself.
+NAME=talos
+VERSION=1.0
+DESCRIPTION='Talos installs and runs Claude Code, the coding agent by Anthropic, on MyNOS (x86-64): it downloads the Linux build from npm at the first run and checks it, then starts it with bash and BusyBox for its Bash tool and a memory telling it that this is MyNOS; you sign in with your own account, in Claude Code'
+CATEGORY=programming
+LICENSE='MIT (Talos); Claude Code is not in the package: it is downloaded from npm, under the terms of Anthropic'
+LIBRARIES='unix'
+SRC=packages/talos
+SOURCES='talos.ml'
+COMMANDS='talos'
+DEPENDS='bash busybox'
+EXTRA='packages/talos/busybox-path.sh packages/talos/memory.md'
+DOC=packages/talos/README.md
+PRIMITIVES=tree
