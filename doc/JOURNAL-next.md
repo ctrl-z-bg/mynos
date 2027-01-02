@@ -7911,3 +7911,21 @@ firmware and GRUB with it. Now since the kernel's start.
 **Fix.** Each page table keeps the count of its entries that hold a user frame, in its frame's descriptor (ppagedes_t's `used`, the `flags` nothing read): `pte_set`, through which every write of a process's entry now goes, adds the difference (the table's frame from the entry's address: the direct map on x86-64 and AArch64, the current space's mapping on the i386). procstat sums one word per table. On x86-64 the loader's, fork's, IPC's page transfers' and munmap's direct writes went through it; on AArch64 they already did (mynos-xp1a), but fork's child entries; on the i386 the loader's, fork's and another process's entry writes. A permanent check: as a process's tables are freed, each table's count is compared with what it holds; a difference prints "rss: a page table of N user frames counted M", which the suite rejects. i386's procstat also maps the directory once, not at each entry.
 **Measured.** tests/smp/rss (lane a, all three architectures), old kernel then new: x86-64 (KVM) 2000 procstats with 2048 page tables 4880 ms, 14-19 ms now; another thread's 20000 calls beside them 23.6 s, 122-125 ms now. AArch64 (Pi 4, KVM) 6811 ms, 30 ms now; the calls beside 77.4 s, 332 ms now. i386 (one processor, 256 tables of 4 MB) 7515 ms, 106 ms now. The count is exact across touch, munmap, PROT_NONE, fork and copy-on-write; a fault costs the same (1770 ns a page against 1800 on x86-64, median of six alternating rounds).
 **Lesson.** Nothing in the count was Wine's: a fix found through one program is the kernel's, for all its architectures, in the same change.
+
+## 2027-01-02 — Emacs took minutes to unpack on a USB stick: 60 ms for each small file (mynos-69f2)
+
+**Symptom.** On the ASUS TUF, started from a stick, `pkg install emacs30` and `vice` took many minutes.
+**How it was looked at.** Without starting the PC again: the real stick lent to MyNOS in QEMU (`-device usb-host,vendorid=..,productid=..`, after
+`setfacl` on its `/dev/bus/usb` node), small programs that time each write, and `trace` for the messages down to umsd.
+**Cause.** Each write takes that stick some 10 ms, of 512 bytes as of 16 KB, when it is not where the last one was. fatfs wrote what it
+owed (the FAT, twice, and the entry) before every request but reads and writes, so five writes for each file made; emacs30 has 4380
+files. And clusters were taken from the first free one on, so a new file went into the holes that removed ones had left.
+**Fix.** The entries of new files and of files written are held with the FAT's sectors, and go together once a second (`sync`, `flush_held`:
+the FAT first, so that no entry leads to a free cluster); the first cluster is looked for in 4 MB free in one piece. What takes something
+away (a removal, a rename, a truncation) and an fsync still write what is owed first, then in mynos-4qc2's order.
+**What changes for programs.** A file made and closed is on the disk within 1.25 s, not at the close: who needs it there asks (fsync), as on
+any Unix. `fatcuts.py` expected it at a rename over a name made less than a second before: now only once it is there, or was asked for.
+**Measured,** on the stick: 150 files of 6600 bytes, 60 -> 15 ms each; 4 MB written again in place, 2.7 -> 10-11 MB/s (Linux: 12-16); a new
+file of 4 MB, 0.4 -> 1.0 MB/s, 3.8 s of its 4 in one write: the stick stops by itself, under Linux too. `fatcuts.py`: FAT16 seeds 1, 2, FAT32 2, 3,
+3594 disks, none wrong.
+**Lesson.** The time of a write on flash is in where it goes, not in how long it is.
