@@ -64,6 +64,7 @@ struct unit {
   struct drive * d;
   int lun;
   unsigned long long sectors;
+  int ejected;                      /* let go (eject): no requests until plugged in again */
   char service[16];
 };
 
@@ -389,6 +390,20 @@ static void flush(struct unit * u)
   pthread_mutex_unlock(&u->d->lock);
 }
 
+/* the medium let go: its cache written, a disk's motor stopped (START STOP
+   UNIT; a stick may not know it) */
+static void eject(struct unit * u)
+{
+  unsigned char cb[6] = { 0x1B };
+  int s;
+  flush(u);
+  pthread_mutex_lock(&u->d->lock);
+  u->ejected = 1;
+  run(u->d, u->lun, cb, 6, NULL, 0, 0, &s);
+  pthread_mutex_unlock(&u->d->lock);
+  mynos_log("umsd: %s: let go: it can be taken out\n", u->service);
+}
+
 /* ---- the block service ---- */
 
 static const wire_request_doc docs[] = {
@@ -399,6 +414,7 @@ static const wire_request_doc docs[] = {
     "Write bytes (a whole number of sectors, up to 32) from sector lba." },
   { 0, "flush", "U", "U", "The drive's cache to its medium (SYNCHRONIZE CACHE)." },
   { 1, "model", "U", "S", "The drive's name, as its USB descriptor says it (\"a USB drive\" if none)." },
+  { 0, "eject", "U", "U", "The drive let go, to be taken out: no requests until it is plugged in again." },
 };
 
 static void serve_one(struct unit * u, wire_reader * r, wire_writer * w, unsigned char * data)
@@ -408,14 +424,15 @@ static void serve_one(struct unit * u, wire_reader * r, wire_writer * w, unsigne
   unsigned int blen = 0;
   if (kind == 1) { lba = wire_get_int(r); count = wire_get_int(r); }
   else if (kind == 2) { lba = wire_get_int(r); bytes = wire_get_string(r, &blen); }
-  if (r->error || !wire_at_end(r) || kind < 0 || kind > 4) {
+  if (r->error || !wire_at_end(r) || kind < 0 || kind > 5) {
     wire_reply_error(w, "invalid: a USB drive speaks " PROTOCOL);
     return;
   }
   if (kind == 4) { wire_reply_ok(w); wire_put_cstring(w, u->d->name); return; }   /* (the imager's: mynos-36y6.2) */
-  if (u->d->gone && !wait_back(u->d, 0)) { wire_reply_error(w, "the drive was removed"); return; }
+  if (u->ejected || (u->d->gone && !wait_back(u->d, 0))) { wire_reply_error(w, "the drive was removed"); return; }
   if (kind == 0) { wire_reply_ok(w); wire_put_int(w, (long long)u->sectors); return; }
   if (kind == 3) { flush(u); wire_reply_ok(w); return; }
+  if (kind == 5) { eject(u); wire_reply_ok(w); return; }
   if (kind == 2) {
     if (blen == 0 || blen % SECTOR) { wire_reply_error(w, "invalid: not a whole number of sectors"); return; }
     count = blen / SECTOR;
@@ -589,8 +606,11 @@ static void * revive_thread(void * arg)
   for (lun = 0; ok && lun < MAXLUN; lun++) {
     unsigned long long sectors = 0;
     if (!d->units[lun]) continue;
-    if (prepare(d, lun, &sectors, what, sizeof what) != 0 || sectors != d->units[lun]->sectors) ok = 0;
+    /* (one that was ejected: nobody has anything of it in memory, so it may be another) */
+    if (prepare(d, lun, &sectors, what, sizeof what) != 0 || (sectors != d->units[lun]->sectors && !d->units[lun]->ejected)) ok = 0;
+    else d->units[lun]->sectors = sectors;
   }
+  if (ok) for (lun = 0; lun < MAXLUN; lun++) if (d->units[lun]) d->units[lun]->ejected = 0;
   if (!ok) d->gone = 1;
   else d->lent = 0;
   pthread_mutex_unlock(&d->lock);

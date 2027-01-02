@@ -653,7 +653,7 @@ static int max_packet0(int speed)
   switch (speed) {
   case 2: return 8;                  /* low speed */
   case 3: return 64;                 /* high */
-  case 4: return 512;                /* super */
+  case 4: case 5: case 6: case 7: return 512;   /* super, at 5, 10 and 20 Gb/s */
   default: return 8;                 /* full: 8 to 64, read from its descriptor */
   }
 }
@@ -663,7 +663,7 @@ static int max_packet0(int speed)
 static int ep_interval(int speed, int b)
 {
   int n = 3;
-  if (speed == 3 || speed == 4) return b >= 1 && b <= 16 ? b - 1 : 3;
+  if (speed == 3 || USB_SUPER(speed)) return b >= 1 && b <= 16 ? b - 1 : 3;
   if (b < 1) b = 1;
   while ((1 << (n - 3)) * 2 <= b && n < 10) n++;
   return n;                          /* full and low speed: b ms */

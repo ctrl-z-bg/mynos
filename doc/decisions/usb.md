@@ -192,8 +192,13 @@ started from USB (its bootloader's `/chosen/bootloader/boot-mode`, 4 or
 5; `mynos_piDevices` bit 8) gets `/disk` from the drive even with a
 card in its slot: sdhcid serves the card as `sd1` then (the owner's
 choice, mynos-sf5h). Several drives at once, each as a folder of its
-own, and drives plugged in later, with a safe way to remove them:
-mynos-e35k.12. Sectors of 512 bytes only, for now.
+own, and drives plugged in later: a fatfs or an ext2fs for each
+(mynos-ewyy.3). Taken out safely (`eject`, mynos-e35k.12): who knows what is
+left to write is the file service, so it is asked, by fs/1's `finish`, which
+init uses at the power-off; it refuses while files are open, writes,
+unmounts, and has umsd let the drive go (block/1's `eject`). umsd then
+answers nothing for it until it is plugged in again, so that nobody mounts
+it meanwhile. No forcing: a stick can always be pulled. Sectors of 512 bytes only, for now.
 
 A drive that goes for a moment (a reset: a Pi 400's 5 V dips when a hub
 is plugged in elsewhere, and its reader drops off its USB 3 port) comes
@@ -266,6 +271,18 @@ the chipset's: mynos-gx3x.2); a Pi 3's or Zero's DWC2
 RP1 xHCIs only add a way of finding them. A device's place starts with
 its root port ("1.2"), as now; on a second controller with its number
 first ("2-1.2").
+
+A USB 3 hub (mynos-e35k.2) is two hubs in one box: a USB 2 one and a USB 3
+one, each on its own half of the port, with its own devices; neither knows
+of the other, and neither does usbd. The USB 3 one differs in what it is
+asked (USB 3.2, chapter 10): a descriptor of its own, its depth told to it
+(each hub reads its four bits of a packet's route), the port's power in
+another bit, other changes to acknowledge, and links instead of wires: an
+inactive one comes back only with a warm reset. `hub_port_status` puts its
+answer in the USB 2 form, so that over-currents, unplugging and the rest
+are one code. Its devices are told to the controller as of 5 Gb/s, which
+they may exceed: the link's rate is the hub's affair. Tested against a hub
+made of a script (`fakedev.py hub3`), which has no devices behind it.
 
 The DWC2 (Linux's dwc2, the BCM2835's datasheet, chapter 15, and QEMU's
 model, `hcd-dwc2.c`) leaves the driver much that an xHCI does itself:

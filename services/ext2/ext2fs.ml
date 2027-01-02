@@ -1552,8 +1552,23 @@ let may_set f (c : Fs.change) =
   let mode = if c.to_mode >= 0 && not root && f.kind = File && not (in_its_group f) then mode land lnot 0o2000 else mode in
   if mode = f.mode land 0xFFF && c.to_mode < 0 then c else { c with to_mode = mode }
 
+(* the drive ejected, as fatfs's *)
+let ended : [ `No | `Waits | `Ejected ] ref = ref `No
+
+let eject caller =
+  if system || not (Drives.may_eject caller ~service:service_name) then Fs.fail Fs.denied;
+  Drives.not_busy (Hashtbl.fold (fun _ d l ->
+      if d.client = Fsguard.pager () then (if d.holds then d.lender :: l else l)
+      else if alive d.client then d.client :: l else l) descs []);
+  sweep ();
+  sync ();
+  say_clean ();
+  if Sectors.owes sectors > 0 then Fs.fail Fs.io;
+  ended := if Drives.let_go ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
+    if !ended <> `No then failwith "not_found: the drive was ejected";
     who := Identity.of_pid me;
     (* (asked by a program of the system's for another process: as if it asked) *)
     let caller = match r with
@@ -1614,7 +1629,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
               while !converting && Mynos.uptime () < t +. 0.05 do convert_step () done)
         end;
         list name
-      | Fs.Finish -> if me <> init then Fs.fail Fs.denied; the_end ()
+      | Fs.Finish -> if me <> init then eject caller else the_end ()
       | Fs.Space ->
         if !nameless <> [] then sweep ();
         let kb n = n * (block_size / 1024) in
@@ -1752,9 +1767,12 @@ let mount_and_watch () =
   if String.length device > 3 && String.sub device 0 3 = "usb" then begin
     let rec gone n =
       n = 0 || match Block.read dev 0 1 with _ -> false | exception _ -> Mynos.sleep 0.5; gone (n - 1) in
-    while not (gone 3) do Mynos.sleep 2. done;
-    (try Mount.call (Mount.Umount at) with _ -> ());
-    say "%s gone: %s unmounted" device at;
+    while not (!ended = `Ejected || gone 3) do Mynos.sleep 2. done;
+    if !ended = `No then begin
+      (try Mount.call (Mount.Umount at) with _ -> ());
+      say "%s gone: %s unmounted" device at
+    end;
+    Mynos.sleep 0.2;
     exit 0
   end
 
