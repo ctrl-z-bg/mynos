@@ -50,7 +50,7 @@ if ours != theirs:
 PY
 }
 quiet() { ! grep -qiE "corrupt|mismatch|invalid|error|does not|overlap" "$T/sferr"; }
-verify() { sfdisk --verify "$1" > "$T/verify" 2>&1 && ! grep -qiE "corrupt|mismatch|overlap|error" "$T/verify"; }
+verify() { sfdisk --verify "$1" > "$T/verify" 2>&1 && grep -q "^No errors detected" "$T/verify"; }
 M=$((1024 * 1024 / 512))   # sectors in a MB
 
 # ---- tables sfdisk made, read
@@ -115,8 +115,8 @@ pt "$T/newmbr.img" add $((2048 + 100 * M)) $((2048 + 300 * M - 1)) 0x83 > /dev/n
 pt "$T/newmbr.img" active 2
 check "an MBR of Parttab's (FAT32, Linux; the second made active): for sfdisk, the second alone bootable" \
     'same "$T/newmbr.img" && quiet && verify "$T/newmbr.img" && grep -q "^part 2 .* true false$" "$T/dump" && grep -q "^part 1 .* false false$" "$T/dump"'
-check "  its CHS for the first, as 255 heads and 63 sectors give it (0/32/33 to 12/223/19)" \
-    '[ "$(dd if="$T/newmbr.img" bs=1 skip=446 count=16 status=none | od -An -tx1 | tr -s " ")" = " 80 20 21 00 0c df 13 0c 00 08 00 00 00 20 03 00" ]' ||
+check "  its CHS for the first, as 255 heads and 63 sectors give it (0/32/33 to 12/223/19), not active" \
+    '[ "$(dd if="$T/newmbr.img" bs=1 skip=446 count=16 status=none | od -An -tx1 | tr -s " ")" = " 00 20 21 00 0c df 13 0c 00 08 00 00 00 20 03 00" ]' ||
     dd if="$T/newmbr.img" bs=1 skip=446 count=16 status=none | od -An -tx1 | sed 's/^/      /'
 
 # ---- the primary GPT damaged: the backup's read, both written at the next change

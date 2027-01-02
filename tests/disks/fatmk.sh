@@ -84,7 +84,7 @@ fmk "$T/d.img" $pstart $psize fat32 "my data" > /dev/null
 dd if="$T/d.img" of="$T/p.img" bs=512 skip=$pstart count=$psize conv=sparse status=none
 check "over an ext4 partition: FAT32, its hidden sectors the partition's start ($pstart), blkid sees FAT alone, label MY DATA" \
     'clean "$T/p.img" && fields "$T/d.img" $pstart | grep -q "hidden=$pstart " && [ "$(blk "$T/p.img" | grep -c ^TYPE=)" = 1 ] &&
-     blk "$T/p.img" | grep -qx TYPE=vfat && blk "$T/p.img" | grep -qx "LABEL=MY DATA" && mt mdir -i "$T/d.img@@$((pstart * 512))" ::/ >/dev/null'
+     blk "$T/p.img" | grep -qx TYPE=vfat && blk "$T/p.img" | grep -qxF "LABEL=MY\\ DATA" && mt mdir -i "$T/d.img@@$((pstart * 512))" ::/ >/dev/null'
 
 # ---- refused
 rm -f "$T/v.img"; truncate -s 100M "$T/v.img"
