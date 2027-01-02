@@ -28,7 +28,10 @@
 
 /* Physical Page Descriptor Type */
 typedef struct {
-  ushort16_t flags;
+  /* a page table's frame: how many of its entries hold a user frame
+     (x86-64's pte_set keeps it; __OS_residentPages sums them, mynos-1ryo);
+     0 when the frame is taken (pmem_set) */
+  ushort16_t used;
   ushort16_t countref;
 } ppagedes_t;
 
@@ -54,5 +57,9 @@ void pmem_unset(uint32_t page);
 
 /* returns the current countref of the page */
 ushort16_t pmem_countref(uint32_t page);
+/* a page table's count of entries with a user frame (ppagedes_t's used):
+   changed by d, read */
+void pmem_usedAdd(uint32_t page, int d);
+uint32_t pmem_used(uint32_t page);
 
 #endif

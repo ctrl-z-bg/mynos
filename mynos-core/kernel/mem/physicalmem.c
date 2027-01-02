@@ -115,7 +115,7 @@ void pmem_set(uint32_t page) {
   if (pmemdes.page[page].countref == 0) {
     __SET_MEMORY_BITMAP_PAGE_BIT(page);
     pmemdes.page[page].countref = 1;
-    pmemdes.page[page].flags = 0;
+    pmemdes.page[page].used = 0;
   } else
     pmemdes.page[page].countref++;
 }
@@ -152,6 +152,14 @@ void pmem_unset(uint32_t page) {
     if (page >= ARCH_DMA_LIMIT_PAGE) high_full = 0;
 #endif
   }
+}
+
+void pmem_usedAdd(uint32_t page, int d) {
+  if (initialized && ARCH_PAGE_IS_RAM(page)) pmemdes.page[page].used += d;
+}
+
+uint32_t pmem_used(uint32_t page) {
+  return initialized && ARCH_PAGE_IS_RAM(page) ? pmemdes.page[page].used : 0;
 }
 
 ushort16_t pmem_countref(uint32_t page) {
