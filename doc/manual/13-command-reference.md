@@ -933,7 +933,7 @@ line counts them.
 hidden otherwise. `--pci FILE` classifies another list of PCI functions,
 a `pci.txt` from a stick's `/var/hwinfo` (another machine's), and only
 those. `--table FILE` uses another table; `--check` says its faults.
-Settings' **Hardware** button shows the same in a window.
+The Hardware window (`hardware`, chapter 10, 10.11) shows the same, live.
 
 **Example**
 

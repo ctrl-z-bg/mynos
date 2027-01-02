@@ -21,6 +21,9 @@ The system at work, in a window, updated once a second:
 A click on a row selects a process; **End process**, clicked twice,
 ends it (as `kill`: not a driver, unless sysmonitor could start one).
 Ending a service is allowed and shown: `init` starts it again.
+With a driver selected, **Its devices** opens the system's Hardware
+window on it: what it drives, its last lines (a MyNOS older than January
+2027 has that window without the drivers, or not at all: then no button).
 
 The numbers are the kernel's, through system call 38
 (`Mynos.process_stats`): CPU time in ticks of 10 ms, memory in pages of

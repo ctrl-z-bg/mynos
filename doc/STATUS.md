@@ -6183,6 +6183,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
   used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
   1.25, not published yet.
+- **2027-01-01** — Emacs (`emacs30-nox11`, and `emacs30` with X), Perl and SWI-Prolog for AArch64 too (mynos-7wqy.67), built inside
+  MyNOX and tried on MyNOS and MyNOX, emulated, never on a real machine. Published with their libraries, 12 packages
+  (Cesare's yes; mynos-packages de2a4ff). The cross-built C++ libraries ask for a libstdc++ that MyNOS has not (mynos-7wqy.68, open).
 - **2027-01-01** — The ASUS TUF Dash F15 starts from a stick with 16 processors, 48 GB and its I219 on the network. USB storage on an
   xHCI no longer sleeps after each transfer (mynos-h8wh: a program started in 8 ms there, not 735), Tab opens only the files that
   begin with the word; Ariadne's crash as a video plays corrected (mynos-446r).
@@ -6245,3 +6248,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   four. Lane c: `sec_eject`. Tried in QEMU (x86-64), not on a real stick.
 - **2027-01-02** — usbd: USB 3 hubs (mynos-e35k.2), and devices at 10 and 20 Gb/s, whose first packet had the wrong size. Lane c: a hub
   made of a script (`fakedev.py hub3`), no devices behind it; neither tried with a real hub or a real 10 Gb/s device yet.
+- **2027-01-02** — The Hardware window by device and by driver, live (mynos-hb75; doc/decisions/hwsupport.md): who drives each device and how
+  that driver runs now (since when, restarts, processor, memory, its last lines), each driver's devices, a device plugged in or taken out
+  said within seconds. From Settings' "This machine..."; sysmonitor 1.5 (not published) opens it on a driver. No start or stop there, by the
+  owner's choice. Lane c: `sec_hwsupport` plugs devices in and out with the window open. Seen on i386 in QEMU only.
+- **2027-01-02** — fatfs (mynos-69f2): new files' entries and the FAT written together once a second, new data in a free piece of the disk: on a USB
+  stick a small file made in 15 ms, not 60. A closed file is on the disk within 1.25 s; an fsync, a removal or a rename writes at once.
+- **2027-01-02** — nettools 1.25 (mynos-packages b203a1d; mynos-2sfy) and sysmonitor 1.5 (cce6d44; mynos-hb75) published, MyNOS 2.1's index
+  only, on Cesare's yes. Checked online: the index's versions and the archives' hashes; `pkg upgrade` from the web not tried.

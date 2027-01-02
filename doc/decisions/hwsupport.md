@@ -64,9 +64,41 @@ logs and the beads.
    works and what is missing, its class (an unknown one's ids to report),
    its driver; `--all`, `--pci FILE` (a stick's `pci.txt`, another
    machine's), `--table FILE`, `--check`.
-7. **The window**, Hardware (`hardware.byte`), from Settings' "Elsewhere"
-   row: the same report, the status in a colour, Show all, Look again. Not
-   in the MyNOS menu: its items are clicked by place in the suite.
+7. **The window**, Hardware (`hardware.byte`), from Settings (its title's
+   "This machine..." and its "Elsewhere" row). Not in the MyNOS menu: its
+   items are clicked by place in the suite. At first the report as a text;
+   since 2027-01-02 the section below.
+
+## The window, by device and by driver (mynos-hb75, 2027-01-02)
+
+Asked by the owner: a panel where one sees the drivers in use. The list at
+the left, the chosen one at the right, in two views joined by links.
+
+1. **Devices**: the report's, by kind. At the right the chosen one's
+   support and note, its place and ids, and its driver: init's `details`
+   (state, since, restarts), the kernel's `process_stats` (processor,
+   memory), logd's lines, asked once a second for that driver only.
+2. **Drivers**: the services with the io privilege, and those that drive a
+   listed device through another (umsd through usbd). First those running
+   with a device of the list, then the others running (pagerd, timed), then
+   those not running though their device is here, or failed; those that
+   found nothing are counted, and listed with Show all.
+3. **Who drives what** is in the report (`Report.item`'s `by` and
+   `taken`): for a USB device who holds its interfaces, not what the table
+   names; a device whose driver runs but has not taken it is said so.
+4. **Live, by asking little**: every 2 s, in a domain of the window's own,
+   usbd's devices and init's list (two messages); the report again only if
+   they changed, or after 15 s. What came and went is the difference of two
+   reports. The devices are shown before the services' lines are asked:
+   umsd holds its answers up to 15 s for a drive just taken out.
+5. **No controls** (the owner, 2027-01-02: for now): no start, stop or at
+   boot here. Services has them; and init starts and stops no driver with
+   the io privilege while the system runs (service-management.md).
+6. **No messages a second**: the kernel does not count them by process, and
+   counting them would cost each message; the event recorder can, but only
+   while it records.
+7. `hardware drivers` opens it on the drivers, `hardware --pid PID` on the
+   one that process is: sysmonitor 1.5's "Its devices".
 
 ## Rejected
 
