@@ -3359,17 +3359,61 @@ let source = {js|
     return h;
   }
 
-  // DOMException (WebIDL), if the engine has none
+  // DOMException (WebIDL), if the engine has none (QuickJS-ng has its own;
+  // V8 has not: jsd-v8 had a class of our own with the name and code its
+  // instances' own, nine codes of twenty-one and no constants, enumerable on
+  // the global: mynos-ra82). As WebIDL has it: name, message and code
+  // getters on the prototype, with brand checks (code from the name the
+  // exception was made with, the error names table's legacy code); the
+  // constants on the interface and its prototype; the prototype's
+  // prototype Error.prototype, the interface's Function.prototype; an
+  // instance made as an Error is (Error.isError, the engine's stack)
   if (typeof g.DOMException !== "function") {
-    const codes = { IndexSizeError: 1, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11,
-                    SyntaxError: 12, NetworkError: 19, AbortError: 20, TimeoutError: 23, DataCloneError: 25 };
-    g.DOMException = class DOMException extends Error {
-      constructor(message, name) {
-        super(message === undefined ? "" : String(message));
-        this.name = name === undefined ? "Error" : String(name);
-        this.code = codes[this.name] || 0;
-      }
+    const codes = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4,
+      InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9,
+      InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13,
+      NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18,
+      NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
+      TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
+    const constants = ["INDEX_SIZE_ERR", "DOMSTRING_SIZE_ERR", "HIERARCHY_REQUEST_ERR",
+      "WRONG_DOCUMENT_ERR", "INVALID_CHARACTER_ERR", "NO_DATA_ALLOWED_ERR",
+      "NO_MODIFICATION_ALLOWED_ERR", "NOT_FOUND_ERR", "NOT_SUPPORTED_ERR", "INUSE_ATTRIBUTE_ERR",
+      "INVALID_STATE_ERR", "SYNTAX_ERR", "INVALID_MODIFICATION_ERR", "NAMESPACE_ERR",
+      "INVALID_ACCESS_ERR", "VALIDATION_ERR", "TYPE_MISMATCH_ERR", "SECURITY_ERR", "NETWORK_ERR",
+      "ABORT_ERR", "URL_MISMATCH_ERR", "QUOTA_EXCEEDED_ERR", "TIMEOUT_ERR",
+      "INVALID_NODE_TYPE_ERR", "DATA_CLONE_ERR"];
+    const slots = new WeakMap();
+    const slot = (e, what) => {
+      const s = slots.get(e);
+      if (s === undefined) throw new TypeError("DOMException." + what + ": not a DOMException");
+      return s;
     };
+    const DOMException = function DOMException() {
+      if (new.target === undefined) throw new TypeError("DOMException: use new");
+      const message = arguments.length > 0 && arguments[0] !== undefined ? `${arguments[0]}` : "";
+      const name = arguments.length > 1 && arguments[1] !== undefined ? `${arguments[1]}` : "Error";
+      const e = Reflect.construct(Error, [], new.target);
+      slots.set(e, { name, message });
+      return e;
+    };
+    const proto = Object.create(Error.prototype);
+    const getters = {
+      get name() { return slot(this, "name").name; },
+      get message() { return slot(this, "message").message; },
+      get code() { return codes[slot(this, "code").name] || 0; },
+    };
+    for (const k of ["name", "message", "code"])
+      Object.defineProperty(proto, k, { get: Object.getOwnPropertyDescriptor(getters, k).get,
+                                        enumerable: true, configurable: true });
+    constants.forEach((k, i) => {
+      const d = { value: i + 1, writable: false, enumerable: true, configurable: false };
+      Object.defineProperty(DOMException, k, d);
+      Object.defineProperty(proto, k, d);
+    });
+    Object.defineProperty(proto, "constructor", { value: DOMException, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(proto, Symbol.toStringTag, { value: "DOMException", configurable: true });
+    Object.defineProperty(DOMException, "prototype", { value: proto, writable: false, enumerable: false, configurable: false });
+    Object.defineProperty(g, "DOMException", { value: DOMException, writable: true, enumerable: false, configurable: true });
   }
   // QuotaExceededError (WebIDL): a DOMException of that name, with the
   // quota and the amount requested, if known (null: not given; either
