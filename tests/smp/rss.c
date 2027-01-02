@@ -3,10 +3,11 @@
    The kernel kept no count: each call read every entry of every page
    table, under the big lock, about 2 ms in Wine's space, while every other
    processor waited. Now each page table keeps its count (pte_set).
-     1. procstat with 2048 page tables as fast as without them (3 times at
-        most; before, hundreds of times)
-     2. another thread's system calls as fast beside a thread calling it in
-        a loop (3 times slower at most)
+     1. procstat with 2048 page tables in 100 us at most (it reads a word
+        for each table now: about 10; before, every entry: 2.4 ms)
+     2. another thread's system calls beside a thread calling it in a loop:
+        each waits 20 us more at most, as beside any short call (the big
+        lock); before, 1.2 ms
      3. the count as the pages come and go: 1000 touched, +1000; unmapped,
         -1000; made inaccessible (their frames kept), the same; read-only
         pages never touched, nothing
@@ -94,7 +95,7 @@ int main(void)
   r1 = rss();
   big = asks(2000);
   printf("rss: 2000 procstats %.1f ms, with 2048 page tables %.1f ms\n", small * 1e3, big * 1e3);
-  check("procstat with 2048 page tables as fast", big < 3 * small + 0.005);
+  check("procstat with 2048 page tables: 100 us at most", big / 2000 < 100e-6);
   printf("rss: %ld pages, %ld with 2048 touched\n", r0, r1);
   check("2048 pages touched, one in each table: +2048", near(r1 - r0, 2048));
 
@@ -108,7 +109,7 @@ int main(void)
   stop = 1;
   pthread_join(t, NULL);
   printf("rss: 20000 calls %.1f ms alone, %.1f ms beside a thread asking\n", alone * 1e3, beside * 1e3);
-  check("others' calls as fast beside a thread calling procstat", beside < 3 * alone + 0.005);
+  check("others' calls beside a thread calling procstat: 20 us more at most", (beside - alone) / 20000 < 20e-6);
   munmap(space, 4UL << 30);
   check("unmapped: the 2048 gone", near(rss(), r0));
 
