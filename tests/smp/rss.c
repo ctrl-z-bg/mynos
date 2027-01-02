@@ -81,7 +81,6 @@ int main(void)
   double small, big, alone, beside;
   char * space, * p;
   long r0, r1, i;
-  int pfd[2];
   pid_t pid;
   setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -135,24 +134,20 @@ int main(void)
   p = mmap(NULL, 1000 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   for (i = 0; i < 1000; i++) p[i * 4096] = 1;
   r1 = rss();
-  if (pipe(pfd) != 0) { printf("FAIL pipe\n"); return 1; }
+  /* (booted alone: no pipes; the child says by its exit status) */
   pid = fork();
   if (pid == 0) {
     long c0 = rss(), c1;
     for (i = 0; i < 500; i++) p[i * 4096] = 2;   /* copied, one by one */
     c1 = rss();
-    long w[2] = { c0, c1 };
-    write(pfd[1], w, sizeof w);
-    _exit(0);
+    printf("rss: parent %ld; child %ld at its start, %ld after 500 written\n", r1, c0, c1);
+    _exit((c0 > r1 - 64 && c0 < r1 + 64 ? 0 : 1) | (near(c1, c0) ? 0 : 2));
   }
   {
-    long w[2] = { -1, -1 };
-    int st;
-    read(pfd[0], w, sizeof w);
+    int st = -1;
     waitpid(pid, &st, 0);
-    printf("rss: parent %ld; child %ld at its start, %ld after 500 written\n", r1, w[0], w[1]);
-    check("fork: the child's count as the parent's", w[0] > r1 - 64 && w[0] < r1 + 64);
-    check("fork: 500 pages copied in the child, its count the same", near(w[1], w[0]));
+    check("fork: the child's count as the parent's", WIFEXITED(st) && !(WEXITSTATUS(st) & 1));
+    check("fork: 500 pages copied in the child, its count the same", WIFEXITED(st) && !(WEXITSTATUS(st) & 2));
     check("fork: the parent's unchanged after the child ended", near(rss(), r1));
   }
   munmap(p, 1000 * 4096);
