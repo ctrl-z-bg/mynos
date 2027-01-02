@@ -189,7 +189,7 @@ int main(int argc, char ** argv)
   if (argc > 1) which = atoi(argv[1]);
   if (argc > 2) product = atoi(argv[2]);
   port = mynos_registryLookUp("usb");
-  id = port < 0 ? 0 : find(argc > 2 ? 1 : which);
+  id = port < 0 ? 0 : find(argc > 3 ? atoi(argv[3]) : argc > 2 ? 1 : which);      /* (N PRODUCT WHICH-OF-THEM) */
   if (!id) { printf("usbdev %d: no such device\n", which); return 1; }
   begin(&w, 15); wire_put_int(&w, id);
   if (!(m = call(&w, &r, NULL, 0))) { printf("usbdev %d: %s\n", which, why); return 1; }

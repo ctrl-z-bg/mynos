@@ -21,7 +21,7 @@
  * its ports routed to it (CONFIGFLAG) and powered. A high-speed device on
  * a root port or behind a high-speed hub is driven; a full- or low-speed
  * one on a root port is left to the companion controller (OHCI or UHCI,
- * PORT_OWNER: OHCI's driven by ohci.c, UHCI's not), and one behind a hub needs
+ * PORT_OWNER: driven by ohci.c and uhci.c), and one behind a hub needs
  * split transactions (not yet: as dwc2.c).
  *
  * The asynchronous schedule: a queue head for each endpoint used (control

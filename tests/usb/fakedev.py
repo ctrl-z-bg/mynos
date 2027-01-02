@@ -30,13 +30,16 @@ has a device that is enabled by a reset, port 2 a link that is inactive,
 which only a warm reset brings back; 6 s later port 3 has the
 over-current of "hub"'s port 2, and port 4 gets a device. (The devices
 themselves are not there: QEMU has none behind such a hub.)
+With "lowkbd", a low-speed boot keyboard and nothing else (mynos-r9g1; QEMU's
+own are full speed), its endpoint 0 of 8 bytes: it types "echo lowkeys" and
+Enter once there is a file SOCKET.go.
 With "quietmic", the microphone sends a 440 Hz tone at about -30 dB.
 With "stereomic", the microphone has two channels: left the count, right
 its negative (a card's two inputs told apart: Euterpe's tracks' inputs,
 mynos-dchy.75).
 What happened is told on standard output, a line at a time.
 """
-import socket, struct, sys, time, select, math
+import os, socket, struct, sys, time, select, math
 
 HIGH = 'high' in sys.argv[3:]
 LOOP = 'loop' in sys.argv[3:]            # its microphone sends what its speaker got: a cable from out to in
@@ -45,6 +48,7 @@ STEREOMIC = 'stereomic' in sys.argv[3:]  # its microphone two channels: the coun
 QUIETMIC = 'quietmic' in sys.argv[3:]    # its microphone a 440 Hz tone at about -30 dB (a quiet singer: Euterpe's normalize)
 HUB3 = 'hub3' in sys.argv[3:]            # a USB 3 hub of 4 ports
 HUB = HUB3 or 'hub' in sys.argv[3:]              # a hub of 4 ports whose ports 2 and 3 have an over-current
+LOWKBD = 'lowkbd' in sys.argv[3:]        # a low-speed keyboard
 MIC_CH = 2 if STEREOMIC else 1
 MIC_MPS = 196 if STEREOMIC else 100
 IV = 4 if HIGH else 1                   # an isochronous endpoint's bInterval: a packet a ms
@@ -88,6 +92,12 @@ if HUB3:
     CONFIG = desc(2, *u16(9 + len(body)), 1, 1, 0, 0xE0, 0) + body
     DEVICE = desc(1, 0, 3, 9, 0, 3, 9, *u16(0x1209), *u16(4), 0, 1, 1, 2, 0, 1)
     HUB_DESC = desc(0x2A, 4, 0x09, 0, 50, 0, 4, 0, 0, 0, 0)
+if LOWKBD:
+    HID_REPORT = bytes([5, 1, 9, 6, 0xA1, 1, 5, 7, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8, 0x81, 2,
+                        0x95, 1, 0x75, 8, 0x81, 1, 0x95, 6, 0x75, 8, 0x15, 0, 0x25, 101, 0x19, 0, 0x29, 101, 0x81, 0, 0xC0])
+    body = desc(4, 0, 0, 1, 3, 1, 1, 0) + desc(0x21, 0x11, 1, 0, 1, 0x22, *u16(len(HID_REPORT))) + desc(5, 0x81, 3, 8, 0, 10)
+    CONFIG = desc(2, *u16(9 + len(body)), 1, 1, 0, 0xA0, 50) + body
+    DEVICE = desc(1, 0x10, 1, 0, 0, 0, 8, *u16(0x1209), *u16(5), 0, 1, 1, 2, 0, 1)
 STRINGS = [None, 'MyNOS', 'MyNOS test device' + (' (high speed)' if HIGH else '')]
 
 def say(*a): print('%.3f' % (time.time() - t0), *a, flush=True)
@@ -104,6 +114,7 @@ class Device:
         self.back = []; self.asked = False; self.hid = 0
         self.seq = 1
         self.head = '<III'
+        self.keys = [k for c in 'echo lowkeys\n' for k in (44 if c == ' ' else 40 if c == '\n' else ord(c) - 93, 0)]; self.key_at = 0
         # (hub) each port's status and changes; its change bitmap not yet read
         self.ps = [0] * 5; self.pc = [0] * 5; self.bitmap = 0
         self.depth = None; self.in3 = [None, 'wait', 'dead', None, None]
@@ -113,6 +124,14 @@ class Device:
     def hello(self):
         self.put(HELLO, b'fakedev'.ljust(64, b'\0') + struct.pack('<I', 1 << 1 | 7 << 4))    # (QEMU's xHCI wants all of these; 64-bit ids after the hellos)
     def tell(self):
+        if LOWKBD:
+            self.put(IFACES, struct.pack('<I', 1) + bytes(32) + bytes([3]).ljust(32, b'\0') + bytes([1]).ljust(32, b'\0') +
+                     bytes([1]).ljust(32, b'\0'))
+            t, iv, mps = [255] * 32, [0] * 32, [0] * 32
+            t[0] = t[16] = 0; mps[0] = mps[16] = 8
+            t[epi(0x81)], mps[epi(0x81)], iv[epi(0x81)] = 3, 8, 10
+            self.put(EPS, bytes(t) + bytes(iv) + bytes(32) + struct.pack('<32H', *mps))
+            return
         if HUB:
             self.put(IFACES, struct.pack('<I', 1) + bytes([0]).ljust(32, b'\0') + bytes([9]).ljust(32, b'\0') +
                      bytes(32) + bytes(32))
@@ -135,7 +154,7 @@ class Device:
         self.put(EPS, bytes(t) + bytes(iv) + bytes(itf) + struct.pack('<32H', *mps))
     def connect(self):
         self.tell()
-        self.put(CONNECT, struct.pack('<BBBBHHH', 3 if HUB3 else 2 if HIGH else 1, 0, 0, 0, 0x1209, 4 if HUB3 else 2 if HIGH else 1, 0x100))
+        self.put(CONNECT, struct.pack('<BBBBHHH', 0 if LOWKBD else 3 if HUB3 else 2 if HIGH else 1, 0, 0, 0, 0x1209, 5 if LOWKBD else 4 if HUB3 else 2 if HIGH else 1, 0x100))
     def hub3_reset(self):                   # (as the BIOS, then the system, find it)
         if not HUB3: return
         say('hub3: reset')
@@ -305,6 +324,10 @@ class Device:
             self.put(INT, struct.pack('<BBH', 0x84, 0, len(d)) + d, self.seq); self.seq += 1
     def due(self):
         now = time.time()
+        if LOWKBD and self.asked and self.keys and now >= self.key_at and os.path.exists(sys.argv[1] + '.go'):
+            self.key_at = now + 0.03
+            self.put(INT, struct.pack('<BBH', 0x81, 0, 8) + bytes([0, 0, self.keys.pop(0), 0, 0, 0, 0, 0]), self.seq); self.seq += 1
+            if not self.keys: say('lowkbd: typed')
         if HUB3: self.due3(now)
         elif HUB and self.oc_at is not None and now >= self.oc_at:
             self.oc_at = float('inf')
@@ -332,7 +355,7 @@ class Device:
         self.hello()
         while time.time() < end:
             busy = self.mic is not None or self.fb is not None
-            if select.select([self.s], [], [], 0.001 if busy else 0.2)[0]:
+            if select.select([self.s], [], [], 0.001 if busy else 0.02 if LOWKBD else 0.2)[0]:
                 b = self.s.recv(65536)
                 if not b: return
                 self.buf += b

@@ -1539,6 +1539,53 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
 fi
 }
 
+sec_uhci() {
+# UHCI (mynos-r9g1): EHCI's companion on Intel's chipsets. The same with an
+# ICH9's EHCI and two of its UHCIs: a USB 1.1 keyboard, a hub behind it with
+# a mouse, a low-speed keyboard made of a script (tests/usb/fakedev.py); a USB
+# stick on a UHCI of its own
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
+    : > "$tmp/loguhci"
+    cp $disk16 "$tmp/uhcidisk.img"
+    cp tests/fat/fat16.img "$tmp/uhcistick.img"
+    rm -f "$tmp/ulow" "$tmp/ulow.go"
+    python3 tests/usb/fakedev.py "$tmp/ulow" 200 lowkbd > "$tmp/ulow.out" 2>&1 & ulow=$!
+    i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/ulow" ]; do sleep 0.5; i=$((i + 1)); done
+    DISK=$tmp/uhcidisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loguhci" \
+           -monitor "unix:$tmp/mon-uhci,server,nowait" \
+           -device ich9-usb-ehci1,id=ehci \
+           -device ich9-usb-uhci1,id=uhci,masterbus=ehci.0,firstport=0,multifunction=on \
+           -device ich9-usb-uhci2,masterbus=ehci.0,firstport=2 \
+           -device usb-kbd,usb_version=1,bus=ehci.0,port=1 \
+           -device usb-hub,bus=ehci.0,port=3 -device usb-mouse,usb_version=1,bus=ehci.0,port=3.2 \
+           -chardev "socket,id=ulow,path=$tmp/ulow" -device usb-redir,bus=ehci.0,port=2,chardev=ulow \
+           -device piix3-usb-uhci,id=uhci2 \
+           -drive "if=none,id=ustick,file=$tmp/uhcistick.img,format=raw" \
+           -device usb-storage,bus=uhci2.0,port=1,drive=ustick &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! { grep -aq 'fatfs: fatfs-usb0 mounted' "$tmp/loguhci" &&
+                               grep -aq 'mynos:/' "$tmp/loguhci"; } 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 3
+    tools/type-keys.py "$tmp/mon-uhci" 'X=ok; echo uhcikeys-$X\n'; sleep 3
+    tools/type-keys.py "$tmp/mon-uhci" 'cat /mnt/usb0/home/user/hello.txt; echo uhci-stick-read-$?\n'
+    # (typed key by key: on a loaded machine 4 s were not enough)
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq '^uhci-stick-read-' "$tmp/loguhci"; do sleep 1; i=$((i + 1)); done
+    : > "$tmp/ulow.go"
+    i=0; while [ $i -lt 20 ] && ! grep -aq '^lowkeys' "$tmp/loguhci"; do sleep 1; i=$((i + 1)); done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-uhci" >/dev/null || true
+    wait $qemu || true
+    kill $ulow 2>/dev/null || true; wait $ulow 2>/dev/null || true
+    cat "$tmp/loguhci" >> "$part"
+fi
+}
+
 sec_hwsupport() {
 # hwsupport (mynos-ypwd): its table on the host (tests/hwsupport, run at
 # the build: made-up and QEMU devices classified, the repository's table
@@ -1619,13 +1666,14 @@ sec_usbdev() {
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
 # speaker's streams, sample by sample. The PCs: another on OHCI, and a
-# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1).
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1), and
+# one on UHCI (mynos-r9g1).
 # The xHCI's is on the machine's second one, the first has a mouse: a
 # laptop with Thunderbolt is such (mynos-gx3x.2)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uds= udn=
     uhc="-device qemu-xhci,id=uhc0 -device usb-mouse,bus=uhc0.0"
-    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
+    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci piix3-usb-uhci" ;; esac
     cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
@@ -1649,6 +1697,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     sleep 3
     for n in $udn; do
         uprod=; [ $n = 3 ] && uprod=" 2"                 # (EHCI's: fakedev.py's high-speed one)
+        [ $n = 4 ] && uprod=" 1 3"                       # (UHCI's: the third of the full-speed ones)
         tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n$uprod &\n"; sleep 3
         tools/type-keys.py "$tmp/mon-udev" "approve $n y\n"
         i=0; while [ $i -lt 40 ] && ! grep -aq "usbdev $n: done" "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
@@ -4349,7 +4398,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_eject; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_uhci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_eject; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
@@ -5636,6 +5685,15 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"
     expect "ohci-stick-read-0"
 fi
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # UHCI (mynos-r9g1)
+    of c
+    for i in "usbd: port 2-1: a keyboard" "usbd: port 3-1: a hub" "usbd: port 3-1.2: a mouse" "usbd: port 2-2: low speed" "usbd: port 2-2: a keyboard" "usbd: port 4-1: full speed"; do
+        if sed -n '/^usbd: UHCI/,/^uhci-stick-read/p' "$log" | grep -aqF "$i"; then echo "ok    UHCI: $i"; else bad "UHCI: $i"; fi
+    done
+    expect "uhcikeys-ok"
+    expect "uhci-stick-read-0"
+    expect "lowkeys"
+fi
 if [ -n "$pc" ] && [ -f system/usbd ]; then                       # hwsupport (mynos-ypwd)
     of c
     expect "hwsupport-host: "
@@ -5700,7 +5758,7 @@ if [ -f system/usbd ] && grep -aq '^fakehub3 ' "$log"; then       # a USB 3 hub 
     then bad "usbhub3: nothing asked that a USB 3 hub refuses"; else echo "ok    usbhub3: nothing asked that a USB 3 hub refuses"; fi
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
-    for n in 1 ${pc:+2 3}; do
+    for n in 1 ${pc:+2 3 4}; do
         of c
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
@@ -5713,6 +5771,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's de
     else bad "usbd: two xHCIs, a device on each"; fi
     if [ -n "$pc" ]; then
         expect "usbdev 2: no streams: not yet on OHCI"
+        expect "usbdev 4: no streams: not yet on UHCI"
         # EHCI's isochronous IN and OUT (iTDs), at high speed
         expect "usbdev 3: speaker: feedback 48.000 frames a ms ok"
         if grep -aq "^usbdev 3: microphone: .* ok" "$log"; then echo "ok    usbdev 3: EHCI: the microphone's samples in a row"

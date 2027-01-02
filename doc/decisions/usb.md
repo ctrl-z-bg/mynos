@@ -238,6 +238,9 @@ split:
   device the controller it is on.
 - `xhci.c`: today's code, behaviour unchanged (the lanes with `USB=1`
   pass as before). `dwc2.c`: the new one.
+- since then `ehci.c`, and its companions for USB 1.1 devices: `ohci.c`
+  (AMD's chipsets, mynos-gnfg) and `uhci.c` (Intel's and VIA's,
+  mynos-r9g1).
 
 What the structure asks of a controller:
 

@@ -42,7 +42,7 @@ let () =
   pci "a Wi-Fi card unknown" (0x9999, 0x0001) [ 2; 0x80; 0 ] Unknown ~kind:"wifi" ();
   pci "an Ethernet card unknown" (0x9999, 0x0002) [ 2; 0; 0 ] Unknown ~kind:"network" ();
   pci "an xHCI unknown" (0x9999, 0x0003) [ 0x0c; 3; 0x30 ] Supported ~kind:"usb" ();
-  pci "a UHCI" (0x9999, 0x0004) [ 0x0c; 3; 0 ] Unsupported ~kind:"usb" ();
+  pci "a UHCI" (0x9999, 0x0004) [ 0x0c; 3; 0 ] Supported ~kind:"usb" ();
   pci "a PCI bridge" (0x9999, 0x0005) [ 6; 4; 0 ] Internal ();
   pci "a GPU unknown" (0x9999, 0x0006) [ 3; 0; 0 ] Partial ~kind:"display" ();
   pci "an HD Audio controller" (0x9999, 0x0007) [ 4; 3; 0 ] Partial ~kind:"sound" ~driver:"soundd" ();
