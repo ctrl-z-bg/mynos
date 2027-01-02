@@ -174,6 +174,7 @@ make -C services/fatfs
 make -C services/ext2
 make -C services/exfat
 make -C services/ntfs
+make -C services/ext4
 make -C services/secrets
 make -C services/users
 make -C services/svcfs

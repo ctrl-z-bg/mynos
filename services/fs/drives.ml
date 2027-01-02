@@ -32,6 +32,7 @@ let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC
 let is_exfat b = Bytes.sub_string b 3 8 = "EXFAT   "
 let is_ntfs b = Bytes.sub_string b 3 8 = "NTFS    "
 
+let boot_is d test at = at > 0 && (try test (Bytes.of_string (Block.read d at 1)) with _ -> false)
 let gpt_volume d s0 types ours =
   if first_partition s0 [ 0xEE ] = None then None
   else
@@ -49,11 +50,10 @@ let gpt_volume d s0 types ours =
             let e = i * size in
             let t = Bytes.sub_string entries e 16 in
             let first = u32 entries (e + 32) in
-            if List.mem t types && first > 0
-               && (try ours (Bytes.of_string (Block.read d first 1)) with _ -> false) then Some first
+            if List.mem t types && ours first then Some first
             else find (i + 1) in
         find 0
-let gpt_fat d s0 = gpt_volume d s0 [ esp_type; data_type ] is_bpb
+let gpt_fat d s0 = gpt_volume d s0 [ esp_type; data_type ] (boot_is d is_bpb)
 
 (* where the disk's FAT volume starts: the whole disk (0), its MBR's first
    FAT partition, or (~gpt, the default) its GPT's *)
@@ -70,7 +70,7 @@ let fat_start ?(gpt = true) d =
 (* where its exFAT volume starts (exfatfs), or its NTFS one (ntfsfs): the whole
    disk, an MBR's partition (type 7, both), or a GPT's *)
 let volume_start ours d =
-  let is at = at > 0 && (try ours (Bytes.of_string (Block.read d at 1)) with _ -> false) in
+  let is = boot_is d ours in
   match Bytes.of_string (Block.read d 0 1) with
   | s0 ->
     if ours s0 then Some 0
@@ -78,7 +78,7 @@ let volume_start ours d =
     else
       (match List.find_opt (fun e -> u8 s0 (e + 4) = 7 && is (u32 s0 (e + 8))) [ 446; 462; 478; 494 ] with
        | Some e -> Some (u32 s0 (e + 8))
-       | None -> try gpt_volume d s0 [ data_type ] ours with _ -> None)
+       | None -> try gpt_volume d s0 [ data_type ] is with _ -> None)
   | exception _ -> None
 let exfat_start d = volume_start is_exfat d
 let ntfs_start d = volume_start is_ntfs d
@@ -135,6 +135,28 @@ let ext2_label d =
       | Some e when u16 s0 (e + 2) < 0x4000 -> known (u32 s0 e)
       | _ -> None
   with _ -> None
+
+(* where a file system of its family starts that ext2fs does not know: an ext4
+   (an ext3 to be put right from its journal): ext4fs's, on the whole drive, a
+   Linux partition of an MBR, or one of a GPT (Linux's type, or data) *)
+let linux_type = "\xAF\x3D\xC6\x0F\x83\x84\x72\x47\x8E\x79\x3D\x69\xD8\x47\x7D\xE4"
+let ext4_start d =
+  let is at = try let b = Bytes.of_string (Block.read d (at + 2) 1) in
+      u16 b 56 = 0xEF53 && not (u16 b 96 land lnot 0x2 = 0 && u16 b 98 = 0) with _ -> false in
+  match Bytes.of_string (Block.read d 0 1) with
+  | s0 ->
+    if is 0 then Some 0
+    else if u16 s0 510 <> 0xAA55 then None
+    else
+      (match List.find_opt (fun e -> u8 s0 (e + 4) = 0x83 && u16 s0 (e + 10) < 0x4000 && is (u32 s0 (e + 8))) [ 446; 462; 478; 494 ] with
+       | Some e -> Some (u32 s0 (e + 8))
+       | None -> try gpt_volume d s0 [ linux_type; data_type ] is with _ -> None)
+  | exception _ -> None
+
+(* its FAT volume is only what starts a PC (a GPT's EFI system partition) *)
+let only_esp d =
+  fat_start ~gpt:false d = None
+  && (try gpt_volume d (Bytes.of_string (Block.read d 0 1)) [ data_type ] (boot_is d is_bpb) = None with _ -> false)
 
 type kind = Fat | Ext2
 
@@ -267,7 +289,7 @@ let let_go ~say ~at device =
    Who has the system's disk looks for the drives that come after it (a USB
    stick, a card in a second slot) every two seconds: for each with a FAT
    volume it starts a fatfs of its own (fatfs.byte DEVICE), for an ext2 one an
-   ext2fs, for an exFAT one an exfatfs, for an NTFS one an ntfsfs, which mounts it at /mnt/DEVICE. That one looks at its drive every
+   ext2fs, for an exFAT one an exfatfs, for an NTFS one an ntfsfs, for an ext4 one an ext4fs, which mounts it at /mnt/DEVICE. That one looks at its drive every
    two seconds too: gone (umsd: "the drive was removed"), it unmounts it and
    ends; another is started when it is back. *)
 
@@ -276,7 +298,8 @@ let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "usb4"; "usb5"; "usb6"; "usb7"; "
 (* what is started for a drive: its program, the volume's kind, the name of its
    service. An exFAT or NTFS volume before a FAT one: a disk that has both (a Mac's
    GPT, Ventoy's sticks) has its files on the exFAT, and on the FAT what
-   starts a PC.
+   starts a PC. (So with an ext4 beside an EFI system partition; but on a
+   Raspberry Pi OS card the FAT one, config.txt's, is shown, as before)
    A PC's SATA disk (ahci0) only when it holds MyNOS (the imager's install,
    its FAT volume labelled MYNOS), read only (fatfs.byte ahci0 ro): a stick
    reads the installed system's files (a hardware round's), never writes
@@ -285,15 +308,16 @@ let program_for s d =
   if s = "ahci0" then (if has_fat d && fat_label d = "MYNOS" then Some ("fatfs", "a FAT", "fatfs-", [ "ro" ]) else None)
   else if exfat_start d <> None then Some ("exfatfs", "an exFAT", "exfat-", [])
   else if ntfs_start d <> None then Some ("ntfsfs", "an NTFS", "ntfs-", [])
-  else if has_fat d then Some ("fatfs", "a FAT", "fatfs-", [])
-  else if ext2_label d <> None then Some ("ext2fs", "an ext2", "ext2-", []) else None
+  else if has_fat d && not (only_esp d && ext4_start d <> None) then Some ("fatfs", "a FAT", "fatfs-", [])
+  else if ext2_label d <> None then Some ("ext2fs", "an ext2", "ext2-", [])
+  else if ext4_start d <> None then Some ("ext4fs", "an ext4", "ext4-", []) else None
 
 let watch ~say ~taken =
   let started = Hashtbl.create 4 in
   while true do
     Mynos.sleep 2.;
     List.iter (fun s ->
-        if s <> taken && registered s && not (List.exists (fun p -> registered (p ^ s)) [ "fatfs-"; "ext2-"; "exfat-"; "ntfs-" ])
+        if s <> taken && registered s && not (List.exists (fun p -> registered (p ^ s)) [ "fatfs-"; "ext2-"; "exfat-"; "ntfs-"; "ext4-" ])
            (* (one that still checks its drive has no service yet) *)
            && (match Hashtbl.find_opt started s with
                | Some (t, pid) -> Mynos.uptime () -. t > 30.

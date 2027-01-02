@@ -14,25 +14,13 @@
    4 KB, of which a bitmap says the ones in use. Every sector of a record or of
    such a block ends with two bytes that say whether it was written whole.
 
+   Here is the format; what is asked of the service, in Readonly.
+
    All that the disk says is checked before it is used: a damaged disk, or one
    made on purpose, gets an error for the file, and the service goes on. *)
 
-exception Broken of string
-exception Too_large
-let broken fmt = Printf.ksprintf (fun s -> raise (Broken s)) fmt
+open Readonly
 
-let device = if Array.length Sys.argv > 1 then Sys.argv.(1) else (prerr_endline "usage: ntfsfs DEVICE"; exit 2)
-let service_name = "ntfs-" ^ device
-let say fmt = Printf.ksprintf (fun s -> Mynos.log ("ntfsfs: " ^ s ^ "\n")) fmt
-let give_up fmt = Printf.ksprintf (fun s -> say "%s: %s: not mounted" device s; exit 0) fmt
-
-(* ---- little-endian fields (an OCaml int has 31 bits on an i386) ---- *)
-
-let u8 b i = Char.code (Bytes.get b i)
-let u16 = Bytes.get_uint16_le
-let fits v = if Int64.compare v 0L < 0 || Int64.compare v (Int64.of_int max_int) > 0 then raise Too_large else Int64.to_int v
-let u64 b i = fits (Bytes.get_int64_le b i)
-let u32 b i = fits (Int64.logand (Int64.of_int32 (Bytes.get_int32_le b i)) 0xFFFFFFFFL)
 (* a file's number, and how many times its record was used before *)
 let reference b i = fits (Int64.logand (Bytes.get_int64_le b i) 0xFFFFFFFFFFFFL), u16 b (i + 6)
 
@@ -49,14 +37,11 @@ let text b off units =
 
 (* ---- the volume ---- *)
 
-let dev = match Block.connect ~service:device () with
-  | d -> d | exception _ -> give_up "no such drive"
 let base = match Drives.ntfs_start dev with
   | Some n -> n | None -> give_up "no NTFS volume"
 let sectors = Sectors.make dev ~base                   (* (of 512 bytes, the block services') *)
 let boot = Sectors.read sectors 0 1
 
-let is_power n = n > 0 && n land (n - 1) = 0
 (* a size said in so many of a unit, or, by a number over 0x80 (one less than
    0), as a power of two: of the unit for a cluster, of a byte for a record *)
 let size_of v unit ~of_ = if v <= 0x80 then v * unit else if v >= 0xE0 then of_ * (1 lsl (256 - v)) else 0
@@ -372,8 +357,6 @@ let () =
 
 (* ---- files ---- *)
 
-type kind = Dir | File | Link of string
-
 type inode = {
   n : int;
   seq : int;
@@ -539,218 +522,48 @@ let step d name =
   if e.used <> 0 && f.seq <> e.used then broken "file %d: the name %s is of one that was there before" e.file e.name;
   f
 
-let parts path = List.filter (fun s -> s <> "") (String.split_on_char '/' path)
-
-(* a path's file, as ext2fs: a link on the way, or at the end if it is to be
-   followed, is an error that says how much of the path is behind and what the
-   link says; a folder that is again on its own way down is not entered (into:
-   who asks is about to) *)
-let lookup ?(into = false) ?(follow = true) path =
-  let rec go above d behind = function
-    | [] -> d
-    | name :: rest ->
-      if d.kind <> Dir then Fs.fail Fs.not_dir;
-      let f = step d name in
-      let above = d.n :: above in
-      if f.kind = Dir && (into || rest <> []) && List.mem f.n above then Fs.fail Fs.io;
-      let behind = behind + String.length name + (if behind > 0 then 1 else 0) in
-      match f.kind with
-      | Link text when follow || rest <> [] -> Fs.fail_link behind text
-      | _ -> go above f behind rest in
-  go [] (inode root) 0 (parts path)
-
-let list path =
-  let d = lookup ~into:true path in
-  if d.kind <> Dir then Fs.fail Fs.not_dir;
-  List.sort compare (List.map (fun e ->
-      (* (a folder that is a link is no folder: asked of the file) *)
-      let folder = e.folder && not (e.special && (match inode e.file with f -> f.kind <> Dir | exception (Broken _ | Too_large) -> true)) in
-      (e.name, if folder then -1 else int_of_float (Float.min (Float.max 0. e.bytes) (float (max_int / 2))))) (folder d).all)
-
 (* hundreds of nanoseconds since 1601 *)
 let time b i = Int64.to_float (Bytes.get_int64_le b i) /. 1e7 -. 11644473600.
 
 let info f =
   let flags = u32 f.dates 32 land 0xFFFFFF in
-  { Fs.mode = (match f.kind with Dir -> 0o040755 | Link _ -> 0o120777 | File -> if flags land 1 <> 0 then 0o100555 else 0o100755);
+  { Fs.mode = (match f.kind with Dir -> 0o040755 | Link _ -> 0o120777 | File | Other -> if flags land 1 <> 0 then 0o100555 else 0o100755);
     uid = 0; gid = 0; links = f.links; ino = f.n;
-    size = (match f.kind with Dir -> 0. | Link l -> float (String.length l) | File -> f.length);
+    size = (match f.kind with Dir -> 0. | Link l -> float (String.length l) | File | Other -> f.length);
     atime = time f.dates 24; mtime = time f.dates 8; ctime = time f.dates 16 }
-
-(* ---- open files ---- *)
-
-type desc = {
-  client : int;
-  file : inode;
-  data : stream;
-  pos : int ref;                (* one for those a fork shares *)
-  lender : int;                 (* the pager's: who lent it *)
-  mutable holds : bool;         (* the pager's: the file mapped *)
-  locks : Fslock.t ref;         (* one for all who have the file open *)
-  look : bool;                  (* Fs.o_look *)
-}
-
-let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
-let next_fd = ref (Fs.pipe_fd - 200)        (* (as fatfs's, and why) *)
-let rec new_fd () =
-  let n = !next_fd in
-  next_fd := if n + 1 >= Fs.pipe_fd then 3 else n + 1;
-  if Hashtbl.mem descs n then new_fd () else n
-let new_desc d = let fd = new_fd () in Hashtbl.replace descs fd d; fd
-
-let alive pid = match Mynos.process_info pid with
-  | Some { Mynos.alive; _ } -> alive
-  | None -> false
-  | exception Mynos.Error _ -> false
-
-(* (those of programs that ended without closing them) *)
-let last_look = ref 0.
-let forget_dead () =
-  if Hashtbl.length descs > 32 && Mynos.uptime () -. !last_look > 10. then begin
-    last_look := Mynos.uptime ();
-    let dead = Hashtbl.fold (fun fd d l -> if alive d.client then l else fd :: l) descs [] in
-    List.iter (Hashtbl.remove descs) dead
-  end
-
-let said = Hashtbl.create 8
-let open_ me name flags =
-  let has f = flags land f <> 0 in
-  match lookup name with
-  | exception Failure m when has Fs.o_creat && Fs.error_of m = Fs.not_found -> Fs.fail Fs.read_only
-  | f ->
-    if has Fs.o_creat && has Fs.o_excl then Fs.fail Fs.exists;
-    if f.kind = Dir then Fs.fail Fs.is_dir;
-    if has Fs.o_write || has Fs.o_trunc then Fs.fail Fs.read_only;
-    let cannot why error =
-      if not (Hashtbl.mem said f.n) && Hashtbl.length said < 100 then begin
-        Hashtbl.replace said f.n ();
-        say "%s: %s: not read: %s" device name why
-      end;
-      Fs.fail error in
-    if f.why_not <> "" then cannot f.why_not Fs.io;
-    let data = Lazy.force f.data in
-    if data.encrypted then cannot "encrypted by Windows, for its user alone" Fs.denied;
-    forget_dead ();
-    let locks = match Hashtbl.fold (fun _ d l -> if d.file.n = f.n then Some d.locks else l) descs None with
-      | Some l -> l | None -> ref [] in
-    new_desc { client = me; file = f; data; pos = ref 0; lender = 0; holds = false; locks; look = has Fs.o_look }
-
-let owned me fd = match Hashtbl.find_opt descs fd with
-  | None -> Fs.fail Fs.not_open
-  | Some d when d.client <> me -> Fs.fail Fs.denied
-  | Some d -> d
-
-let lock_alive = function
-  | Fslock.Process p -> alive p
-  | Fslock.Opened pos -> Hashtbl.fold (fun _ d yes -> yes || (d.pos == pos && alive d.client)) descs false
-
-let close me fd d =
-  Hashtbl.remove descs fd;
-  if !(d.locks) <> [] then begin
-    if not d.look then d.locks := Fslock.drop !(d.locks) (Fslock.Process me);
-    if not (lock_alive (Fslock.Opened d.pos)) then d.locks := Fslock.drop !(d.locks) (Fslock.Opened d.pos)
-  end
 
 (* ---- the service ---- *)
 
-(* the drive ejected (Drives.let_go), as fatfs's *)
-let ended : [ `No | `Waits | `Ejected ] ref = ref `No
-let eject caller =
-  if not (Drives.may_eject caller ~service:service_name) then Fs.fail Fs.denied;
-  Drives.not_busy (Hashtbl.fold (fun _ d l ->
-      if d.client = Fsguard.pager () then (if d.holds then d.lender :: l else l)
-      else if alive d.client then d.client :: l else l) descs []);
-  ended := if Drives.let_go ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
+let said = Hashtbl.create 8
 
-let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
-    let me = caller.Ipc.pid in
-    if !ended <> `No then failwith "not_found: the drive was ejected";
-    let caller = match q with
-      | Fs.Access (_, _, pid) when pid <> 0 ->
-        if (Identity.of_pid me).Identity.user <> 0 then Fs.fail Fs.denied;
-        { caller with pid }
-      | _ -> caller in
-    Fsguard.guard caller ~service:service_name q;
-    try
-      match q with
-      | Fs.Open (name, flags) -> open_ me name flags
-      | Fs.Close fd -> close me fd (owned me fd)
-      | Fs.Read (fd, max) ->
-        let d = owned me fd in
-        let n = Stdlib.max 0 (min (min max Fs.io_max) (d.data.size - !(d.pos))) in
-        let s = if n = 0 then "" else Bytes.unsafe_to_string (read d.data !(d.pos) n) in
-        d.pos := !(d.pos) + n;
-        s
-      | Fs.Seek (fd, offset, whence) ->
-        let d = owned me fd in
-        let from = match whence with 0 -> 0 | 1 -> !(d.pos) | 2 -> d.data.size | _ -> Fs.fail Fs.invalid in
-        if from + offset < 0 then Fs.fail Fs.invalid;
-        d.pos := from + offset;
-        !(d.pos)
-      | Fs.List name -> list name
-      | Fs.Stat (name, follow) -> info (lookup name ~follow)
-      | Fs.Fstat fd -> info (owned me fd).file
-      | Fs.Readlink name -> (match (lookup name ~follow:false).kind with Link l -> l | _ -> Fs.fail Fs.invalid)
-      | Fs.Access (name, what, _) ->
-        ignore (lookup name);
-        if what land Fs.a_write <> 0 then Fs.fail Fs.read_only
-      | Fs.Space -> ((if cluster >= 1024 then clusters * (cluster / 1024) else clusters / 2), 0)
-      | Fs.Ready fd -> ignore (owned me fd); Fs.can_read
-      | Fs.Wait _ -> Fs.fail Fs.invalid                   (* (tmpfs's pipes') *)
-      | Fs.Share (fd, own) ->
-        let d = owned me fd in
-        new_desc { d with holds = false; pos = if own then ref !(d.pos) else d.pos }
-      | Fs.Take (fd, pid) ->
-        (match Hashtbl.find_opt descs fd with
-         | None -> Fs.fail Fs.not_open
-         | Some d -> Hashtbl.replace descs fd { d with client = Fsguard.heir ~fd ~caller:me ~owner:d.client pid })
-      | Fs.Identity fd -> ((owned me fd).file.n, 1)       (* (nothing changes) *)
-      | Fs.Lend fd ->
-        let d = owned me fd in
-        (match Fsguard.pager () with
-         | -1 -> Fs.fail Fs.invalid
-         | client -> new_desc { d with client; lender = me; look = true; holds = false; pos = ref 0 })
-      | Fs.Lent (fd, hold) ->
-        let d = owned me fd in
-        if me <> Fsguard.pager () then Fs.fail Fs.denied;
-        if hold then d.holds <- true;
-        (d.lender, false)
-      | Fs.Lock (fd, how, bytes) ->
-        let d = owned me fd in
-        let locks, reply = Fslock.ask !(d.locks) ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in
-        Option.iter (fun l -> d.locks := l) locks;
-        reply
-      | Fs.Finish -> if me <> 1 then eject caller
-      | Fs.Write (fd, _) -> ignore (owned me fd); Fs.fail Fs.denied
-      | Fs.Truncate (fd, _) -> ignore (owned me fd); Fs.fail Fs.denied
-      | Fs.Remove _ | Fs.Rmdir _ | Fs.Mkdir _ | Fs.Rename _ | Fs.Set _ | Fs.Link _ | Fs.Symlink _ -> Fs.fail Fs.read_only
-    with
-    | Broken why -> say "%s: %s" device why; Fs.fail Fs.io
-    | Too_large -> say "%s: a number too large for this machine" device; Fs.fail Fs.invalid
-    | (Invalid_argument _ | Not_found | Stack_overflow | Out_of_memory) as e ->
-      say "%s: %s" device (Printexc.to_string e); Fs.fail Fs.io }
-
-let mount_and_watch () =
-  let at = "/mnt/" ^ device in
-  let rec ours n =
-    match List.find_opt (fun (name, _, _) -> name = service_name) (Mynos.registered ()) with
-    | Some (_, _, pid) -> pid = Mynos.getpid ()
-    | None -> n > 0 && (Mynos.sleep 0.05; ours (n - 1)) in
-  if not (ours 200) then begin
-    say "%s: served by another already: this one ends" device;
-    exit 0
-  end;
-  Drives.mount ~say:(say "%s") at service_name ~ro:true;
-  let d = Block.connect ~service:device () in
-  let rec gone n =
-    n = 0 || match Block.read d 0 1 with _ -> false | exception _ -> Mynos.sleep 0.5; gone (n - 1) in
-  while not (!ended = `Ejected || gone 3) do Mynos.sleep 2. done;
-  if !ended = `No then begin
-    (try Mount.call (Mount.Umount at) with _ -> ());
-    say "%s gone: %s unmounted" device at
-  end;
-  Mynos.sleep 0.2;                             (* (the answer to who ejected it gone out) *)
-  exit 0
+module Service = Serve (struct
+    let prefix = "ntfs-"
+    let kilobytes = if cluster >= 1024 then clusters * (cluster / 1024) else clusters / 2
+    type file = inode
+    let root () = inode root
+    let number f = f.n
+    let kind f = f.kind
+    let step = step
+    let info = info
+    (* (a folder that is a link is no folder: asked of the file) *)
+    let entries d = List.map (fun e ->
+        let folder = e.folder && not (e.special && (match inode e.file with f -> f.kind <> Dir | exception (Broken _ | Too_large) -> true)) in
+        (e.name, if folder then -1 else int_of_float (Float.min (Float.max 0. e.bytes) (float (max_int / 2))))) (folder d).all
+    type data = stream
+    let data f name =
+      let cannot why error =
+        if not (Hashtbl.mem said f.n) && Hashtbl.length said < 100 then begin
+          Hashtbl.replace said f.n ();
+          say "%s: %s: not read: %s" device name why
+        end;
+        Fs.fail error in
+      if f.why_not <> "" then cannot f.why_not Fs.io;
+      let data = Lazy.force f.data in
+      if data.encrypted then cannot "encrypted by Windows, for its user alone" Fs.denied;
+      data
+    let size s = s.size
+    let read = read
+  end)
 
 let () =
   (match ignore (folder (inode root)) with
@@ -765,6 +578,5 @@ let () =
    | _ -> ()
    | exception _ -> ());
   say "%s: NTFS, %d clusters of %d bytes, %d records of files, a cache of %d KB, service fs/1 as %s, read only" device clusters cluster
-    (!mft.size / record_size) (Sectors.kb sectors) service_name;
-  ignore (Domain.spawn mount_and_watch);
-  Fs.serve service_name handle
+    (!mft.size / record_size) (Sectors.kb sectors) Service.service_name;
+  Service.run ()

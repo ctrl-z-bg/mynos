@@ -8,12 +8,13 @@ MYNOS = ../../mynos-lib/ocaml/mynos.cmi ../../mynos-lib/ocaml/mynos.cma \
 
 all: ntfsfs.byte
 
-ntfsfs.byte: drives.ml ntfsfs.ml $(MYNOS)
-	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ drives.ml ntfsfs.ml
+ntfsfs.byte: drives.ml readonly.ml ntfsfs.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ drives.ml readonly.ml ntfsfs.ml
 
-# (shared with fatfs and ext2fs: which drive has the system's disk)
-drives.ml: ../fs/drives.ml
+# (shared: which drive has what, with the other file services; what one that
+# only reads is made of, with ext4fs)
+drives.ml readonly.ml: %: ../fs/%
 	cp $< $@
 
 clean:
-	rm -f *.cm[io] *.byte drives.ml
+	rm -f *.cm[io] *.byte drives.ml readonly.ml

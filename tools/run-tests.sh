@@ -532,6 +532,22 @@ if [ -f services/ntfs/ntfsfs.byte ] && [ -f tests/ext2/ops.byte ]; then
 fi
 }
 
+sec_ext4() {
+# ext4fs (mynos-e35k.14): disks that Linux filled, three of them pulled out (the
+# journal), read whole; damaged ones; a stick in the whole system, its ext4 beside
+# an EFI partition. Each a boot, three at once
+if [ -f services/ext4/ext4fs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    export LIMIT=$((100 * slow))
+    ( for i in plain small cut; do tests/ext4/run.sh $i; done ) > "$tmp/ext41" 2>&1 &
+    ( for i in odd old data; do tests/ext4/run.sh $i; done ) > "$tmp/ext42" 2>&1 &
+    ( tests/ext4/run.sh broken 19 small; tests/ext4/run.sh broken 26 plain; tests/ext4/run.sh broken 5 cut; tests/ext4/run.sh broken 7 old
+      [ ! -f system/ramdisk.dsk ] || LIMIT=$((240 * slow)) tests/ext4/run.sh stick ) > "$tmp/ext43" 2>&1 &
+    wait
+    unset LIMIT
+    cat "$tmp/ext41" "$tmp/ext42" "$tmp/ext43" >> "$part"
+fi
+}
+
 sec_ext2() {
 # ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
 # MyNOS and compared with the folder; disks to refuse, a USB stick, images
@@ -4434,7 +4450,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_ntfs; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_ntfs; timed sec_ext4; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
@@ -4693,6 +4709,19 @@ if [ -f services/ntfs/ntfsfs.byte ]; then                         # (mynos-e35k.
     done
     for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
         expect "ntfs: stick: $i: ok"
+    done
+fi
+if [ -f services/ext4/ext4fs.byte ]; then                         # (mynos-e35k.14)
+    of k
+    for i in plain small cut odd old data; do
+        if grep -aq "^ext4: $i: .* as they were written; .*: ok" "$log"; then echo "ok    ext4: $i, read as it was written"; else bad "ext4: $i, read as it was written"; fi
+        expect "ext4: $i: the disk not written: ok"
+    done
+    for i in 5 7 19 26; do
+        if grep -aq "^ext4: broken $i: .*: ok" "$log"; then echo "ok    ext4: a damaged disk, $i"; else bad "ext4: a damaged disk, $i"; fi
+    done
+    for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
+        expect "ext4: stick: $i: ok"
     done
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then

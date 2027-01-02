@@ -368,7 +368,7 @@ let () =
     exit 0
   | _ -> ()
 
-(* ntfsfs's (tests/ntfs/run.sh): a file read here and there is what it was from
+(* ntfsfs's and ext4fs's (tests/ntfs/run.sh): a file read here and there is what it was from
    one end to the other; its length said before it is opened *)
 let places = ref 0
 let in_places p whole =
@@ -391,6 +391,11 @@ let read_only () =
   say "ops: %d reads here and there" !places;
   (match Unix.stat (real "empty") with
    | s -> if s.Unix.st_mtime <> 1000000000. then fail "the date of 'empty': %f" s.Unix.st_mtime
+   | exception Unix.Unix_error _ -> ());
+  (* (ext4's, past the 32 bits) *)
+  (match Unix.stat (real "pipe"), Unix.stat (real "few/2"), Unix.stat (real "Été 日本") with
+   | p, o, d -> if p.Unix.st_kind <> Unix.S_FIFO || o.Unix.st_uid <> 1000 || o.Unix.st_gid <> 70000 || d.Unix.st_mtime <> 4102444800. then
+       fail "a pipe, an owner or a date: %d %d, %f" o.Unix.st_uid o.Unix.st_gid d.Unix.st_mtime
    | exception Unix.Unix_error _ -> ());
   List.iter (fun (what, f) -> match f () with
       | () -> fail "read only, and not refused: %s" what
@@ -440,35 +445,35 @@ let () =
    | [ "read"; d; dev; program ] ->               (* a disk made elsewhere: what it has, as the model's lines *)
      driver d dev;
      ignore (start ~program dev);
-     let ntfs = program = "ntfsfs.byte" in
+     let reads = List.mem program [ "ntfsfs.byte"; "ext4fs.byte" ] in     (* (those that only read) *)
      let rec walk rel =
        let names = Sys.readdir (if rel = "" then !top else real rel) in
-       (* (a line to the serial port is 20 ms: the files of a big folder are one, ntfsfs's) *)
+       (* (a line to the serial port is 20 ms: the files of a big folder are one, here) *)
        let lines = ref [] in
-       let tell l = if ntfs && Array.length names > 100 then lines := l :: !lines else say "model: %s" l in
+       let tell l = if reads && Array.length names > 100 then lines := l :: !lines else say "model: %s" l in
        Array.iter (fun n ->
          let p = if rel = "" then n else rel ^ "/" ^ n in
-         if ntfs && (match Unix.lstat (real p) with s -> s.Unix.st_kind = Unix.S_LNK | exception Unix.Unix_error _ -> false) then
+         if reads && (match Unix.lstat (real p) with s -> s.Unix.st_kind = Unix.S_LNK | exception Unix.Unix_error _ -> false) then
            say "model: L %s %s" p (Unix.readlink (real p))
          else if Sys.is_directory (real p) then begin
            say "model: D %s" p;
            if String.length p < 400 then try walk p with Sys_error e -> say "ops: %s" e    (* (a broken one may go round) *)
          end
-         else if ntfs && Sys.int_size = 63 && (match Unix.stat (real p) with s -> s.Unix.st_size > 1 lsl 30 | exception Unix.Unix_error _ -> false) then begin
-           (* (too long to have whole: its end, and a piece past 4 GB) *)
+         else if reads && (match Unix.stat (real p) with s -> s.Unix.st_size > 12000000 | exception Unix.Unix_error _ -> false) then begin
+           (* (too long to have whole: its end, and a piece of its middle) *)
            let size = (Unix.stat (real p)).Unix.st_size and fd = Unix.openfile (real p) [ Unix.O_RDONLY ] 0 and b = Bytes.create 1000 in
            let get at = ignore (Unix.lseek fd at Unix.SEEK_SET); Bytes.sub_string b 0 (Unix.read fd b 0 1000) in
            let last = get (size - 1000) in
-           say "model: B %s %d %s" p size (Digest.to_hex (Digest.string (last ^ get (1 lsl 32 - 500))))
+           say "model: B %s %d %s" p size (Digest.to_hex (Digest.string (last ^ get (size / 2))))
          end
          else match read p with
-           | b -> tell (Printf.sprintf "F %s %d %s" p (String.length b) (Digest.to_hex (Digest.string b))); if ntfs then in_places p b
-           | exception Sys_error e -> say "ops: %s" e; if ntfs then say "model: N %s" p)
+           | b -> tell (Printf.sprintf "F %s %d %s" p (String.length b) (Digest.to_hex (Digest.string b))); if reads then in_places p b
+           | exception Sys_error e -> say "ops: %s" e; if reads then say "model: N %s" p)
          names;
        if !lines <> [] then
          say "model: M %s %d %s" rel (List.length !lines) (Digest.to_hex (Digest.string (String.concat "\n" (List.sort compare !lines)))) in
      (try walk "" with e -> fail "%s" (Printexc.to_string e));
-     if ntfs then read_only ()
+     if reads then read_only ()
    | [ "big"; d; dev; program ] ->                (* a file longer than FAT's 4 GB (64-bit machines) *)
      driver d dev;
      ignore (start ~program dev);

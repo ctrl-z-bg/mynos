@@ -2,7 +2,7 @@
 
 - **Issue:** mynos-e35k.14
 - **Date:** 2027-01-02
-- **Status:** written: `services/ntfs/ntfsfs.ml`, read only. ext4 is to come, in `ext2fs`
+- **Status:** written: `services/ntfs/ntfsfs.ml`, read only. ext4: `ext4.md`
 
 ## The question
 

@@ -74,7 +74,7 @@ try:
         says("sparse", bytes(b))
     if kind == "far":
         end, mid = lines(b"the end", 1000), lines(b"the middle", 1000)
-        with open(real("far"), "wb") as f: f.seek(2**32 - 500); f.write(mid); f.seek(5 * 2**30 + 77); f.write(end)
+        with open(real("far"), "wb") as f: f.seek((5 * 2**30 + 1077) // 2); f.write(mid); f.seek(5 * 2**30 + 77); f.write(end)
         model["far"] = "B far %d %s" % (5 * 2**30 + 1077, hashlib.md5(end + mid).hexdigest())
     # names
     put("Case", b"capital\n"); put("case", b"small\n")

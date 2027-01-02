@@ -201,6 +201,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
 | `exfat-DEVICE` | `services/exfat/exfatfs.ml` | OCaml | — | fatfs, when an exFAT drive comes | fs/1 |
 | `ntfs-DEVICE` | `services/ntfs/ntfsfs.ml` | OCaml | — | fatfs, when an NTFS drive comes | fs/1, read only |
+| `ext4-DEVICE` | `services/ext4/ext4fs.ml` | OCaml | — | fatfs, when an ext4 drive comes | fs/1, read only |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -593,6 +594,15 @@ the drive: what would change it is refused (`read_only`). NTFS's own
 compression is read; files encrypted by Windows (`denied`) or kept by it in
 another way (`io`) are not, and the log says why. Symbolic links and junctions are
 links. The design: `doc/decisions/ntfs.md`.
+
+### ext4 drives
+
+`ext4fs.byte DEVICE` (`services/ext4/ext4fs.ml`, OCaml) serves the ext4 volume
+of a block service as `ext4-DEVICE` and mounts it at `/mnt/DEVICE`, read only.
+An ext3 that was not left clean is its work too; what `ext2fs` can have is
+`ext2fs`'s. The last changes of a drive pulled out of a Linux machine are read from
+its journal, and the drive is not written. Modes and owners are shown; encrypted files
+are refused (`denied`). The design: `doc/decisions/ext4.md`.
 
 ### ext2 drives
 
