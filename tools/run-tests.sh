@@ -521,14 +521,14 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1 system" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 many programs save savefat shaky"; do
+        for p in "1k disk posix fence held1 system names" "2k refuse stick cuts2 links check0 unread namesfat" "4k broken0 write1 many programs save savefat shaky"; do
             ( for i in $p; do
                   v=${VIRTIO:-}; case $i in disk|unread|shaky|held*) v= ;; esac    # (about the driver: ata on a PC)
                   VIRTIO=$v OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true
               done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system names namesfat; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }

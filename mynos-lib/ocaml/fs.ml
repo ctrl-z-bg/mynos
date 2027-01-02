@@ -104,7 +104,16 @@ let lock_args = Wire.(triple fd (field "how" int) lock_bytes)
 let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
 let rename_args = Wire.(pair (field "from" string) (field "to" string))
 let access_args = Wire.(triple path (field "what" int) (field "pid" int))
-let entries = Wire.(list (pair (field "name" string) (field "size" int)))
+
+(* a name that a folder of a damaged disk, or of a machine not to be trusted,
+   may have, and no program may see (mynos-jdu2): empty, or cut by C at its NUL,
+   it is the folder itself, and cp -r never ends; "..", or with a /, it leads
+   elsewhere. Left out of a list by who answers it and by who reads it *)
+let misleading name = name = "" || name = "." || name = ".." || String.exists (fun c -> c = '/' || c = '\000') name
+let without_misleading l =
+  let right (name, _) = not (misleading name) in
+  if List.for_all right l then l else List.filter right l
+let entries = Wire.(conv without_misleading without_misleading (list (pair (field "name" string) (field "size" int))))
 let wait_args = Wire.(pair (field "fds" (list (pair fd (field "want" int)))) (field "block" bool))
 
 module Protocol = struct

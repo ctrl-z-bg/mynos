@@ -50,6 +50,8 @@ tables.
 - **Names that exFAT forbids** (`" * : < > ? \ |`) are refused, not changed.
 - **Names that a sane disk has not** (`.`, `..`, with `/` or a control character): not
   shown. Cut by C at its NUL such a name is the folder itself, and `cp -r` never ends.
+  (Since mynos-jdu2 `Fs` leaves those out of every service's lists; the control
+  characters, which exFAT forbids and ext2 has not, here.)
 - Two FATs (TexFAT) and a medium that says it fails: read only.
 
 ## Not there

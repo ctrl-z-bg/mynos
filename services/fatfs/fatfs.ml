@@ -399,7 +399,9 @@ let decode b i stop =
           let short = short_name b off in
           let long_ok = lfn <> [] && lfn_start >= 0 && lfn_sum = checksum b off in
           let e = {
-            name = (if long_ok then utf8_of_units lfn else short);
+            name = (if not long_ok then short
+                    else let long = utf8_of_units lfn in
+                      if Fs.misleading long then short else long);      (* (and a short one such: Fs leaves it out) *)
             attr;
             first = u16 b (off + 26) lor (if fat32 then u16 b (off + 20) lsl 16 else 0);
             size = u32 b (off + 28);

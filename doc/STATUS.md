@@ -6209,6 +6209,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-02** — A PC's five Wi-Fi drivers (athd, ath5kd, iwmd; sta.c's rt2860d and brcmsd) scan again before a join if their list of networks is older than 15 s, so at every try again
   (mynos-hgx9): a router started again on another channel was tried for ever on the old one (the TravelMate, off the network for
   hours after a power cut). Compiled; not tried on a machine yet.
+- **2027-01-02** — Names that lead elsewhere (empty, `..`, with a `/` or a NUL), on a damaged or hostile disk or from another machine, are
+  left out of every file service's lists by the library (`Fs`, mynos-jdu2): on ext2 and FAT a walk (`cp -r`) never ended, or broke off.
+  FAT: the file by its short name. Lane k: `names`, `namesfat`. In `sshfs` from the next nettools.
 - **2027-01-02** — UHCI, the USB 1.1 controllers of Intel's chipsets and VIA's (mynos-r9g1, `services/usb/uhci.c`): keyboards and mice
   that an EHCI without a hub of its own hands over (ICH4 to ICH10), and all of USB on PCs before USB 2; sticks too. Up to 12 controllers
   (an ICH9 has 8). No isochronous transfers, as on OHCI. Lane c: `sec_uhci`, a low-speed keyboard made of a script
