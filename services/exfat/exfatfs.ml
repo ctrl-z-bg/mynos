@@ -573,10 +573,10 @@ let store l first last =                       (* bytes [first] to [last] of it,
   pieces l.place a (z - a) (fun s k -> write_table s (Bytes.sub l.data !o (k * 512)); o := !o + k * 512)
 
 (* a set changed: its checksum, and to the disk *)
+let summed l slot n = set_u16 l.data (32 * slot + 2) (set_sum l.data (32 * slot) n)
 let seal l slot n =
-  let off = 32 * slot in
-  set_u16 l.data (off + 2) (set_sum l.data off n);
-  store l off (off + 32 * n - 1)
+  summed l slot n;
+  store l (32 * slot) (32 * (slot + n) - 1)
 
 let put_body d off b =
   set_u8 d (off + 1) (1 lor (if b.whole then 2 else 0));
@@ -653,20 +653,25 @@ let through key path =
   key <> 0 && go root (parts path)
 
 (* the first k free slots in a row; the folder one cluster longer if there
-   are none *)
+   are none. Not from the last slot of a sector: the file's slot has the
+   checksum of the next one, its data's, and both change with every write to
+   it, which must be one sector's *)
 let rec free_slots l k =
   let n = Bytes.length l.data / 32 in
   let rec scan i run =
     if i >= n then None
-    else if u8 l.data (32 * i) land 0x80 = 0 then (if run + 1 = k then Some (i - k + 1) else scan (i + 1) (run + 1))
+    else if u8 l.data (32 * i) land 0x80 = 0 then (if run + 1 >= k && (i - k + 1) land 15 <> 15 then Some (i - k + 1) else scan (i + 1) (run + 1))
     else scan (i + 1) 0 in
   match scan l.from.(k) 0 with
   | Some s -> s
   | None ->
     l.from.(k) <- max l.from.(k) (n - k + 1);
     if n * 32 + cluster_bytes > 0x10000000 then Fs.fail Fs.no_space;    (* (a folder's most: 256 MB) *)
+    let was = last_cluster l.place in
     grow l.place;
     zero_cluster (last_cluster l.place);
+    (* (the root is as long as its chain: the new end of it on the disk first) *)
+    if l.key = root then (fat_set was the_end; flush_tables (); fat_set was (last_cluster l.place));
     l.place.size <- l.place.size + cluster_bytes;
     l.place.valid <- l.place.size;
     flush_tables ();
@@ -687,20 +692,22 @@ let slots_taken l s k =
   done
 let slots_freed l s = for j = 1 to longest do l.from.(j) <- min l.from.(j) (max 0 (s - j + 1)) done
 
-(* a name put in folder d, with these two slots (the file's, its data's).
-   renaming: the slot of an entry that does not count, as it is the same *)
-let add_entry ?(renaming = -1) d name (two : Bytes.t) =
+(* a name put in a folder, with these two slots (the file's, its data's), and
+   not written yet. renaming: the slot of an entry that does not count, as it is
+   the same *)
+let new_entry ?(renaming = -1) l name (two : Bytes.t) =
   if name = "." || name = ".." || String.exists bad_in_name name then Fs.fail Fs.invalid;
   let u = units name in
   let length = Bytes.length u / 2 in
   if length = 0 || length > 255 then Fs.fail Fs.invalid;
   let cap = capital u in
-  let l = load d in
   if List.exists (fun e -> e.slot <> renaming) (Hashtbl.find_all l.by_name cap) then Fs.fail Fs.exists;
   let named = (length + 14) / 15 in
   let n = 2 + named in
   let s = free_slots l n in
   let b = l.data and off = 32 * s in
+  (* (the slot passed over: a 0 there would be the folder's end) *)
+  if s > 0 && u8 b (off - 32) = 0 then (set_u8 b (off - 32) 0x05; store l (off - 32) (off - 1));
   Bytes.fill b off (32 * n) '\000';
   Bytes.blit two 0 b off 64;
   set_u8 b (off + 1) (n - 1);
@@ -711,10 +718,16 @@ let add_entry ?(renaming = -1) d name (two : Bytes.t) =
     set_u8 b o 0xC1;
     Bytes.blit u (30 * k) b (o + 2) (min 30 (2 * length - 30 * k))
   done;
-  seal l s n;
+  summed l s n;
   slots_taken l s n;
-  (match decode b s with Some e -> indexed l e | None -> raise (Broken "an entry just made"));
-  s
+  match decode b s with Some e -> indexed l e; e | None -> raise (Broken "an entry just made")
+
+(* the same, written *)
+let add_entry d name two =
+  let l = load d in
+  let e = new_entry l name two in
+  store l (32 * e.slot) (32 * (e.slot + e.slots) - 1);
+  e.slot
 
 (* the two slots of something new *)
 let two_slots attr b =
@@ -727,12 +740,20 @@ let two_slots attr b =
   put_body two 32 b;
   two
 
-let delete_entry d e =
-  let l = load d in
+(* not written: what was its set is to be stored *)
+let delete_entry l e =
   unindexed l e;
   slots_freed l e.slot;
-  for i = e.slot to e.slot + e.slots - 1 do set_u8 l.data (32 * i) (u8 l.data (32 * i) land 0x7F) done;
-  store l (32 * e.slot) (32 * (e.slot + e.slots) - 1)
+  for i = e.slot to e.slot + e.slots - 1 do set_u8 l.data (32 * i) (u8 l.data (32 * i) land 0x7F) done
+let store_set l e = store l (32 * e.slot) (32 * (e.slot + e.slots) - 1)
+
+(* a file moved (mynos-9hl9): its new set is written, then the old one deleted.
+   One write, if they are in one sector; else a machine that stops between the
+   two leaves two names with the same clusters. So the new one says that it is
+   the new one meanwhile, in a byte that exFAT does not use (the 26th of the
+   file's slot), and the next time the volume is mounted, as it was not left
+   clean, the other goes (check) *)
+let moved_mark = 0x4D
 
 (* ---- a volume found dirty: what its files have is marked ---- *)
 
@@ -740,6 +761,9 @@ let check () =
   let t0 = Mynos.uptime () in
   let seen = Bytes.make ((clusters + 7) / 8) '\000' in
   let twice = ref 0 and unmarked = ref 0 and things = ref 0 in
+  (* each file's place, by its first cluster; those to change *)
+  let firsts : (int, body * Bytes.t * entry) Hashtbl.t = Hashtbl.create 256 in
+  let gone = ref [] and moved = ref [] in
   let take b =                              (* whether none of it was anybody's *)
     walk b;
     let before = !twice in
@@ -759,7 +783,14 @@ let check () =
     let inside = ref [] in
     ignore (decode_all data (fun e ->
         incr things;
-        let mine = take e.e in
+        let is_new (_, data, e) = u8 data (32 * e.slot + 25) = moved_mark in
+        let here = (b, data, e) in
+        if is_new here then moved := here :: !moved;
+        let twin = match Hashtbl.find_opt firsts e.e.first with
+          | Some ((_, _, o) as other) when e.e.first <> 0 && o.e.size = e.e.size && o.e.whole = e.e.whole && is_new other <> is_new here ->
+            gone := (if is_new here then other else here) :: !gone; true
+          | _ -> Hashtbl.replace firsts e.e.first here; false in
+        let mine = not twin && take e.e in
         List.iter (fun m -> ignore (take m)) e.more;
         if mine && e.e.first <> 0 && u16 data (32 * e.slot + 4) land attr_dir <> 0 then inside := e.e :: !inside));
     List.iter folder !inside in
@@ -767,6 +798,21 @@ let check () =
      ignore (take bitmap_body); ignore (take upcase_body); ignore (take root_body);
      folder root_body
    with Broken why -> only_read why);
+  let put (b, data, e) =
+    let at = 32 * e.slot / 512 * 512 and z = (32 * (e.slot + e.slots) + 511) / 512 * 512 in
+    let o = ref at in
+    pieces b at (z - at) (fun s k -> write_table s (Bytes.sub data !o (k * 512)); o := !o + k * 512) in
+  if !writable && !twice = 0 then begin
+    List.iter (fun ((_, data, e) as it) ->
+        say "%s: %s: its move to another name, interrupted, brought to its end" device e.name;
+        for i = e.slot to e.slot + e.slots - 1 do set_u8 data (32 * i) (u8 data (32 * i) land 0x7F) done;
+        put it) !gone;
+    List.iter (fun ((_, data, e) as it) ->
+        let off = 32 * e.slot in
+        set_u8 data (off + 25) 0;
+        set_u16 data (off + 2) (set_sum data off e.slots);
+        put it) !moved
+  end;
   if !twice > 0 then only_read (Printf.sprintf "%d clusters of two files" !twice);
   say "%s: it was not left clean: %d files and folders looked at in %.1f s%s" device !things (Mynos.uptime () -. t0)
     (if !unmarked = 0 then "" else Printf.sprintf ", %d clusters of theirs were marked free" !unmarked)
@@ -1011,13 +1057,13 @@ let remove name ~want_dir =
     let key = e.e.first in
     (match if dir then None else opened d e.slot with
      | Some f ->
-       delete_entry d e;
+       delete_entry l e; store_set l e;
        f.ident <- Hashtbl.find_opt idents (d, e.slot);
        f.fslot <- -1;
        nameless := f :: !nameless
      | None ->
        walk e.e;
-       delete_entry d e;
+       delete_entry l e; store_set l e;
        if dir then begin Hashtbl.remove folders key; Hashtbl.remove places key end;
        trim e.e 0 ~between:ignore);
     Hashtbl.remove idents (d, e.slot);
@@ -1034,29 +1080,67 @@ let do_rename name target =
   | Some e ->
     let dir = is_folder l e in
     if dir && through e.e.first target then Fs.fail Fs.invalid;    (* (into itself: lost with all it has) *)
-    (match find (load d2) last2 with
-     | Some t when d = d2 && t.slot = e.slot -> ()                 (* only the capitals *)
-     | Some t ->
-       let there = is_folder (load d2) t in
-       if there && not dir then Fs.fail Fs.is_dir;
-       if dir && not there then Fs.fail Fs.not_dir;
-       remove target ~want_dir:there
-     | None -> ());
+    let over = match find (load d2) last2 with
+      | Some t when d = d2 && t.slot = e.slot -> None              (* only the capitals *)
+      | Some t ->
+        let there = is_folder (load d2) t in
+        if there && not dir then Fs.fail Fs.is_dir;
+        if dir && not there then Fs.fail Fs.not_dir;
+        (* (a file in the place of another: in its set, so that the name is
+           there all the time, the old file's or the new one's) *)
+        if not dir && t.name = last2 && t.more = [] && t.slot land 15 <> 15 then Some t
+        else (remove target ~want_dir:there; None)
+      | None -> None in
     changing ();
-    let two = Bytes.sub (load d).data (32 * e.slot) 64 in
-    let slot = add_entry ~renaming:(if d = d2 then e.slot else -1) d2 last2 two in
-    (* (a folder that grew has a new record of itself; what other slots of the
-       set had, a maker's own, is not carried to the new name) *)
-    let e = Hashtbl.find (load d).by_slot e.slot in
+    let l2 = load d2 in
+    (* (an open file's data, or a folder's that grew, is [e]'s own record) *)
     let open_ = opened d e.slot in
-    (Hashtbl.find (load d2).by_slot slot).e <- e.e;
-    delete_entry d e;
+    let two = Bytes.sub l.data (32 * e.slot) 64 in
+    let t, freed = match over with
+      | None -> new_entry ~renaming:(if d = d2 then e.slot else -1) l2 last2 two, None
+      | Some t ->
+        let freed = match opened d2 t.slot with
+          | Some f ->
+            f.ident <- Hashtbl.find_opt idents (d2, t.slot);
+            f.fslot <- -1;
+            nameless := f :: !nameless;
+            None
+          | None -> walk t.e; Some t.e in
+        (* (the set's length, its name's and its hash are this name's) *)
+        let off = 32 * t.slot in
+        Bytes.blit two 4 l2.data (off + 4) 28;
+        set_u8 l2.data (off + 33) (u8 two 33);
+        Bytes.blit two 40 l2.data (off + 40) 24;
+        summed l2 t.slot t.slots;
+        t, freed in
+    t.e <- e.e;
+    (* (what other slots of the old set had, a maker's own, is not carried to
+       the new name) *)
+    let new_set () =
+      if over = None then store_set l2 t else store l2 (32 * t.slot) (32 * t.slot + 63) in
+    let sector l slot = fst (locate l.place (32 * slot / cluster_bytes)), 32 * slot mod cluster_bytes / 512 in
+    let at = sector l e.slot in
+    let last_new = if over = None then t.slot + t.slots - 1 else t.slot + 1 in
+    if at = sector l (e.slot + e.slots - 1) && at = sector l2 t.slot && at = sector l2 last_new then begin
+      delete_entry l e;
+      store_set l e
+    end else begin
+      let off = 32 * t.slot in
+      let mark v = set_u8 l2.data (off + 25) v; summed l2 t.slot t.slots in
+      mark moved_mark;
+      new_set ();
+      delete_entry l e;
+      store_set l e;
+      mark 0;
+      store l2 off (off + 31)
+    end;
     let i = Hashtbl.find_opt idents (d, e.slot) in
     Hashtbl.remove idents (d, e.slot);
-    Hashtbl.remove idents (d2, slot);
-    Option.iter (Hashtbl.replace idents (d2, slot)) i;
-    Option.iter (fun f -> f.fdir <- d2; f.fslot <- slot) open_;
-    if dir && e.e.first <> 0 then Hashtbl.replace places e.e.first (d2, slot);
+    Hashtbl.remove idents (d2, t.slot);
+    Option.iter (Hashtbl.replace idents (d2, t.slot)) i;
+    Option.iter (fun f -> f.fdir <- d2; f.fslot <- t.slot) open_;
+    if dir && e.e.first <> 0 then Hashtbl.replace places e.e.first (d2, t.slot);
+    Option.iter (fun b -> trim b 0 ~between:ignore) freed;
     List.iter (fun m -> trim m 0 ~between:ignore) e.more;
     flush_tables ()
 

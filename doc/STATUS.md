@@ -6212,6 +6212,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-02** — Names that lead elsewhere (empty, `..`, with a `/` or a NUL), on a damaged or hostile disk or from another machine, are
   left out of every file service's lists by the library (`Fs`, mynos-jdu2): on ext2 and FAT a walk (`cp -r`) never ended, or broke off.
   FAT: the file by its short name. Lane k: `names`, `namesfat`. In `sshfs` from the next nettools.
+- **2027-01-02** — `exfatfs`: the same as `fatfs` below (mynos-9hl9): a stick pulled out during a rename had two names with one file's
+  clusters, and was read only from then on. The next mount's walk finishes the move; saving over a file never leaves its name missing.
+  Lane k: `fatcuts.py exfat`.
 - **2027-01-02** — `fatfs`: a machine that stops, or a stick pulled out, between any two writes leaves no cluster in two files (mynos-4qc2).
   The FAT's sectors go to the disk in an order in which no file leads to a cluster still free there; a rename is one write
   where both entries are in one sector, else both are marked as one file's until it is done, and `fatfs` finishes it when it next reads

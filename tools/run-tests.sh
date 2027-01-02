@@ -509,7 +509,8 @@ sec_exfat() {
 if [ -f services/exfat/exfatfs.byte ] && [ -f tests/ext2/ops.byte ]; then
     ( LIMIT=$((120 * slow)) tests/exfat/run.sh 1 600 4K; LIMIT=$((120 * slow)) tests/exfat/run.sh linux
       for i in 0 13 15; do LIMIT=$((60 * slow)) tests/exfat/run.sh broken $i; done ) > "$tmp/exfat1" 2>&1 &
-    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 2 600 64K; LIMIT=$((120 * slow)) tests/exfat/run.sh cut 3 1000 ) > "$tmp/exfat2" 2>&1 &
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 2 600 64K; LIMIT=$((120 * slow)) tests/exfat/run.sh cut 3 1000
+      LIMIT=$((120 * slow)) python3 tests/ext2/fatcuts.py exfat 1 ) > "$tmp/exfat2" 2>&1 &
     wait
     cat "$tmp/exfat1" "$tmp/exfat2" >> "$part"
 fi
@@ -4665,6 +4666,8 @@ if [ -f services/exfat/exfatfs.byte ]; then                       # (mynos-e35k.
         if grep -aq "^exfat: broken $i: .*: ok" "$log"; then echo "ok    exfat: a damaged stick, $i"; else bad "exfat: a damaged stick, $i"; fi
     done
     expect "exfat: 278 files and folders that Linux wrote, as it wrote them: ok"
+    expect "ext2: fatcuts: exfat: after every write, each cluster in one file, and nothing lost: ok"     # (mynos-9hl9)
+    expect "ext2: fatcuts: exfat: 12 of them used again: ok"
     if grep -aq '^exfat: cut off, .* things read back as they should be: ok' "$log"; then echo "ok    exfat: cut off while written, then used again"
     else bad "exfat: cut off while written, then used again"; fi
 fi
