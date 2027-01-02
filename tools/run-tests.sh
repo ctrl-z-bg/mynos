@@ -1668,6 +1668,43 @@ if [ -f system/usbd ]; then
 fi
 }
 
+sec_eject() {
+# A USB stick taken out safely (mynos-e35k.12): refused while a program has
+# a file open there; then written, unmounted and let go (the image read on
+# the host at once, still plugged in); not mounted again by itself; taken
+# out and put in again, mounted again, the file there
+if [ -f system/umsd ] || [ -f services/umsd/umsd ]; then
+    : > "$tmp/logeject"; cp $disk16 "$tmp/ejdisk.img"; cp tests/fat/fat16.img "$tmp/ejstick.img"
+    DISK=$tmp/ejdisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logeject" -monitor "unix:$tmp/mon-eject,server,nowait" \
+           -device qemu-xhci,id=ejx &
+    qemu=$!
+    emon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-eject" >/dev/null; }
+    etype() { tools/type-keys.py "$tmp/mon-eject" "$1\\n"; }
+    ewait() { i=0; while [ $i -lt $1 ] && [ "$(grep -acE "$2" "$tmp/logeject")" -lt "${3:-1}" ]; do sleep 0.5; i=$((i + 1)); done; }
+    ewait 180 'mynos:/'; sleep 1
+    emon "drive_add 0 if=none,id=ejs,file=$tmp/ejstick.img,format=raw"
+    emon "device_add usb-storage,bus=ejx.0,port=1,drive=ejs,id=ejdev"
+    ewait 120 'fatfs-usb0 mounted at /mnt/usb0'; sleep 1
+    etype 'sleep 12 < /mnt/usb0/home/user/hello.txt &'; sleep 1
+    etype 'eject usb0; echo eject-busy-$?'; ewait 20 '^eject-busy-'
+    sleep 13
+    etype 'echo kept > /mnt/usb0/kept.txt; eject usb0; echo eject-done-$?'; ewait 40 '^eject-done-'
+    mcopy -n -o -i "$tmp/ejstick.img" ::/kept.txt "$tmp/ejkept" 2>/dev/null &&
+        echo "eject-host: $(tr -d '\r\n' < "$tmp/ejkept")" > "$tmp/ejhost"
+    sleep 5; etype 'eject; echo eject-list-$?'; ewait 20 '^eject-list-'
+    emon "device_del ejdev"; sleep 3
+    emon "drive_add 0 if=none,id=ejs2,file=$tmp/ejstick.img,format=raw"
+    emon "device_add usb-storage,bus=ejx.0,port=1,drive=ejs2,id=ejdev2"
+    ewait 120 'fatfs-usb[0-9] mounted at /mnt/usb' 2; sleep 1
+    etype 'cat /mnt/usb*/kept.txt; echo eject-again-$?'; ewait 20 '^eject-again-'
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-eject" >/dev/null || true
+    wait $qemu || true
+    cat "$tmp/logeject" "$tmp/ejhost" >> "$part" 2>/dev/null
+fi
+}
+
 sec_usbhub3() {
 # A USB 3 hub made of a script (fakedev.py hub3, on xHCI; mynos-e35k.2):
 # told its depth, a port's device enabled by a reset, an inactive link by
@@ -4291,7 +4328,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_eject; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
@@ -5604,6 +5641,16 @@ if [ -f system/usbd ] && grep -aq '^fakehub ' "$log"; then        # a hub's over
     if grep -aqE "^usbd: port [0-9.]+\.3: over-current again and again" "$log"
     then echo "ok    usbhub: a lasting over-current: the port off, tried every 30 s"
     else bad "usbhub: a lasting over-current: the port off, tried every 30 s"; fi
+fi
+if grep -aq '^eject-busy-' "$log"; then                           # a stick taken out safely (mynos-e35k.12)
+    of c
+    expect "usb0: busy: files are open there, by sh (pid "
+    expect "eject-busy-1"
+    expect "usb0 can be taken out"
+    expect "eject-done-0"
+    expect "eject-host: kept"                                     # all of it on the stick, still plugged in
+    expect "no drives to take out"                                # nor mounted again by itself
+    expect "eject-again-0"                                        # plugged in again
 fi
 if [ -f system/usbd ] && grep -aq '^fakehub3 ' "$log"; then       # a USB 3 hub (mynos-e35k.2)
     of c

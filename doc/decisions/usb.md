@@ -192,8 +192,13 @@ started from USB (its bootloader's `/chosen/bootloader/boot-mode`, 4 or
 5; `mynos_piDevices` bit 8) gets `/disk` from the drive even with a
 card in its slot: sdhcid serves the card as `sd1` then (the owner's
 choice, mynos-sf5h). Several drives at once, each as a folder of its
-own, and drives plugged in later, with a safe way to remove them:
-mynos-e35k.12. Sectors of 512 bytes only, for now.
+own, and drives plugged in later: a fatfs or an ext2fs for each
+(mynos-ewyy.3). Taken out safely (`eject`, mynos-e35k.12): who knows what is
+left to write is the file service, so it is asked, by fs/1's `finish`, which
+init uses at the power-off; it refuses while files are open, writes,
+unmounts, and has umsd let the drive go (block/1's `eject`). umsd then
+answers nothing for it until it is plugged in again, so that nobody mounts
+it meanwhile. No forcing: a stick can always be pulled. Sectors of 512 bytes only, for now.
 
 A drive that goes for a moment (a reset: a Pi 400's 5 V dips when a hub
 is plugged in elsewhere, and its reader drops off its USB 3 port) comes

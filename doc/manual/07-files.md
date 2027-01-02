@@ -392,6 +392,7 @@ file protocol can be mounted, while MyNOS runs:
 | `mount` | the table |
 | `mount [-r] SERVICE PATH` | the service's files at `PATH` (`-r`: read-only) |
 | `umount PATH` | no longer there |
+| `eject [DRIVE]` | a stick written, unmounted and let go, to be taken out |
 | `bind [-r] FROM TO` | `TO` shows what `FROM` is: a folder at another path |
 | `df [-h]` | each mounted service: size, used, free |
 | `ns` | this shell's namespace: its number and its table |
@@ -455,7 +456,11 @@ namespace's processes only (`doc/decisions/proc.md`).
 **Mounted while running.** A USB stick (or a second card) put in while
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
 `fatfs` of its own, which the disk's `fatfs` starts when it sees the
-drive; taken out, it is unmounted. Another machine's folder comes at
+drive; taken out, it is unmounted. Before you take it out, `eject usb0`
+(or the Eject button in Files): everything is written, the folder goes, and
+the drive is let go; it comes back when it is plugged in again. While a
+program has a file open there it is refused, and says which program.
+`eject` alone lists the drives. Another machine's folder comes at
 `/net/NAME` with `sshfs` (package `nettools`), and a shared folder of a
 NAS or of a Windows machine (SMB) with `smbfs`, which Files' Network
 place starts for you (10.9):
@@ -463,6 +468,8 @@ place starts for you (10.9):
 ```
   mynos:/home/user$ ls /mnt/usb0
   photos/
+  mynos:/home/user$ eject usb0
+  usb0 can be taken out
   mynos:/home/user$ sshfs alice@example.org:projects work &
   mynos:/home/user$ cat /net/work/notes.txt
   mynos:/home/user$ smbfs -l 192.168.1.100

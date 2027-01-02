@@ -33,6 +33,10 @@ type _ request =
           (umsd), an ATA disk's model (ata); [""] if it does not say. A
           driver from before this request refuses it (the imager,
           mynos-36y6.2, then names the device by its service) *)
+  | Eject : unit request
+      (** the drive let go, to be taken out: its cache written, its motor
+          stopped, no request answered until it is plugged in again (umsd);
+          its file service asks (fs/1's [Finish]). Others refuse it *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
