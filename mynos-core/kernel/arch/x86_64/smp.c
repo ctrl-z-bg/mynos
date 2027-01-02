@@ -151,6 +151,52 @@ static void flush_tlb(struct cpu * c)
   __asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) : : "memory");
 }
 
+/* DEBUG (mynos-1ryo, not to merge): how long the lock is held, by what
+   came in: 1 + a Linux call's number, 1000 + a native call's, 2000 + a
+   trap's vector, 0 an interrupt; every 10 s on the serial line, the 10
+   that held it longest in all, in thousands of cycles, and the waits
+   over 100 us by what the holder came in for */
+#define HOLD_KINDS 3000
+static uint64_t hold_t0[8], hold_tot[HOLD_KINDS], hold_max[HOLD_KINDS], hold_last, lw_tot[HOLD_KINDS], wait_all;
+static uint32_t hold_n[HOLD_KINDS], lw_n[HOLD_KINDS];
+static volatile uint32_t big_owner;
+uint32_t hold_what[8];
+static void hold_report(uint64_t now)
+{
+  int k, j, best;
+  uint64_t all = 0;
+  for (k = 0; k < HOLD_KINDS; k++) all += hold_tot[k];
+  printk("hold: all "); print_ulong((ulong32_t)(all / 1000));
+  printk(" waits "); print_ulong((ulong32_t)(wait_all / 1000)); printk("\n");
+  for (j = 0; j < 10; j++) {
+    best = -1;
+    for (k = 0; k < HOLD_KINDS; k++) if (hold_tot[k] && (best < 0 || hold_tot[k] > hold_tot[best])) best = k;
+    if (best < 0) break;
+    printk("hold: "); print_ulong(best); printk(" n "); print_ulong(hold_n[best]);
+    printk(" kc "); print_ulong((ulong32_t)(hold_tot[best] / 1000));
+    printk(" max "); print_ulong((ulong32_t)(hold_max[best] / 1000)); printk("\n");
+    hold_tot[best] = 0;
+  }
+  for (j = 0; j < 8; j++) {
+    best = -1;
+    for (k = 0; k < HOLD_KINDS; k++) if (hold_max[k] && (best < 0 || hold_max[k] > hold_max[best])) best = k;
+    if (best < 0) break;
+    printk("holdmax: "); print_ulong(best); printk(" max "); print_ulong((ulong32_t)(hold_max[best] / 1000)); printk("\n");
+    hold_max[best] = 0;
+  }
+  for (j = 0; j < 6; j++) {
+    best = -1;
+    for (k = 0; k < HOLD_KINDS; k++) if (lw_tot[k] && (best < 0 || lw_tot[k] > lw_tot[best])) best = k;
+    if (best < 0) break;
+    printk("longwait: holder "); print_ulong(best); printk(" n "); print_ulong(lw_n[best]);
+    printk(" kc "); print_ulong((ulong32_t)(lw_tot[best] / 1000)); printk("\n");
+    lw_tot[best] = 0;
+  }
+  for (k = 0; k < HOLD_KINDS; k++) hold_tot[k] = hold_max[k] = lw_tot[k] = 0, hold_n[k] = lw_n[k] = 0;
+  wait_all = 0;
+  hold_last = now;
+}
+
 void kernel_enter(void)
 {
   struct cpu * c = arch_cpu();
@@ -158,7 +204,8 @@ void kernel_enter(void)
     struct kstat_cpu * k = &kstat.cpu[c->id];
     k->lock_enter++;
     if (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE)) {
-      uint64_t t0 = kstat_now();
+      uint64_t t0 = kstat_now(), dt;
+      uint32_t holder = hold_what[big_owner & 7];
       k->lock_wait++;
       do
         while (big_lock) {
@@ -166,15 +213,32 @@ void kernel_enter(void)
           __asm__ volatile ("pause");
         }
       while (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE));
-      k->lock_cycles += kstat_now() - t0;
+      dt = kstat_now() - t0;
+      k->lock_cycles += dt;
+      wait_all += dt;
+      if (dt > 300000) {   /* 100 us at 3 GHz */
+        if (holder >= HOLD_KINDS) holder = HOLD_KINDS - 1;
+        lw_n[holder]++; lw_tot[holder] += dt;
+      }
     }
     if (c->flush) flush_tlb(c);
+    big_owner = c->id;
+    hold_t0[c->id & 7] = kstat_now();
+    hold_what[c->id & 7] = 0;
   }
 }
 
 void kernel_exit(void)
 {
   struct cpu * c = arch_cpu();
+  if (c->depth == 1) {
+    uint64_t now = kstat_now(), h = now - hold_t0[c->id & 7];
+    uint32_t w = hold_what[c->id & 7];
+    if (w >= HOLD_KINDS) w = HOLD_KINDS - 1;
+    hold_tot[w] += h; hold_n[w]++;
+    if (h > hold_max[w]) hold_max[w] = h;
+    if (c->id == 0 && now - hold_last > 10ULL * 1000000 * 3000) hold_report(now);
+  }
   if (--c->depth == 0) __atomic_store_n(&big_lock, 0, __ATOMIC_RELEASE);
 }
 
