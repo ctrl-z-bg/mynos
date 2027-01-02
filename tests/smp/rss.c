@@ -117,7 +117,9 @@ int main(void)
   stop = 0;
   pthread_create(&t, NULL, asker, NULL);
   usleep(20000);
-  beside = calls(20000);
+  /* (the least of five: a host with other work takes a virtual processor away
+     now and then, with the kernel's lock; what the kernel costs is in all) */
+  for (beside = calls(20000), i = 0; i < 4; i++) { double b = calls(20000); if (b < beside) beside = b; }
   stop = 1;
   pthread_join(t, NULL);
   printf("rss: 20000 calls %.1f ms alone, %.1f ms beside a thread asking\n", alone * 1e3, beside * 1e3);
