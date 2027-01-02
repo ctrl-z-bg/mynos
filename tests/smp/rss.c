@@ -123,7 +123,13 @@ int main(void)
   stop = 1;
   pthread_join(t, NULL);
   printf("rss: 20000 calls %.1f ms alone, %.1f ms beside a thread asking\n", alone * 1e3, beside * 1e3);
+  /* (AArch64: 200, as it is emulated in the suite, where each call takes 12
+     times as long; the fault this looks for was 3900 us on a Pi 4) */
+#ifdef __aarch64__
+  check("others' calls beside a thread calling procstat: 200 us more at most", (beside - alone) / 20000 < 200e-6);
+#else
   check("others' calls beside a thread calling procstat: 20 us more at most", (beside - alone) / 20000 < 20e-6);
+#endif
   munmap(space, SPACE);
   check("unmapped: those pages gone", near(rss(), r0));
 
