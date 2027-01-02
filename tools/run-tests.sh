@@ -617,6 +617,14 @@ if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" != i386 ]; then
         -- -display none -serial null -serial "file:$tmp/logts" || true
     cat "$tmp/logts" >> "$part"
 fi
+# getrusage(RUSAGE_THREAD) in a large address space: its cost, what it
+# costs the others' calls, the thread's own time (mynos-5xe5: Wine asks
+# at each sched_yield)
+if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rusage \
+        -- -display none -serial null -serial "file:$tmp/logru" || true
+    cat "$tmp/logru" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -4499,6 +4507,7 @@ if [ -f tests/smp/heap ]; then
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
+    [ "${ARCH:-i386}" != x86_64 ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi

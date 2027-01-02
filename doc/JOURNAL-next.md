@@ -7894,3 +7894,12 @@ first trial what C6 gives: one setting at a time.
 **Trap.** `/proc/stat` showed every idle processor 20% busy: the kernel's counters gave the TSC since power-on as the time passed, 20 s of
 firmware and GRUB with it. Now since the kernel's start.
 **To try the C6 path in QEMU:** `-cpu host,migratable=no,+monitor -overcommit cpu-pm=on` (without it the guest has no MWAIT).
+
+## 2027-01-02 — Direct3D under Wine at 0-1 frames a second with CSMT: getrusage walked every page table under the big lock (mynos-5xe5)
+
+**Symptom.** Wine 11.0nb4, tests/gl.c, Direct3D 9 with wined3d's command stream thread (CSMT) on: 0-1 frames a second at 4 processors, 18-20 at one; with CSMT off, 30-81 (by the machine). On a bare TravelMate too: not KVM.
+**Diagnosis.** No fix to sched_yield helped (branch `yield`: a yield without the big lock, no taking another processor's woken thread), nor a ticket lock. A sampler of the timer's ticks (branch `prof`, DEBUG, not merged: which thread of a process ran, where), its addresses matched to Wine's, Mesa's and libc's symbols: 90% of the program's thread was on the return from native call 38, procstat. Wine's NtYieldExecution asks getrusage(RUSAGE_THREAD) before and after each sched_yield; libmynos answered every getrusage with procstat, whose count of the pages in memory walks all the process's page tables, under the big lock: about 2 ms in Wine's address space. wined3d's thread yields in a loop waiting for its command thread, so the lock was taken most of the time, and the command thread waited for it at each page fault and call.
+**Fix.** getrusage(RUSAGE_THREAD): the thread's own time from native 41, nothing else. tests/smp/rusage (lane a): 2000 asks 14 ms, 4266 ms with 2048 page tables before, 1-2 ms now; another thread's 20000 calls beside them 66 s before, 14-19 ms now; a sleeping thread's "own" time was the process's.
+**Measured.** The local PC, QEMU KVM 4 processors, CSMT on: 1 frame a second before, 24 after (the PC loaded by others' QEMUs: OpenGL 44-48 in the same run, 58 unloaded); CSMT off on the same build 30-31. CSMT stays off in the package: nothing to gain in this test (softpipe draws in one thread either way).
+**Left.** procstat itself (RUSAGE_SELF, ps, sysinfo, the OOM killer) still walks the page tables under the lock: mynos-1ryo.
+**Lesson.** A profile before the fixes: three sched_yield fixes went to a cause that one sample of where the thread was would have named.
