@@ -6251,3 +6251,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   owner's choice. Lane c: `sec_hwsupport` plugs devices in and out with the window open. Seen on i386 in QEMU only.
 - **2027-01-02** — fatfs (mynos-69f2): new files' entries and the FAT written together once a second, new data in a free piece of the disk: on a USB
   stick a small file made in 15 ms, not 60. A closed file is on the disk within 1.25 s; an fsync, a removal or a rename writes at once.
+- **2027-01-02** — nettools 1.25 (mynos-packages b203a1d; mynos-2sfy) and sysmonitor 1.5 (cce6d44; mynos-hb75) published, MyNOS 2.1's index
+  only, on Cesare's yes. Checked online: the index's versions and the archives' hashes; `pkg upgrade` from the web not tried.
