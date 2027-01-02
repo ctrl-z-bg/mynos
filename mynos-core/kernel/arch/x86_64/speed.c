@@ -19,7 +19,7 @@
  * Linux's balance_performance) took processor 0 of the ASUS TUF Dash F15
  * (i7-12650H) from 4.6 GHz, as its firmware left it, to 3.8.
  *
- * Each says its true clock as it starts, working for 10 ms: APERF counts
+ * Each says its true clock as it starts, working for 2 ms: APERF counts
  * at the clock it has, MPERF at the TSC's. "nohwp" on the kernel's line:
  * measured, left as it is.
  *
@@ -75,13 +75,13 @@ static void busy(int ms)
   while (clock_tsc() < end) ;
 }
 
-/* its clock in MHz, working for 10 ms (APERF, MPERF there, the TSC's speed known) */
+/* its clock in MHz, working for 2 ms (APERF, MPERF there, the TSC's speed known) */
 static uint32_t measure(void)
 {
   uint64_t a, m;
   unsigned long flags = arch_irq_save();
   a = rdmsr(APERF); m = rdmsr(MPERF);
-  busy(10);
+  busy(2);
   a = rdmsr(APERF) - a; m = rdmsr(MPERF) - m;
   arch_irq_restore(flags);
   return m ? (uint32_t)(a * (clock_tsc_hz / 1000000) / m) : 0;
@@ -117,7 +117,7 @@ void x86_speed_init(int n)
   speed[n].levels = caps & 0xFF;
   range = (caps >> 24 & 0xFF) | (caps & 0xFF) << 8;
   wrmsr(HWP_REQUEST, range);
-  if (can) { busy(20); speed[n].full = measure(); }
+  if (can) { busy(5); speed[n].full = measure(); }
 }
 
 void x86_speed_say(int n)
