@@ -110,6 +110,26 @@ counters (branch holds, not to merge), where each hop's time goes: under
 the lock, waiting for it, outside it. That says how much each step below
 can give, before it is built: no promises from the table above.
 
+First figures (2027-01-02, next e8ea13df, this PC: i5-8300H, 4 cores and
+8 threads, KVM, 4 processors, other sessions' QEMUs running; two runs,
+thousands of round trips a second in all, the second run's):
+
+| way | 1 pair | 2 | 4 | 8 | big-lock waits per round trip, 4 pairs |
+|---|---:|---:|---:|---:|---|
+| sync | 237 | 248 | 235 | 239 | 4.6 of 5 entries, 11 us |
+| short | 242 | 248 | 242 | 220 | 4.3 of 5, 11 us |
+| mapped | 95 | 89 | 126 | 129 | 5.4 of 7, 20 us |
+| conn | 60 | 81 | 95 | 94 | 7.3 of 9, 28 us |
+
+Four pairs on four processors do what one does: at 4 pairs nearly every
+entry into the kernel finds the lock taken, and of each round trip's
+~17 us of processor time about 11 are spent waiting for it (sync). The
+first run gave the same shape (sync 215, 224, 201, 189) but mapped and
+conn at one pair 158 and 117: this PC's other load moves those. Eight
+processors on this 4-core PC are not a measure (a vCPU holding the lock
+descheduled by the host: one pair at 97). Clean figures at 4, 8 and 16
+processors on aleforce2 when it is back.
+
 ## The design
 
 ### Principles
