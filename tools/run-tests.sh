@@ -4526,20 +4526,24 @@ expect "Hello from OCaml on MyNOS!"
 # its failures were reported as skipped)
 of c
 if [ -f systems/mynox/ramdisk.dsk ]; then
+    # (an answer may have the next line's first keys before it, echoed as they
+    # are typed: anywhere in a line, but not as the command itself, which has
+    # a $ or a quote there: mynos-lp2c)
+    answered() { if grep -a "^mynox-log: " "$log" | grep -aqF -- "$1"; then echo "ok    mynox-log: $1"; else bad "mynox-log: $1"; fi; }
     expect "mynox-log: init: started /bin/sh -l"
-    expect "mynox-log: mynox-ok-/home/user"
-    expect "mynox-log: mynox-sum-5050"
-    expect "mynox-log: MYNOX-DISK"
-    expect "mynox-log: mynox-script-123"
+    answered "mynox-ok-/home/user"
+    answered "mynox-sum-5050"
+    answered "MYNOX-DISK"
+    answered "mynox-script-123"
     # (vi's screen may end where the next line's output begins: anywhere in the line)
     if grep -aq "mynox-vi-aYc" "$log"; then echo "ok    mynox-log: mynox-vi-aYc"; else bad "mynox-log: mynox-vi-aYc"; fi
-    expect "mynox-log: mynox-vi-none-0"
-    expect "mynox-log: MYNOX-KB"
-    expect "mynox-log: mynox-ping-0 2"
-    expect "mynox-log: mynox-etc-user-1"
-    expect "mynox-log: mynox-keygen-0"
-    expect "mynox-log: mynox-proc-1-1-1-/usr/bin/readlink"    # /proc: pidof, ps's args, exe (mynos-7wqy.9)
-    expect "mynox-log: mynox-if-10.0.2.15-1-1-1"              # ifconfig, route -n, /proc/net/dev, setting refused (mynos-7wqy.16)
+    answered "mynox-vi-none-0"
+    answered "MYNOX-KB"
+    answered "mynox-ping-0 2"
+    answered "mynox-etc-user-1"
+    answered "mynox-keygen-0"
+    answered "mynox-proc-1-1-1-/usr/bin/readlink"    # /proc: pidof, ps's args, exe (mynos-7wqy.9)
+    answered "mynox-if-10.0.2.15-1-1-1"              # ifconfig, route -n, /proc/net/dev, setting refused (mynos-7wqy.16)
     if [ -x build/mynox-tools/usr/bin/git ] && command -v mke2fs >/dev/null 2>&1; then
         expect "mynox-ext2: mx2-fs-/etc/passwd-2-hi-755-2"        # ext2: links, a mode, names by case
         expect "mynox-ext2: mx2-git-1-0"                         # git there
