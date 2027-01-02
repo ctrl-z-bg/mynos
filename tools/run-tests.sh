@@ -548,6 +548,13 @@ if [ -f services/ext4/ext4fs.byte ] && [ -f tests/ext2/ops.byte ]; then
 fi
 }
 
+sec_zone() {
+# the machine's time zone (mynos-fskb), in a whole system started just before summer time
+if [ -f tests/zone/check.byte ] && [ -f system/ramdisk.dsk ]; then
+    LIMIT=$((240 * slow)) tests/zone/run.sh >> "$part" 2>&1 || true
+fi
+}
+
 sec_ext2() {
 # ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
 # MyNOS and compared with the folder; disks to refuse, a USB stick, images
@@ -4450,7 +4457,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_ntfs; timed sec_ext4; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_ntfs; timed sec_ext4; timed sec_zone; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
@@ -4709,6 +4716,13 @@ if [ -f services/ntfs/ntfsfs.byte ]; then                         # (mynos-e35k.
     done
     for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
         expect "ntfs: stick: $i: ok"
+    done
+fi
+if [ -f tests/zone/check.byte ]; then                              # (mynos-fskb)
+    of k
+    for i in "UTC until one is set" "a zone that is not there" "Rome, in winter" "the C library follows /etc/localtime" "and TZ" \
+             "touch and ls" "date -u" "summer time begins by itself" "an hour that is not there"; do
+        expect "zone: $i: ok"
     done
 fi
 if [ -f services/ext4/ext4fs.byte ]; then                         # (mynos-e35k.14)

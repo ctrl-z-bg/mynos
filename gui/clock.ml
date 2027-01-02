@@ -1,5 +1,12 @@
 (* A clock: its hands drawn with Gfx.line, every second. *)
 
+(* the machine's time zone, read again each half minute *)
+let zone =
+  let kept = ref (neg_infinity, Zone.utc) in
+  fun () ->
+    if Mynos.uptime () -. fst !kept >= 30. then kept := (Mynos.uptime (), Zone.current ());
+    snd !kept
+
 let () =
   let size = 220 in
   Gui.run ~title:"Clock" ~tick:1.0 ~direct:true size (size + 30) () (fun ui () ->
@@ -20,8 +27,7 @@ let () =
         Gfx.line g x0 y0 x1 y1 (if i mod 5 = 0 then 0x1A2228 else 0x9AA5AF)
       done;
       let now = Mynos.time () in
-      let secs = int_of_float (Float.rem now 86400.) in   (* now: beyond 31-bit ints *)
-      let h = secs / 3600 and m = secs / 60 mod 60 and s = secs mod 60 in
+      let { Zone.hour = h; minute = m; second = s; zone; _ } = Zone.moment (zone ()) now in
       let hand frac len colour width =
         let a = frac *. 2. *. Float.pi in
         let x = cx + int_of_float (float len *. sin a)
@@ -34,5 +40,5 @@ let () =
       hand ((float m +. float s /. 60.) /. 60.) (r * 8 / 10) 0x1A2228 2;
       hand (float s /. 60.) (r * 9 / 10) 0xD9534F 0;
       Gfx.fill g (cx - 3) (cy - 3) 6 6 0xD9534F;
-      let label = Printf.sprintf "%02d:%02d:%02d UTC" h m s in
+      let label = Printf.sprintf "%02d:%02d:%02d %s" h m s zone in
       Gui.label ~bold:true ui ((size - Gfx.cells label * 8) / 2) (size + 4) label)

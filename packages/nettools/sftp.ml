@@ -116,7 +116,7 @@ let file_attrs ?(follow = true) path =
 
 let longname n a =
   let kind k = match a.perm with Some p -> p land 0o170000 = k | None -> false in
-  let tm = Unix.gmtime (Option.value a.mtime ~default:0.) in
+  let tm = Unix.localtime (Option.value a.mtime ~default:0.) in
   let months = [| "Jan"; "Feb"; "Mar"; "Apr"; "May"; "Jun"; "Jul"; "Aug"; "Sep"; "Oct"; "Nov"; "Dec" |] in
   Printf.sprintf "%s    1 mynos    mynos  %8d %s %2d %02d:%02d %s"
     (if kind 0o40000 then "drwxr-xr-x" else if kind 0o120000 then "lrwxrwxrwx" else "-rw-r--r--") (Option.value a.size ~default:0)

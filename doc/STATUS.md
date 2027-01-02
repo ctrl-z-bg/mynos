@@ -6203,6 +6203,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and SDL 3 ask for it. Tests: tests/viewer ("hold: ..."), lane c; not tried on a real board yet. xserver revision 3 not published.
 - **2027-01-01** — mesa 26.3.3-3 published for MyNOS 2.1 (mynos-packages 7bfcf2e): on Intel buffers up to 64 MB, as Wine's Direct3D
   takes them (mynos-rozu). `ports/mesa/build.sh` unpacks a source again when its patch changed.
+- **2027-01-02** — The time zone (mynos-fskb, `doc/decisions/time-zone.md`): `date zone Europe/Rome`, or Settings' Time zone; the bar, the
+  Clock, `date`, `ls -l`, `touch -d` and ported programs (`/etc/localtime`) show local time, summer time by itself. The system's clock
+  stays UTC. All 598 zones are on the RAM disk (`/share/zoneinfo`). Lane k: `sec_zone`. FAT's dates and web pages' `Intl` are still UTC.
 - **2027-01-02** — x86-64 (mynos-sx86): the processors' full speed (HWP) and deep sleep (C6) for the idle ones, which leaves the turbo to those
   that work: on the ASUS TUF Dash F15 `bench cpu` 791 -> 1016. `nohwp`, `nodeep` on the kernel's line. `/proc/stat`'s idle time counted
   from the kernel's start.

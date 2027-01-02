@@ -509,7 +509,7 @@ status 7
 
 **Type** Program (`/bin/clock.byte`), graphical.
 
-**Description** A round clock with the time in UTC, redrawn every
+**Description** A round clock with the time in the machine's time zone, redrawn every
 second. In the graphical session only.
 
 **See also** GUI; chapter 10, 10.7.
@@ -536,14 +536,18 @@ all that is in it; a symbolic link inside is copied as a link.
 
 ### DATE
 
-**Purpose** Prints the time, and says whether it is the network's.
+**Purpose** Prints the time, says whether it is the network's, and sets the time zone.
 
-**Syntax** `date [status|sync]`
+**Syntax** `date [-u|status|sync|zone [NAME]]`
 
 **Type** Built in.
 
-**Description** Without arguments, the day and the time, UTC (MyNOS has no
-time zones yet). `status` says which time server last set the clock or
+**Description** Without arguments, the day and the time in the machine's time
+zone; with `-u`, UTC. `zone` prints the time zone's name, and `zone NAME` sets
+another, for the whole machine (an administrator): a name of
+`/share/zoneinfo`, such as `Europe/Rome`. Summer time is then followed by
+itself. It is kept in `/etc/localtime` and `/etc/timezone`, as on Linux; for
+one program, `TZ=America/New_York PROGRAM`. `status` says which time server last set the clock or
 found it right, how long ago, and how far off the clock was; `sync` asks
 the servers now. `timed` (appendix E.4) asks them by itself when the
 network is up, then each hour: three of pool.ntp.org's, or those of
@@ -553,8 +557,9 @@ word `off` there, and it asks nobody.
 **Examples**
 
 ```
+mynos:/home/user$ date zone Europe/Rome
 mynos:/home/user$ date
-Mon 2026-12-07 14:20:31 UTC
+Mon 2026-12-07 15:20:31 CET
 mynos:/home/user$ date status
 by 1.pool.ntp.org, 312 s ago: the clock was 4860.217 s behind, and was set
 ```
@@ -1136,7 +1141,7 @@ default), sorted, directories followed by `/`; names starting with `.`
 are not shown. A file is listed by its name. With `-l`, each line has
 the kind (`d` a directory, `l` a symbolic link, `p` a pipe) and the
 permissions, how many names it has, the size (in bytes below 10,000, else in
-KB, `397K`) or `dir`, the date of the last change (UTC; `-` where none is
+KB, `397K`) or `dir`, the date of the last change (in the machine's time zone; `-` where none is
 kept), the name, and after `->` what a link says.
 On the terminal the names are coloured, as Linux's `ls` does:
 directories blue, programs green, links cyan. Into a file, a pipe or `$(...)`, they
@@ -1701,7 +1706,7 @@ after `-d` seconds if given; with `-c`, on the clipboard instead, to paste
 1024x768). While it reads, the top bar says SHARED. Outside the
 graphical session it says so and ends with status 1. In the graphical
 session the Print Screen key does the same, into
-`/home/user/screenshot-YYYYMMDD-HHMMSS.png` (the time in UTC).
+`/home/user/screenshot-YYYYMMDD-HHMMSS.png` (the time in the machine's time zone).
 
 **Example**
 
@@ -1966,6 +1971,21 @@ it. **See also** EDIT, FILES; chapter 10, 10.9.
 
 ---
 
+### TIMEZONE
+
+**Purpose** The machine's time zone, chosen in a window.
+
+**Syntax** `timezone`
+
+**Type** Program (`/bin/timezone.byte`), graphical; Settings' **Time zone**.
+
+**Description** The time there now, and all the zones: type some of a name
+to find it, click it to set it (an administrator). As `date zone NAME`.
+
+**See also** DATE; chapter 10, 10.7.
+
+---
+
 ### TOUCH
 
 **Purpose** Creates empty files, or changes files' dates.
@@ -1976,7 +1996,7 @@ it. **See also** EDIT, FILES; chapter 10, 10.9.
 
 **Description** Creates each file if it does not exist; one that exists
 gets the date of now. With `-d` the date given: `YYYY-MM-DD`, `YYYY-MM-DD
-HH:MM[:SS]` (UTC) or `@SECONDS` since 1970.
+HH:MM[:SS]` (in the machine's time zone) or `@SECONDS` since 1970.
 
 ---
 

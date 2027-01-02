@@ -184,6 +184,7 @@ make -C services/virtio
 make -C tests/storage
 make -C tests/fat
 make -C tests/ext2
+make -C tests/zone
 make -C tests/emu
 make -C services/net
 make -C httpd

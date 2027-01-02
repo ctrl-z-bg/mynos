@@ -263,3 +263,4 @@ tests/uvd/uvd-sim
 tests/gpud3d/r3d-sim
 tests/hwsupport/table.ml
 tests/hwsupport/result.txt
+/system/zoneinfo/

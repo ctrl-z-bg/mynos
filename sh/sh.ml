@@ -360,6 +360,7 @@ let ls ?(colour = false) out args =
   let all = List.exists (fun o -> String.contains o 'a') opts in
   let paths = if paths = [] then [ "." ] else paths in
   let status = ref 0 in
+  let zone = lazy (Zone.current ()) in
   let lstat p = try Some (Unix.lstat p) with Unix.Unix_error _ -> None in
   let show dir f =
     let p = if dir = "" then f else Filename.concat dir f in
@@ -382,8 +383,7 @@ let ls ?(colour = false) out args =
         let bits = String.init 9 (fun i -> if s.Unix.st_perm land (0o400 lsr i) <> 0 then "rwxrwxrwx".[i] else '-') in
         let date =
           if s.Unix.st_mtime <= 0. then "-"        (* (a service that keeps none) *)
-          else let t = Unix.gmtime s.Unix.st_mtime in
-            Printf.sprintf "%04d-%02d-%02d %02d:%02d" (t.Unix.tm_year + 1900) (t.Unix.tm_mon + 1) t.Unix.tm_mday t.Unix.tm_hour t.Unix.tm_min in
+          else Zone.to_minute (Lazy.force zone) s.Unix.st_mtime in
         let kind_letter = match kind with Unix.S_DIR -> 'd' | Unix.S_LNK -> 'l' | Unix.S_FIFO -> 'p' | Unix.S_CHR -> 'c' | _ -> '-' in
         Printf.fprintf out "%c%s %2d %7s %16s  %s%s\n" kind_letter bits s.Unix.st_nlink
           (if d then "dir" else human s.Unix.st_size) date name
@@ -437,18 +437,11 @@ let inside dst src =
   let s = real src and d = real (if Sys.file_exists dst then dst else Filename.dirname dst) in
   d = s || String.starts_with ~prefix:(if s = "/" then s else s ^ "/") d
 
-(* touch's -d: YYYY-MM-DD [HH:MM[:SS]], UTC, or @SECONDS *)
+(* touch's -d: YYYY-MM-DD [HH:MM[:SS]], in our time zone, or @SECONDS *)
 let date_of text =
   let whole y m d hh mm ss =
     if m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 60 then None
-    else begin
-      let y = if m <= 2 then y - 1 else y in
-      let era = y / 400 in
-      let yoe = y - era * 400 in
-      let doy = (153 * (if m > 2 then m - 3 else m + 9) + 2) / 5 + d - 1 in
-      let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 in
-      Some (float days *. 86400. +. float (hh * 3600 + mm * 60 + ss))
-    end in
+    else Some (Zone.seconds (Zone.current ()) y m d hh mm ss) in
   let scan fmt f = try Some (Scanf.sscanf text fmt f) with Scanf.Scan_failure _ | Failure _ | End_of_file -> None in
   let first l = List.fold_left (fun r f -> match r with Some _ -> r | None -> f ()) None l in
   Option.join (first [
@@ -466,7 +459,7 @@ let help out =
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
      kill [-INT|-KILL|-STOP|-CONT] PID|%JOB|SERVICE;\n\
      service [start|stop|restart NAME...]: the services, init's and packages';\n\
-     date [status|sync]: the time (UTC), and the network's (timed);\n\
+     date [-u|status|sync|zone [NAME]]: the time (-u: UTC), the network's (timed), the time zone;\n\
      network: ifconfig, ping HOST [COUNT], host NAME;\n\
      wifi [scan|connect NAME [PASSPHRASE]|disconnect|on|off]: a Pi's Wi-Fi.\n\
      Programs: edit FILE, ocamlc, kilo, hello, ocaml (the OCaml toplevel),\n\
@@ -922,22 +915,18 @@ let rec builtin name args (io : Script.io) out =
                (if code = -4 then "not allowed (init, or a driver)"
                 else if code = -3 then "no such process" else Mynos.error_name code);
              ok := 1) pids
-   | "date", [] ->
-     let t = Mynos.time () in
-     let days = int_of_float (t /. 86400.) in
-     let s = int_of_float (t -. float days *. 86400.) in
-     (* the civil date of a day since 1970 (proleptic Gregorian) *)
-     let z = days + 719468 in
-     let era = z / 146097 in
-     let doe = z - era * 146097 in
-     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 in
-     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100) in
-     let mp = (5 * doy + 2) / 153 in
-     let m = if mp < 10 then mp + 3 else mp - 9 in
-     Printf.fprintf out "%s %04d-%02d-%02d %02d:%02d:%02d UTC\n"
-       [| "Thu"; "Fri"; "Sat"; "Sun"; "Mon"; "Tue"; "Wed" |].(days mod 7)
-       (yoe + era * 400 + (if m <= 2 then 1 else 0)) m (doy - (153 * mp + 2) / 5 + 1)
-       (s / 3600) (s / 60 mod 60) (s mod 60)
+   | "date", (([] | [ "-u" ]) as how) ->
+     let m = Zone.moment (if how = [] then Zone.current () else Zone.utc) (Mynos.time ()) in
+     Printf.fprintf out "%s %04d-%02d-%02d %02d:%02d:%02d %s\n"
+       [| "Sun"; "Mon"; "Tue"; "Wed"; "Thu"; "Fri"; "Sat" |].(m.Zone.weekday)
+       m.year m.month m.day m.hour m.minute m.second m.zone
+   | "date", [ "zone" ] -> Printf.fprintf out "%s\n" (Zone.name ())
+   | "date", [ "zone"; name ] ->
+     (match Timed.set_zone name with
+      | () -> ()
+      | exception (Ipc.Remote_error (_, m)) -> error "date: %s: %s" name m; ok := 1
+      | exception (Mynos.Error (_, code)) ->
+        error "date: timed does not answer (%s)" (Mynos.error_name code); ok := 1)
    | "date", [ ("status" | "sync") as what ] ->
      (match if what = "sync" then Timed.sync () else Timed.status () with
       | s ->
@@ -950,7 +939,7 @@ let rec builtin name args (io : Script.io) out =
       | exception (Ipc.Remote_error (_, m)) -> error "date: %s" m; ok := 1
       | exception (Mynos.Error (_, code)) ->
         error "date: timed does not answer (%s)" (Mynos.error_name code); ok := 1)
-   | "date", _ -> fail "usage: date [status|sync]"
+   | "date", _ -> fail "usage: date [-u | status | sync | zone [NAME]]"
    | "service", ([] | [ "list" ]) ->
      (* what init supervises, and what starts at boot (Supervisor;
         doc/decisions/service-management.md) *)

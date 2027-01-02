@@ -196,16 +196,48 @@ let keep () =
     end in
   go 8.
 
+(* {1 The time zone} (doc/decisions/time-zone.md): /etc/localtime, as on Linux.
+   Looked at again each half minute (somebody may have written it), at once while
+   there is none: the disk with /etc may come after us *)
+
+let zone_file = "/etc/localtime" and name_file = "/etc/timezone"
+let zone_lock = Mutex.create ()
+let kept = ref None
+
+let zone () = Mutex.protect zone_lock (fun () ->
+    let name, z = match !kept with
+      | Some (t, name, z) when Mynos.uptime () -. t < 30. -> name, z
+      | _ ->
+        let z = match In_channel.with_open_bin zone_file In_channel.input_all with
+          | s -> (match Zone.parse s with z -> Some (Zone.name (), z) | exception Failure _ -> None)
+          | exception Sys_error _ -> None in
+        kept := Option.map (fun (name, z) -> (Mynos.uptime (), name, z)) z;
+        Option.value z ~default:("UTC", Zone.utc) in
+    let m = Zone.moment z (Mynos.time ()) in
+    { Timed.name; short = m.Zone.zone; ahead = m.Zone.offset })
+
+let set_zone caller name =
+  if Ipc.bridged caller || not (Identity.admin (Identity.of_pid caller.Ipc.pid)) then
+    failwith "denied: the time zone is the machine's: an administrator's to set";
+  let s = Zone.load name in
+  Mutex.protect zone_lock (fun () ->
+      kept := None;
+      Save.text zone_file s;
+      Save.text name_file (name ^ "\n"));
+  log "the time zone is %s" name
+
 let () =
   Random.self_init ();
   if Machine.name () = "aarch64" then
     ignore (Thread.create (fun () -> try from_rtc () with e -> log "%s" (message e)) ());
   ignore (Thread.create (fun () ->
       try keep () with e -> log "%s" (message e)) ());
-  Timed.serve { Timed.handle = fun (type a) _ (r : a Timed.request) : a ->
+  Timed.serve { Timed.handle = fun (type a) caller (r : a Timed.request) : a ->
       match r with
       | Timed.Status -> status ()
       | Timed.Sync ->
         Mutex.protect lock (fun () ->
             if Mynos.uptime () -. !last_round > 15. then ignore (round ()));
-        status () }
+        status ()
+      | Timed.Zone -> zone ()
+      | Timed.Set_zone name -> (try set_zone caller name with Sys_error m -> failwith m) }

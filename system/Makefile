@@ -106,7 +106,7 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 
 BIN = ocamlrun kilo ../services/users/login ../services/users/su ../services/users/sudo ../services/users/user.byte ../init/shutdown.byte ../init/reboot ../init/probation.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
-	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
+	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/timezone.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte ../gui/turnoff.byte \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
 	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../mounts/eject ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte ../hwsupport/hwsupport.byte ../hwsupport/hardware.byte \
@@ -131,7 +131,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \
 	../mynos-lib/ocaml/gfx.cmi ../mynos-lib/ocaml/display.cmi ../mynos-lib/ocaml/gui.cmi \
 	../mynos-lib/ocaml/sound.cmi ../mynos-lib/ocaml/media.cmi ../mynos-lib/ocaml/machine.cmi ../mynos-lib/ocaml/cpus.cmi ../mynos-lib/ocaml/thread_info.cmi ../mynos-lib/ocaml/jobs.cmi ../mynos-lib/ocaml/images.cmi ../mynos-lib/ocaml/picture.cmi ../mynos-lib/ocaml/js.cmi ../mynos-lib/ocaml/textarea.cmi ../mynos-lib/ocaml/clipboard.cmi ../mynos-lib/ocaml/pager.cmi \
-	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/svclog.cmi ../mynos-lib/ocaml/timed.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
+	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/svclog.cmi ../mynos-lib/ocaml/timed.cmi ../mynos-lib/ocaml/zone.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
 	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi ../mynos-lib/ocaml/uifont.cmi ../mynos-lib/ocaml/netbrowse.cmi ../mynos-lib/ocaml/guiscale.cmi
 
 SHARE = ../gui/tour.txt ../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm ../httpd/screen.html \
@@ -162,7 +162,13 @@ FILES = $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS) $(NATIVE_LIB)
 
 # (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1; each file in
 # its folder the same way: mynos-ewyy.9)
-ramdisk.dsk: $(FILES) fstab profiles/task profiles/task-offline
+# the time zones, compiled: /share/zoneinfo (doc/decisions/time-zone.md)
+zoneinfo: ../third_party/tzdata/tzdata.zi
+	rm -rf $@
+	zic -b slim -d $@ $<
+	touch $@
+
+ramdisk.dsk: $(FILES) zoneinfo fstab profiles/task profiles/task-offline
 	../services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
@@ -171,7 +177,8 @@ ramdisk.dsk: $(FILES) fstab profiles/task profiles/task-offline
 	  $(foreach f,$(NATIVE_LIB),lib/ocaml-native/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(SHARE),share/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(FONTS),share/fonts/$(notdir $(f))=$(f)) \
-	  etc/fstab=fstab etc/profiles/task=profiles/task etc/profiles/task-offline=profiles/task-offline >/dev/null
+	  etc/fstab=fstab etc/profiles/task=profiles/task etc/profiles/task-offline=profiles/task-offline \
+	  $$(find zoneinfo -type f | LC_ALL=C sort | sed 's,.*,share/&=&,') >/dev/null
 
 # the disk of the demo, mounted at /mnt/disk0 (its folders: /etc, /home,
 # /var, /usr/local; tools/disk-folders.sh): made once, and kept (it holds

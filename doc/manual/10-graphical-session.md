@@ -50,7 +50,8 @@ closes it.
 ## 10.2 Step 2: the screen
 
 The **top bar** (figure 10-1) has, from the left: the **MyNOS menu**; a **tab** for
-each window, the focused one lit; and a clock, in UTC. The rest is the
+each window, the focused one lit; and a clock, in
+the machine's time zone (10.7). The rest is the
 **desktop**, with the project's logo, a Minotaur from the 2003 website,
 faint in its corner.
 
@@ -268,8 +269,14 @@ OCaml's `Graphics` (20.6): h, j, k and l slide the tiles, q quits.
 
 ## 10.7 The Clock
 
-A round clock with three hands, the time in figures under it, in UTC.
-It redraws itself every second. Close it with its close box.
+A round clock with three hands, the time in figures under it, in
+the machine's time zone. It redraws itself every second. Close it with its close box.
+
+**The time zone.** A new system shows UTC. **Time zone**, at the end of
+Settings, opens the list of all the zones: type some of a city's name
+(`rome`), and click the zone. An administrator's to do. The clocks follow in
+a few seconds, and summer time begins and ends by itself. The command is
+`date zone Europe/Rome`.
 
 ## 10.8 Services: a form for any request
 

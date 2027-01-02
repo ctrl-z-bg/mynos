@@ -1076,6 +1076,10 @@ static int prect[4];
 #define DESKS_X 96
 #define DESKS_W (ndesks > 1 ? ndesks * 18 + 8 : 0)   /* the workspaces' numbers */
 #define TABS_X (DESKS_X + DESKS_W)
+/* the clock's time zone: how many seconds ahead of UTC it is now, as timed
+   says (time/1, zone; doc/decisions/time-zone.md). Asked with the network, not
+   when the clock is drawn: timed reads a file */
+static int zone_ahead;
 /* the volume (soundd's), left of the clock, when there is sound */
 #define VOL_W 64
 #define VOL_X (W - 8 * 8 - 24 - VOL_W)
@@ -1448,7 +1452,7 @@ static void draw_desktop(void)
   }
   {
     char clock[16];
-    time_t t = time(NULL);
+    time_t t = time(NULL) + __atomic_load_n(&zone_ahead, __ATOMIC_RELAXED);
     struct tm tm;
     gmtime_r(&t, &tm);
     snprintf(clock, sizeof clock, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
@@ -1570,6 +1574,21 @@ static int ask_case(const char * service, const char * proto, int kind, const ch
   return 0;
 }
 
+static void zone_read(void)
+{
+  mynos_msg_t * m;
+  wire_reader r;
+  char name[64], called[32];
+  if (ask_case("time", "time/1", 2, NULL, 1000, &m, &r) == 0) {
+    int ahead;
+    wire_get_cstring(&r, name, sizeof name);
+    wire_get_cstring(&r, called, sizeof called);
+    ahead = (int)wire_get_int(&r);
+    if (!r.error && ahead > -100000 && ahead < 100000) __atomic_store_n(&zone_ahead, ahead, __ATOMIC_RELAXED);
+    mynos_freeMsg(&m);
+  }
+}
+
 static void * net_thread(void * arg)
 {
   long last_check = -100000, last_bat = -100000;
@@ -1579,6 +1598,7 @@ static void * net_thread(void * arg)
     mynos_msg_t * m;
     wire_reader r;
     int i, refresh;
+    zone_read();
     if (now_ms() - last_bat >= 15000 && !mem_screen) users_read();   /* (who may be at the screen) */
     if (now_ms() - last_bat >= 15000) {          /* the battery, every 15 s */
       struct batinfo b = { 0, -1, 0, -1, -1, -1, -1, -1 };
@@ -5115,7 +5135,7 @@ static int deliver_key(const unsigned char * k, int len)
      /home/user, by the screenshot program (a viewer of display/1) */
   if (len == 8 && !memcmp(k, "\033[57361u", 8)) {
     char name[64];
-    time_t now = time(NULL);
+    time_t now = time(NULL) + __atomic_load_n(&zone_ahead, __ATOMIC_RELAXED);
     struct tm t;
     gmtime_r(&now, &t);
     strftime(name, sizeof name, "/home/user/screenshot-%Y%m%d-%H%M%S.png", &t);
