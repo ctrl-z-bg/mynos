@@ -622,8 +622,9 @@ if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" != i386 ]; then
 fi
 # getrusage(RUSAGE_THREAD) in a large address space: its cost, what it
 # costs the others' calls, the thread's own time (mynos-5xe5: Wine asks
-# at each sched_yield)
-if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ]; then
+# at each sched_yield). It and rss, x86-64's, judge times of microseconds
+# between processors: with KVM only, not in the emulated round (the ext2 disk's)
+if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ] && [ -n "${KVM:-}" ]; then
     MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rusage \
         -- -display none -serial null -serial "file:$tmp/logru" || true
     cat "$tmp/logru" >> "$part"
@@ -631,7 +632,7 @@ fi
 # a process's pages in memory as procstat says them: its cost with many
 # page tables, what it costs the others' calls, the count as pages come
 # and go and across fork (the count kept per page table, mynos-1ryo)
-if [ -f tests/smp/rss ]; then
+if [ -f tests/smp/rss ] && { [ "${ARCH:-i386}" != x86_64 ] || [ -n "${KVM:-}" ]; }; then
     MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rss \
         -- -display none -serial null -serial "file:$tmp/logrs" || true
     cat "$tmp/logrs" >> "$part"
@@ -4567,8 +4568,8 @@ if [ -f tests/smp/heap ]; then
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
-    [ "${ARCH:-i386}" != x86_64 ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
-    expect "rss: all checks passed"      # procstat's pages in memory, counted per page table (mynos-1ryo)
+    [ "${ARCH:-i386}" != x86_64 ] || [ -z "${KVM:-}" ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
+    [ "${ARCH:-i386}" = x86_64 ] && [ -z "${KVM:-}" ] || expect "rss: all checks passed"      # procstat's pages in memory, counted per page table (mynos-1ryo)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi
