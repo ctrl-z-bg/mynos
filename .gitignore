@@ -223,6 +223,9 @@ tests/smp/thsig
 tests/smp/sigflood
 tests/smp/lateness
 tests/smp/compat32
+tests/smp/rusage
+tests/smp/rss
+tests/smp/pairs
 tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd

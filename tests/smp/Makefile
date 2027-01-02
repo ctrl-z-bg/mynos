@@ -5,7 +5,8 @@
 # with signals, the kernel's counters meanwhile (mynos-m3mx.11); lateness: how late
 # a sleeping thread runs again, beside another program (mynos-m3mx.36); compat32:
 # 32-bit code in a 64-bit program, the process's LDT, x86-64 (mynos-m3mx.31);
-# dmapages: devices' memory, in one piece and scattered (mynos-9t3u)
+# dmapages: devices' memory, in one piece and scattered (mynos-9t3u); pairs: N pairs
+# exchanging messages at once, the big lock's cost (a measure, tools/bench-pairs.sh, mynos-mg23)
 include ../../mynos.mk
 CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
@@ -13,7 +14,7 @@ LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink
 
-all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness compat32 dmapages rusage rss
+all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness compat32 dmapages rusage rss pairs
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
@@ -69,8 +70,11 @@ rusage: rusage.o ../../mynos-lib/lib/libmynos.a
 rss: rss.o ../../mynos-lib/lib/libmynos.a
 	$(CC) rss.o -o rss $(LDFLAGS)
 
+pairs: pairs.o ../../mynos-lib/lib/libmynos.a
+	$(CC) pairs.o -o pairs $(LDFLAGS)
+
 smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
 clean:
-	rm -f *~ *.o *.cm[io] smp kcount rusage rss heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte
+	rm -f *~ *.o *.cm[io] smp kcount rusage rss pairs heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte

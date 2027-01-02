@@ -649,20 +649,29 @@ let find l name = match Hashtbl.find_all l.by_name (String.lowercase_ascii name)
 
 let entry_dir e = if e.first = 0 then root else Chain e.first
 
-(* the directory containing a path, and the last name of the path *)
-let parent path =
+(* the folder of an entry, on a way down through these. One of them again (a
+   damaged disk, or one made on purpose): cp -r, find would go round in it for
+   ever, so nobody goes in (mynos-9rep) *)
+let into above e =
+  let d = entry_dir e in
+  if List.mem d above then raise (Status Fs.io);
+  d
+
+(* the directories on the way to a path, its own first, and its last name *)
+let way_to path =
   let parts = List.filter (fun s -> s <> "") (String.split_on_char '/' path) in
   match List.rev parts with
   | [] -> raise (Status invalid)
   | last :: rev_dirs ->
-    let d =
-      List.fold_left (fun d name ->
-          match find (load d) name with
-          | Some e when e.attr land attr_dir <> 0 -> entry_dir e
+    let way =
+      List.fold_left (fun above name ->
+          match find (load (List.hd above)) name with
+          | Some e when e.attr land attr_dir <> 0 -> into above e :: above
           | Some _ -> raise (Status not_dir)
           | None -> raise (Status not_found))
-        root (List.rev rev_dirs) in
-    (d, last)
+        [ root ] (List.rev rev_dirs) in
+    (way, last)
+let parent path = let way, last = way_to path in (List.hd way, last)
 
 (* whether the way to a path goes through this directory (its first
    cluster): an entry of that path is inside it, however deep *)
@@ -679,9 +688,9 @@ let through first path =
 let directory path =
   if String.for_all (fun c -> c = '/') path then root
   else
-    let d, name = parent path in
-    match find (load d) name with
-    | Some e when e.attr land attr_dir <> 0 -> entry_dir e
+    let way, name = way_to path in
+    match find (load (List.hd way)) name with
+    | Some e when e.attr land attr_dir <> 0 -> into way e
     | Some _ -> raise (Status not_dir)
     | None -> raise (Status not_found)
 
@@ -1215,6 +1224,7 @@ let do_rename name target =
       (* a directory moved inside itself, at any depth, would be lost with
          all it holds: nothing would lead to it (mynos-0bvw.7; only its own
          entries were looked at) *)
+      if moving_dir then ignore (directory name);
       if moving_dir && through e.first target then raise (Status invalid);
       let over = match find (load d2) last2 with
         | Some t when d = d2 && t.slot = e.slot -> None   (* only the case *)
