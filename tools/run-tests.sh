@@ -625,6 +625,14 @@ if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ]; then
         -- -display none -serial null -serial "file:$tmp/logru" || true
     cat "$tmp/logru" >> "$part"
 fi
+# a process's pages in memory as procstat says them: its cost with many
+# page tables, what it costs the others' calls, the count as pages come
+# and go and across fork (x86-64's count kept per page table, mynos-1ryo)
+if [ -f tests/smp/rss ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rss \
+        -- -display none -serial null -serial "file:$tmp/logrs" || true
+    cat "$tmp/logrs" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -4557,6 +4565,7 @@ if [ -f tests/smp/heap ]; then
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
     [ "${ARCH:-i386}" != x86_64 ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
+    [ "${ARCH:-i386}" != x86_64 ] || expect "rss: all checks passed"      # procstat's pages in memory, counted per page table (mynos-1ryo)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi
@@ -5827,6 +5836,9 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu-msx2: all checks passed"
 fi
 reject "PANIC"
+# (a page table whose count of user frames, pte_set's, is not what it holds:
+# a write of an entry that bypassed it, x86-64: mynos-1ryo)
+reject "rss: a page table"
 reject "page fault (?)"
 reject "Problems releasing pages"
 reject "kernel heap:"
