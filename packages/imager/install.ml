@@ -46,40 +46,8 @@ let u8 = Disks.u8 and u16 = Disks.u16 and u32 = Disks.u32 and u64 = Disks.u64
 let set_u8 b i v = Bytes.set b i (Char.chr (v land 0xFF))
 let set_u16 b i v = set_u8 b i v; set_u8 b (i + 1) (v lsr 8)
 let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) ((v lsr 16) land 0xFFFF)
-let set_u64 b i v = set_u32 b i v; set_u32 b (i + 4) ((v lsr 16) lsr 16)
 
-(* zlib's CRC-32, the GPT's: in Int32 (an i386's OCaml int has 31 bits) *)
-let crc_table = lazy (Array.init 256 (fun n ->
-    let c = ref (Int32.of_int n) in
-    for _ = 0 to 7 do
-      c := if Int32.logand !c 1l = 1l then Int32.logxor 0xEDB88320l (Int32.shift_right_logical !c 1)
-        else Int32.shift_right_logical !c 1
-    done;
-    !c))
-
-let crc32 s =
-  let t = Lazy.force crc_table in
-  let c = ref (-1l) in
-  String.iter (fun ch ->
-      let i = Int32.to_int (Int32.logand (Int32.logxor !c (Int32.of_int (Char.code ch))) 0xFFl) in
-      c := Int32.logxor t.(i) (Int32.shift_right_logical !c 8)) s;
-  Int32.lognot !c
-
-let set_i32 b i v =
-  set_u16 b i (Int32.to_int (Int32.logand v 0xFFFFl));
-  set_u16 b (i + 2) (Int32.to_int (Int32.shift_right_logical v 16))
-
-(* a random GUID (version 4), in a GPT's byte order *)
-let guid () =
-  let b = Bytes.of_string (Disks.random_bytes 16) in
-  set_u8 b 7 ((u8 (Bytes.to_string b) 7 land 0x0F) lor 0x40);
-  set_u8 b 8 ((u8 (Bytes.to_string b) 8 land 0x3F) lor 0x80);
-  Bytes.to_string b
-
-let guid_text g =
-  let h i = Printf.sprintf "%02X" (u8 g i) in
-  String.concat "" [ h 3; h 2; h 1; h 0; "-"; h 5; h 4; "-"; h 7; h 6; "-"; h 8; h 9; "-";
-                     h 10; h 11; h 12; h 13; h 14; h 15 ]
+let guid_text = Parttab.guid_text
 
 (* {1 The targets}: a machine's own disk, as opposed to a stick or a card *)
 
@@ -201,44 +169,6 @@ let old_layout d =
   let gpt = List.concat_map parts (List.filter_map Fun.id [ primary; backup ]) in
   (List.sort_uniq compare (mbr @ gpt), backup_lba)
 
-(* {1 The GPT} *)
-
-let entry_count = 128
-
-let entries g ~part_guid =
-  let b = Bytes.make (entry_count * 128) '\000' in
-  Bytes.blit_string Disks.esp_type 0 b 0 16;
-  Bytes.blit_string part_guid 0 b 16 16;
-  set_u64 b 32 start;
-  set_u64 b 40 (start + g.total_new - 1);
-  String.iteri (fun i c -> set_u16 b (56 + 2 * i) (Char.code c)) "MyNOS";
-  Bytes.to_string b
-
-let header ~current ~other ~first_usable ~last_usable ~disk_guid ~entries_at ~entries_crc =
-  let b = Bytes.make 512 '\000' in
-  Bytes.blit_string "EFI PART" 0 b 0 8;
-  set_u32 b 8 0x00010000;
-  set_u32 b 12 92;
-  set_u64 b 24 current; set_u64 b 32 other;
-  set_u64 b 40 first_usable; set_u64 b 48 last_usable;
-  Bytes.blit_string disk_guid 0 b 56 16;
-  set_u64 b 72 entries_at;
-  set_u32 b 80 entry_count; set_u32 b 84 128;
-  set_i32 b 88 entries_crc;
-  set_i32 b 16 (crc32 (Bytes.sub_string b 0 92));
-  Bytes.to_string b
-
-let protective_mbr n =
-  let b = Bytes.make 512 '\000' in
-  let e = 446 in
-  set_u8 b (e + 1) 0x00; set_u8 b (e + 2) 0x02; set_u8 b (e + 3) 0x00;
-  set_u8 b (e + 4) 0xEE;
-  set_u8 b (e + 5) 0xFF; set_u8 b (e + 6) 0xFF; set_u8 b (e + 7) 0xFF;
-  set_u32 b (e + 8) 1;
-  set_u32 b (e + 12) (if Sys.int_size > 32 then min (n - 1) ((1 lsl 32) - 1) else n - 1);
-  set_u16 b 510 0xAA55;
-  Bytes.to_string b
-
 (* {1 The MBR}, as a BIOS starts the disk: [area] the source's first MB *)
 
 let check_boot_area area =
@@ -248,21 +178,6 @@ let check_boot_area area =
     bad "the system's disk's boot code does not load GRUB's core from sector 1 (not a stick of tools/make-usb-pc.sh's)";
   if u32 area (512 + 0x1F4) <> 2 || u32 area (512 + 0x1F8) <> 0 then
     bad "GRUB's core on the system's disk does not go on from sector 2 (not a stick of tools/make-usb-pc.sh's)"
-
-let mbr_sector area g ~signature =
-  let b = Bytes.of_string (String.sub area 0 512) in
-  Bytes.blit_string signature 0 b 440 4;
-  set_u16 b 444 0;
-  Bytes.fill b 446 64 '\000';
-  let e = 446 in
-  set_u8 b e 0x80;
-  set_u8 b (e + 1) 0xFE; set_u8 b (e + 2) 0xFF; set_u8 b (e + 3) 0xFF;
-  set_u8 b (e + 4) 0x0C;
-  set_u8 b (e + 5) 0xFE; set_u8 b (e + 6) 0xFF; set_u8 b (e + 7) 0xFF;
-  set_u32 b (e + 8) start;
-  set_u32 b (e + 12) g.total_new;
-  set_u16 b 510 0xAA55;
-  Bytes.to_string b
 
 (* the partition's size, in sectors, for [mb] megabytes asked (the
    source's at least, the disk's room at most) *)
@@ -322,11 +237,21 @@ let run ?(layout = Gpt) ?boot_area ~say ~dev ~bs ~total produce =
       | (x, y) :: rest when a <= y + 1 -> (x, max y b) :: rest
       | _ -> (a, b) :: acc) [] (List.sort compare wipes) |> List.rev in
   List.iter (fun (a, b) -> zeros o a (b - a + 1)) wipes;
-  (* the tables' entries, both; or GRUB's core in the gap *)
-  let disk_guid = guid () and part_guid = guid () in
-  let ents = entries g ~part_guid in
+  (* the table (Parttab): a GPT of one EFI system partition, or an MBR of
+     one active FAT32 partition with the stick's boot code *)
+  let table, part =
+    try match layout with
+      | Gpt ->
+        Parttab.add (Parttab.empty Parttab.Gpt ~sectors:n) ~first:start ~last:esp_last
+          ~type_guid:Parttab.esp ~name:"MyNOS" ()
+      | Mbr ->
+        let t = { (Parttab.empty Parttab.Mbr ~sectors:n) with Parttab.boot_code = String.sub area 0 440 } in
+        Parttab.add t ~first:start ~last:esp_last ~mbr_type:0x0C ~active:true ()
+    with Parttab.Bad m -> bad "%s: %s" dev m in
+  let img = try Parttab.image table with Parttab.Bad m -> bad "%s: %s" dev m in
+  (* the GPT's entries, both; or GRUB's core in the gap *)
   (match layout with
-   | Gpt -> put o 2 ents; put o (last - 32) ents
+   | Gpt -> put o img.entries_at img.entries; put o img.backup_entries_at img.entries
    | Mbr -> put o 1 (String.sub area 512 ((start - 1) * 512)));
   (* the FATs' new sectors: free clusters *)
   for k = 0 to g.nfats - 1 do
@@ -359,25 +284,19 @@ let run ?(layout = Gpt) ?boot_area ~say ~dev ~bs ~total produce =
   (* the tables, last *)
   match layout with
   | Mbr ->
-    let signature = Disks.random_bytes 4 in
-    let mbr = mbr_sector area g ~signature in
+    let mbr = img.mbr in
     io o (fun () ->
         Block.write d 0 mbr; Block.flush d;
         if Block.read d 0 1 <> mbr then bad "%s: its MBR does not read back as written" dev);
     say (Printf.sprintf "%s: %d MB written, read back the same; disk signature %08x, volume %s"
-           dev (o.count / 2048) (u32 signature 0) (serial_text g));
+           dev (o.count / 2048) (u32 table.signature 0) (serial_text g));
     serial_text g
   | Gpt ->
-  let ecrc = crc32 ents in
-  let back = header ~current:last ~other:1 ~first_usable:34 ~last_usable:(last - 33) ~disk_guid
-      ~entries_at:(last - 32) ~entries_crc:ecrc in
-  let prim = header ~current:1 ~other:last ~first_usable:34 ~last_usable:(last - 33) ~disk_guid
-      ~entries_at:2 ~entries_crc:ecrc in
-  let mbr = protective_mbr n in
+  let back = img.backup and prim = img.primary and mbr = img.mbr in
   io o (fun () ->
-      Block.write d last back; Block.write d 1 prim; Block.write d 0 mbr; Block.flush d;
-      if Block.read d last 1 <> back || Block.read d 1 1 <> prim || Block.read d 0 1 <> mbr then
+      Block.write d img.backup_at back; Block.write d 1 prim; Block.write d 0 mbr; Block.flush d;
+      if Block.read d img.backup_at 1 <> back || Block.read d 1 1 <> prim || Block.read d 0 1 <> mbr then
         bad "%s: its partition tables do not read back as written" dev);
   say (Printf.sprintf "%s: %d MB written, read back the same; disk %s, partition %s, volume %s"
-         dev (o.count / 2048) (guid_text disk_guid) (guid_text part_guid) (serial_text g));
+         dev (o.count / 2048) (guid_text table.disk_guid) (guid_text part.guid) (serial_text g));
   serial_text g

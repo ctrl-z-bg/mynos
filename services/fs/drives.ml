@@ -13,53 +13,27 @@ let disks = [ "ata0"; "vblk0"; "sd0"; "usb0" ]
 
 let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
 
-let fat_types = [ 0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E ]
-
-let first_partition s0 types =
-  if u16 s0 510 <> 0xAA55 then None
-  else Option.map (fun i -> 446 + 16 * i + 8) (List.find_opt (fun i -> List.mem (u8 s0 (446 + 16 * i + 4)) types) [ 0; 1; 2; 3 ])
-
-let is_bpb b = u16 b 11 = 512 && List.mem (u8 b 13) [1; 2; 4; 8; 16; 32; 64; 128] && (u8 b 16 = 1 || u8 b 16 = 2)
-
-(* a GPT's FAT partition (mynos-85gq: a machine's own disk as the imager
-   installs MyNOS on it, its EFI system partition): the protective MBR's
-   0xEE, the primary header at sector 1, the first entry that is an EFI
-   system partition or Microsoft's basic data and holds a FAT boot sector.
-   (Sector numbers below 2^30 on an i386: disks of 512 GB) *)
-let esp_type = "\x28\x73\x2A\xC1\x1F\xF8\xD2\x11\xBA\x4B\x00\xA0\xC9\x3E\xC9\x3B"
-let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7"
-
-let gpt_fat d s0 =
-  if first_partition s0 [ 0xEE ] = None then None
-  else
-    let h = Bytes.of_string (Block.read d 1 1) in
-    if Bytes.sub_string h 0 8 <> "EFI PART" then None
-    else
-      let at = u32 h 72 and n = min (u32 h 80) 128 and size = u32 h 84 in
-      if size < 128 || size > 512 || 512 mod size <> 0 || at < 2 then None
-      else
-        let per = 512 / size in
-        let entries = Bytes.of_string (Block.read d at ((n + per - 1) / per)) in
-        let rec find i =
-          if i >= n then None
-          else
-            let e = i * size in
-            let t = Bytes.sub_string entries e 16 in
-            let first = u32 entries (e + 32) in
-            if (t = esp_type || t = data_type) && first > 0
-               && (try is_bpb (Bytes.of_string (Block.read d first 1)) with _ -> false) then Some first
-            else find (i + 1) in
-        find 0
+(* the disk's partition table (Parttab), its backup GPT not read: looked at
+   often, never written here *)
+let table d = Parttab.read ~backup:false (fun lba n -> Block.read d lba n) ~sectors:(Block.sectors d)
 
 (* where the disk's FAT volume starts: the whole disk (0), its MBR's first
-   FAT partition, or (~gpt, the default) its GPT's *)
+   FAT partition, or (~gpt, the default) its GPT's first EFI system or
+   basic data partition that holds a FAT boot sector (mynos-85gq: a
+   machine's own disk as the imager installs MyNOS on it) *)
 let fat_start ?(gpt = true) d =
-  match Bytes.of_string (Block.read d 0 1) with
-  | s0 ->
-    if is_bpb s0 then Some 0
-    else (match first_partition s0 fat_types with
-        | Some e -> Some (u32 s0 e)
-        | None -> if gpt then (try gpt_fat d s0 with _ -> None) else None)
+  match Block.read d 0 1 with
+  | s0 when Parttab.is_bpb s0 -> Some 0
+  | _ ->
+    (match try table d with _ -> None with
+     | Some { Parttab.scheme = Parttab.Mbr; parts; _ } ->
+       List.find_map (fun (p : Parttab.part) ->
+           if not p.logical && List.mem p.mbr_type Parttab.fat_types then Some p.first else None) parts
+     | Some { Parttab.scheme = Parttab.Gpt; parts; _ } when gpt ->
+       List.find_map (fun (p : Parttab.part) ->
+           if (p.type_guid = Parttab.esp || p.type_guid = Parttab.basic_data) && p.first > 0
+              && (try Parttab.is_bpb (Block.read d p.first 1) with _ -> false) then Some p.first else None) parts
+     | _ -> None)
   | exception _ -> None
 
 (* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
@@ -95,8 +69,9 @@ let volume_id d =
   | None -> ""
 
 (* its ext2 file system that ext2fs knows (services/ext2: its magic number, no
-   "incompat" feature but the one it has), on the whole drive or on its first
-   Linux partition: its label. A drive of another kind (ext4) is left alone:
+   "incompat" feature but the one it has), on the whole drive or on the first
+   Linux partition (an MBR's 0x83, a GPT's Linux file system) that holds one:
+   its label. A drive of another kind (ext4) is left alone:
    ext2fs would refuse it each time *)
 let ext2_label d =
   let known at =
@@ -109,10 +84,12 @@ let ext2_label d =
     match known 0 with
     | Some l -> Some l
     | None ->
-      let s0 = Bytes.of_string (Block.read d 0 1) in
-      match first_partition s0 [ 0x83 ] with
-      | Some e when u16 s0 (e + 2) < 0x4000 -> known (u32 s0 e)
-      | _ -> None
+      match table d with
+      | Some t ->
+        List.find_map (fun (p : Parttab.part) ->
+            if (p.mbr_type = 0x83 || p.type_guid = Parttab.linux_fs) && p.first > 0 && p.first < (1 lsl 30) - 2
+            then (try known p.first with _ -> None) else None) t.parts
+      | None -> None
   with _ -> None
 
 type kind = Fat | Ext2
