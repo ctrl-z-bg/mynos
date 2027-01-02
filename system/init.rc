@@ -182,6 +182,10 @@ driver brcmsd
 # confirmed (probation ok): on a tryboot boot a restart after 10 minutes,
 # the firmware's config.txt again (init/probation_main.ml); else it ends
 start probation.byte
+# the drives' partitions and formats (disksd: disks/1, for an administrator;
+# doc/decisions/disks.md; the disk command, the installer): manual, started
+# when a client asks, in the system's namespace, whose drives take writes
+manual -n disks disksd.byte
 # what needs what (said when one is stopped or turned off; not an order)
 needs uvcd usbd
 needs hidpadd usbd

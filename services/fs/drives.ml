@@ -192,7 +192,10 @@ let mount ~say at service ~ro =
    service of one of the other drives: refused, with their names, while
    programs have files open there; else all is written, the drive's own cache
    too, the folder unmounted and the drive let go (Block.Eject). The service
-   then ends, as when the drive is gone. *)
+   then ends, as when the drive is gone. Asked by the disks service
+   (mynos-onhm.2, to change the drive's partitions or formats): the same,
+   but the drive is not ejected; the watch below starts a file service for
+   it again once that service has done. *)
 
 (* who may ask: a program of this machine's, not a confined one *)
 let may_eject caller ~service =
@@ -208,15 +211,26 @@ let not_busy holders =
       | Some p -> Printf.sprintf "%s (pid %d)" p.Mynos.name pid | None -> Printf.sprintf "pid %d" pid in
     failwith ("busy: files are open there, by " ^ String.concat ", " (List.map name pids))
 
+(* the disks service asking *)
+let from_disks caller =
+  List.exists (fun (n, _, pid) -> n = Diskctl.service && pid = caller.Ipc.pid)
+    (try Mynos.registered () with _ -> [])
+
 (* false: a drive that cannot be let go (a card's slot): all is written all
-   the same, and its service waits for it to go, serving nothing *)
-let let_go ~say ~at device =
+   the same, and its service waits for it to go, serving nothing.
+   ~eject:false (the disks service's): not ejected, the service ends *)
+let let_go ?(eject = true) ~say ~at device =
   let d = Block.connect ~service:device () in
   Block.flush d;
   (try Mount.call (Mount.Umount at) with _ -> ());
-  let ejected = match Block.call d Block.Eject with () -> true | exception _ -> false in
-  say (Printf.sprintf "%s ejected: %s unmounted, all of it written" device at);
-  ejected
+  if not eject then begin
+    say (Printf.sprintf "%s let go for the disks service: %s unmounted, all of it written" device at);
+    true
+  end else begin
+    let ejected = match Block.call d Block.Eject with () -> true | exception _ -> false in
+    say (Printf.sprintf "%s ejected: %s unmounted, all of it written" device at);
+    ejected
+  end
 
 (* ---- the other drives (mynos-ewyy.3) ----
 
@@ -246,7 +260,8 @@ let watch ~say ~taken =
     List.iter (fun s ->
         if s <> taken && registered s && not (registered ("fatfs-" ^ s)) && not (registered ("ext2-" ^ s))
            && (match Hashtbl.find_opt started s with
-               | Some t -> Mynos.uptime () -. t > 30. | None -> true) then
+               | Some t -> Mynos.uptime () -. t > 30. | None -> true)
+           && not (Diskctl.busy s) then   (* (its partitions being changed: mynos-onhm.2) *)
           match (match Block.connect ~service:s () with
               | d -> program_for s d
               | exception _ -> None) with        (* (gone: umsd's own error, not Mynos.Error) *)
