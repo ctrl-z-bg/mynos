@@ -194,7 +194,30 @@ lanes, and the pairs' figures before and after. The owner's word before
 each goes to next.
 
 0. **Measure** (above): `tests/smp/pairs.c`, the figures at 4 and 16
-   processors, where the time goes.
+   processors, where the time goes. Also Cesare's way (mynos-mg23,
+   2027-01-02): the virtual processors pinned with `taskset` to host
+   cores that share an L3, that don't, and on both of super6k's chips;
+   `tests/smp/rusage` and `rss` beside `pairs`. The lock's cost grows
+   with the distance between cores (20000 calls beside another thread's:
+   4 ms sharing an L3, 12-14 on one chip, up to 87 on both).
+0a. **Calls that read only the caller's own state, without the big
+   lock**: `getpid`, `gettid`, a thread's own time (native 41: 28.3
+   million calls in the Wine run, the kernel's most frequent entry, more
+   than sends and receives together). The entry dispatches them before
+   `kernel_enter`; what they read is written only by their own thread or
+   at its switches. `sched_yield` (14 million) after step 1, with the
+   scheduler's lock. Later, if wanted: the thread's time read from a page
+   of the program's, no kernel entry (Linux's vDSO).
+0b. **Turns for the big lock, an experiment**: today a waiter takes the
+   lock by exchange, no queue, and a near core wins first; the 87-166 ms
+   runs on super6k look like a far one left behind (not proved). A
+   ticket lock (branch handoff 6201eaec, rebased) measured against
+   today's on super6k pinned far, and with the host loaded: under a
+   hypervisor the processor whose turn it is may be descheduled, and all
+   behind it wait. Kept only if the worst wait falls with no loss on a
+   loaded host; else a middle way (a waiter that waited too long goes
+   first). A queue bounds the wait, not the line's travel: steps 1-4 are
+   what reduce that.
 1. **No allocation, a scheduler lock, the lock following the thread.**
    Queues whose link is in the thread (`tss_t`: a thread waits in at most
    one queue, `t->queue` says which already), no `kmalloc` for the ready,
