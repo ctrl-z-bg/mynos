@@ -3,7 +3,8 @@
    graphs), each processor's load under the first, the file systems'
    space, and a table of the processes: CPU, memory, threads, page faults
    a second, the services each one serves. A row clicked is selected;
-   "End process" ends it (a second click confirms). The numbers are the
+   "End process" ends it (a second click confirms); a driver's "Its
+   devices" opens the system's Hardware window on it. The numbers are the
    kernel's (system call 38, Mynos.process_stats): CPU in ticks of 10 ms,
    memory in pages of 4 KB;
    the processors' load is the time each one spent out of its idle thread
@@ -20,6 +21,7 @@ type row = {
   threads : int;
   faults : float;                               (* a second *)
   services : string;
+  io : bool;                                    (* a driver: the io privilege *)
 }
 
 type sort = By_cpu | By_mem | By_pid | By_name | By_faults
@@ -82,7 +84,7 @@ let sample st =
         mem_kb = s.resident * 4; threads = s.s_threads;
         faults = float (faults - faults0) *. 100. /. float dt;
         services = String.concat " " (List.sort compare (List.filter_map
-            (fun (n, _, o) -> if o = pid then Some n else None) services)) }) now;
+            (fun (n, _, o) -> if o = pid then Some n else None) services)); io = p.p_io }) now;
   st.prev <- List.map (fun ((p : Mynos.process), (s : Mynos.process_stats)) ->
       (p.p_pid, (s.cpu_ticks, s.faults_alloc + s.faults_cow))) now;
   (match st.prev_cpus with
@@ -141,6 +143,11 @@ let graph ui x y w h title value colour hist =
         Gfx.line ui.Gui.g x0 (py hist.(i - 1)) x1 (py v) colour
       end) hist;
   Gfx.rect ui.Gui.g gx gy gw gh 0xC8D2DC
+
+(* the system's Hardware window (MyNOS 2.1's), which shows a driver's
+   devices (mynos-hb75) *)
+let hardware = "/bin/hardware.byte"
+let has_hardware = lazy (Sys.file_exists hardware)
 
 (* each processor's load under the processors' graph: a label and a bar,
    four to a row *)
@@ -266,6 +273,12 @@ let frame ui st =
        end
      end
    | _ -> st.selected <- None);
+  (* a driver's: to its devices *)
+  (match List.find_opt (fun r -> Some r.pid = st.selected) st.rows with
+   | Some r when r.io && Lazy.force has_hardware ->
+     if Gui.button ui (w - 142) by 130 "Its devices" then
+       Gui.spawn ~args:[ "--pid"; string_of_int r.pid ] hardware
+   | _ -> ());
   Gui.label ~colour:Gui.muted ui 176 (by + 5) st.message;
   st
 

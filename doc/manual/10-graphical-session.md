@@ -469,6 +469,21 @@ processes brought into view. Chapter 11 explains it.
 *Figure 10-7. The System window. Every box is a process; orange ones
 reach the hardware themselves; each says what it is written in.*
 
+**This machine's devices.** Settings' **This machine...** (or `hardware &`
+in a Terminal) opens the Hardware window: what the computer has, and which
+program drives it. Under **Devices**, at the left, each device with its
+kind, a green edge if MyNOS supports it, amber if in part, red if not; at
+the right the chosen one: what works and what is missing, and its driver
+as it runs now, since when, how many times it was started again, its
+processor time and memory, its last lines. Under **Drivers**, the drivers
+that run, and the devices of each; a click on a driver's name or on a
+device goes from one to the other. A device plugged in or taken out is
+said at the left's bottom within a few seconds, for a minute, with the
+driver that took it, or that none did. **Show all** adds the parts that
+need no driver (bridges, memory controllers) and the drivers that found
+nothing here. The window only looks: the menu's Services starts and stops
+what can be. `hwsupport` prints the same list in a Terminal (chapter 13).
+
 ## 10.12 Agent
 
 The menu's **Agent** (or the welcome window's button) opens a

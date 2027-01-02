@@ -21,6 +21,7 @@ type item = {
   driver : string;              (* its drivers this boot; "" none *)
   running : bool;               (* all of them running (or none named) *)
   by : string list;             (* the services that drive it: the table's, or who holds it *)
+  taken : bool;                 (* one of them has it: a USB device's interface held *)
 }
 
 type t = {
@@ -84,7 +85,7 @@ let item s ~kind ~place ~ids ?(extra = "") (v : Table.verdict) =
     | Table.Supported | Table.Partial -> drivers_state s v.drivers
     | _ -> ("", true) in
   let by = match v.status with Table.Supported | Table.Partial -> v.drivers | _ -> [] in
-  { kind = (if v.kind = "" then kind else v.kind); place; ids; verdict = v; extra; driver; running; by }
+  { kind = (if v.kind = "" then kind else v.kind); place; ids; verdict = v; extra; driver; running; by; taken = by <> [] && running }
 
 (* {1 PCI} *)
 
@@ -140,8 +141,9 @@ let usb table s notes =
              driver devd started *)
           let held = List.filter_map (fun (i : Usb.interface) ->
               match holder s i.holder with "" -> None | h -> Some h) d.interfaces in
-          if held <> [] then { it with driver = ""; running = true; by = List.sort_uniq compare held }
-          else it) devices
+          if held <> [] then { it with driver = ""; running = true; by = List.sort_uniq compare held;
+                          taken = true }
+          else { it with taken = false }) devices
 
 (* {1 HD Audio, ACPI} *)
 
@@ -165,7 +167,7 @@ let sound table s notes live =
     List.map (fun (vendor, device, driven) ->
         let v = Table.hda table ~vendor ~device in
         let it = item s ~kind:"sound" ~place:"hda codec" ~ids:(Printf.sprintf "%04x:%04x" vendor device) v in
-        if driven then { it with driver = "soundd drives it"; running = true; by = [ "soundd" ] }
+        if driven then { it with driver = "soundd drives it"; running = true; by = [ "soundd" ]; taken = true }
         else if v.status = Table.Supported || v.status = Table.Partial then
           { it with driver = "soundd: not the codec it drives"; running = false }
         else it) codecs
@@ -237,7 +239,10 @@ let storage s live =
 
 (* {1 All} *)
 
-let collect ?(table = table_file) ?pci_text () =
+(* [early]: given the devices as soon as they are known, before what the
+   services say is asked (a drive just taken out holds its driver's
+   answers up to 15 s: umsd waits for it to come back) *)
+let collect ?(table = table_file) ?pci_text ?(early = ignore) () =
   let entries, errors = Table.load table in
   let notes = ref (List.map (fun e -> Printf.sprintf "%s: %s" table e) errors) in
   let live = ref [] in
@@ -251,6 +256,7 @@ let collect ?(table = table_file) ?pci_text () =
   if pci_text <> None then { items = pci_items; live = []; notes = List.rev !notes }
   else begin
     let items = pci_items @ usb entries s notes @ sound entries s notes live @ acpi entries s notes in
+    early { items; live = List.rev !live; notes = List.rev !notes };
     display live; network live; storage s live;
     { items; live = List.rev !live; notes = List.rev !notes }
   end

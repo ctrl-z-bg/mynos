@@ -17,9 +17,9 @@
      (~/.screensaver, as screensaver X Y), or off.
    - The display's backend: its switch files in ~, each with
      what it does, at the next session's start.
-   - The others: Wi-Fi, Services and Hardware (hwsupport's report:
-     which of this machine's devices MyNOS supports), their windows; the
-     sound, in the top bar. *)
+   - The others: Wi-Fi, Services and Hardware (this machine's devices
+     and their drivers; the title's "This machine..." too), their
+     windows; the sound, in the top bar. *)
 
 let display_file = Users.home () ^ "/.display"
 let saver_file = Users.home () ^ "/.screensaver"
@@ -101,6 +101,8 @@ let () =
       let w = Gui.width ui in
       Gfx.fill g 0 0 w 34 0x1B3A57;
       Gui.label ~colour:0xFFFFFF ~bold:true ui 12 9 "Settings";
+      (* (in sight at once; "Elsewhere" has it too, with the others) *)
+      if Gui.button ~h:24 ui (w - 172) 5 160 "This machine..." then Gui.spawn "/bin/hardware.byte";
       let y = ref 46 in
       let section title =
         Gui.label ~bold:true ui 12 !y title;

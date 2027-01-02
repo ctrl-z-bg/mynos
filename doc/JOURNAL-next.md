@@ -7903,3 +7903,15 @@ firmware and GRUB with it. Now since the kernel's start.
 **Measured.** The local PC, QEMU KVM 4 processors, CSMT on: 1 frame a second before, 24 after (the PC loaded by others' QEMUs: OpenGL 44-48 in the same run, 58 unloaded); CSMT off on the same build 30-31. CSMT stays off in the package: nothing to gain in this test (softpipe draws in one thread either way).
 **Left.** procstat itself (RUSAGE_SELF, ps, sysinfo, the OOM killer) still walks the page tables under the lock: mynos-1ryo.
 **Lesson.** A profile before the fixes: three sched_yield fixes went to a cause that one sample of where the thread was would have named.
+
+## 2027-01-02 — The Hardware window showed a stick 10 s after it was taken out: umsd holds its answers (mynos-hb75)
+
+**Symptom.** With the window live (usbd's devices asked every 2 s), a stick plugged in was there at once; taken out, it stayed on the list some 10 s.
+**Cause.** Not usbd, which said it gone at once. Report.collect asks each block service its size and model before it gives anything back, and umsd
+keeps a request for a drive just gone waiting up to 15 s, in case it comes back (a Pi 400's ports whose power dips).
+**Fix.** `collect ~early`: the devices given as soon as they are known, the services' lines after; the asking in a domain of its own, so the
+window never waits.
+**Checked.** sec_hwsupport wants the "taken out" strip within 9 s.
+**Trap.** In QEMU, `mouse_move` does not put the pointer where the suite's other windows want it when displayd takes the vmmouse: QMP's
+`input-send-event` with absolute places does (tests/hwsupport/window.py).
+**Trap.** QEMU's `usb-serial` on a null chardev is accepted and never plugged in: `usb-ccid` is the device nobody drives.

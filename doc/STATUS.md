@@ -6225,3 +6225,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   four. Lane c: `sec_eject`. Tried in QEMU (x86-64), not on a real stick.
 - **2027-01-02** — usbd: USB 3 hubs (mynos-e35k.2), and devices at 10 and 20 Gb/s, whose first packet had the wrong size. Lane c: a hub
   made of a script (`fakedev.py hub3`), no devices behind it; neither tried with a real hub or a real 10 Gb/s device yet.
+- **2027-01-02** — The Hardware window by device and by driver, live (mynos-hb75; doc/decisions/hwsupport.md): who drives each device and how
+  that driver runs now (since when, restarts, processor, memory, its last lines), each driver's devices, a device plugged in or taken out
+  said within seconds. From Settings' "This machine..."; sysmonitor 1.5 (not published) opens it on a driver. No start or stop there, by the
+  owner's choice. Lane c: `sec_hwsupport` plugs devices in and out with the window open. Seen on i386 in QEMU only.
