@@ -106,7 +106,7 @@ let () =
   if not (Sys.file_exists env_file) || read_file env_file <> ours then write_file env_file ours;
   (* a memory that this is MyNOS, unless the user has one *)
   let memory = Filename.concat dot "CLAUDE.md" in
-  if not (Sys.file_exists memory) then write_file memory (read_file (own "CLAUDE.md"));
+  if not (Sys.file_exists memory) then write_file memory (read_file (own "memory.md"));
   let dir = Filename.concat dot (Filename.concat "mynos" version) in
   let bin = Filename.concat dir "claude" in
   if not (Sys.file_exists bin) then fetch dir;

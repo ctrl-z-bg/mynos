@@ -13,6 +13,6 @@ SRC=packages/claude-code
 SOURCES='claude.ml'
 COMMANDS='claude'
 DEPENDS='bash busybox'
-EXTRA='packages/claude-code/busybox-path.sh packages/claude-code/CLAUDE.md'
+EXTRA='packages/claude-code/busybox-path.sh packages/claude-code/memory.md'
 DOC=packages/claude-code/README.md
 PRIMITIVES=tree
