@@ -623,23 +623,31 @@ let enter ?(make = false) l e =
 
 let parts path = List.filter (fun s -> s <> "") (String.split_on_char '/' path)
 
-(* the folder that has a path, and the path's last name *)
-let parent ?make path =
+(* the same, on a way down through these folders. One of them again (a damaged
+   disk, or one made on purpose): cp -r, find would go round in it for ever, so
+   nobody goes in (mynos-9rep) *)
+let into ?make above l e =
+  if e.e.first <> 0 && is_folder l e && List.mem e.e.first above then Fs.fail Fs.io;
+  enter ?make l e
+
+(* the folders on the way to a path, its own first, and its last name *)
+let way_to ?make path =
   match List.rev (parts path) with
   | [] -> Fs.fail Fs.invalid
-  | last :: above ->
-    (List.fold_left (fun d name ->
-         let l = load d in
+  | last :: names ->
+    (List.fold_left (fun above name ->
+         let l = load (List.hd above) in
          match find l name with
-         | Some e -> enter ?make l e
-         | None -> Fs.fail Fs.not_found) root (List.rev above), last)
+         | Some e -> into ?make above l e :: above
+         | None -> Fs.fail Fs.not_found) [ root ] (List.rev names), last)
+let parent ?make path = let way, last = way_to ?make path in (List.hd way, last)
 
 let directory path =
   if parts path = [] then root
   else
-    let d, name = parent path in
-    let l = load d in
-    match find l name with Some e -> enter l e | None -> Fs.fail Fs.not_found
+    let way, name = way_to path in
+    let l = load (List.hd way) in
+    match find l name with Some e -> into way l e | None -> Fs.fail Fs.not_found
 
 (* the way to a path goes through this folder *)
 let through key path =
@@ -1079,6 +1087,7 @@ let do_rename name target =
   | Some e when d = d2 && last2 = e.name -> ()
   | Some e ->
     let dir = is_folder l e in
+    if dir then ignore (directory name);
     if dir && through e.e.first target then Fs.fail Fs.invalid;    (* (into itself: lost with all it has) *)
     let over = match find (load d2) last2 with
       | Some t when d = d2 && t.slot = e.slot -> None              (* only the capitals *)

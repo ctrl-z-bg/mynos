@@ -25,6 +25,8 @@
 #                  an error, not an empty folder
 #   names, namesfat  ext2's and FAT's entries with names that lead elsewhere
 #                  (empty, "..", with / or a NUL: names.py): not shown, and a walk ends
+#                  (and folders that are, again, one they are in: not entered);
+#                  namesexfat: such folders on exFAT
 #   posix          tests/posix on it
 #   links          dates, permissions and links on it (links.c)
 #   programs       ls -l, cp -r, mv, touch -d, ln, chmod, stat, find... on it and in
@@ -59,14 +61,15 @@ case $part in
           bad=$(debugfs -R 'bmap /many 0' "$disk" 2> /dev/null); plan="disk:$dev:$drv"
           printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nonce = "off"\nsector = "%s"\n' $((bad * 8)) > "$out/bad"; export BLKDEBUG="$out/bad" ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
-    names|namesfat|posix|links|fence|programs|many|write*|cuts*|held*|savefat|save)
-        n=${part#write}; n=${n#namesfat}; n=${n#names}; n=${n#held}; n=${n#savefat}; n=${n#save}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n#many}; n=${n:-1}; bs=$((1024 << (n % 3)))
+    names|namesfat|namesexfat|posix|links|fence|programs|many|write*|cuts*|held*|savefat|save)
+        n=${part#write}; n=${n#namesfat}; n=${n#namesexfat}; n=${n#names}; n=${n#held}; n=${n#savefat}; n=${n#save}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n#many}; n=${n:-1}; bs=$((1024 << (n % 3)))
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
             held*) mke2fs -q -F -t ext2 -b $bs "$disk" 40M; plan="write $n ${OPS:-300} $drv $dev"; export BLKDEBUG=; hold=ide0-hd0; [ $dev = vblk0 ] && hold=vd ;;
             names) python3 $t/names.py ext2 "$disk" > "$out/want"; plan="read $drv $dev ext2fs.byte" ;;
             namesfat) python3 $t/names.py fat "$disk" > "$out/want"; plan="read $drv $dev fatfs.byte"; work="fatfs.byte=$root/services/fatfs/fatfs.byte" ;;
+            namesexfat) python3 $t/names.py exfat "$disk" > "$out/want"; plan="read $drv $dev exfatfs.byte"; work="exfatfs.byte=$root/services/exfat/exfatfs.byte" ;;
             save) mke2fs -q -F -t ext2 -b 1024 "$disk" 4M; plan="save ext2fs.byte $drv $dev" ;;
             savefat) mkfs.fat -C -F 16 -s 1 "$disk" 4600 > /dev/null; plan="save fatfs.byte $drv $dev"; work="fatfs.byte=$root/services/fatfs/fatfs.byte" ;;
             write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M
