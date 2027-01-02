@@ -267,6 +267,18 @@ RP1 xHCIs only add a way of finding them. A device's place starts with
 its root port ("1.2"), as now; on a second controller with its number
 first ("2-1.2").
 
+A USB 3 hub (mynos-e35k.2) is two hubs in one box: a USB 2 one and a USB 3
+one, each on its own half of the port, with its own devices; neither knows
+of the other, and neither does usbd. The USB 3 one differs in what it is
+asked (USB 3.2, chapter 10): a descriptor of its own, its depth told to it
+(each hub reads its four bits of a packet's route), the port's power in
+another bit, other changes to acknowledge, and links instead of wires: an
+inactive one comes back only with a warm reset. `hub_port_status` puts its
+answer in the USB 2 form, so that over-currents, unplugging and the rest
+are one code. Its devices are told to the controller as of 5 Gb/s, which
+they may exceed: the link's rate is the hub's affair. Tested against a hub
+made of a script (`fakedev.py hub3`), which has no devices behind it.
+
 The DWC2 (Linux's dwc2, the BCM2835's datasheet, chapter 15, and QEMU's
 model, `hcd-dwc2.c`) leaves the driver much that an xHCI does itself:
 
