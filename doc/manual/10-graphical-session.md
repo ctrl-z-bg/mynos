@@ -272,7 +272,7 @@ OCaml's `Graphics` (20.6): h, j, k and l slide the tiles, q quits.
 A round clock with three hands, the time in figures under it, in
 the machine's time zone. It redraws itself every second. Close it with its close box.
 
-**The time zone.** A new system shows UTC. **Time zone**, at the end of
+**The time zone.** A new system shows UTC. **Time zone...**, at the top of
 Settings, opens the list of all the zones: type some of a city's name
 (`rome`), and click the zone. An administrator's to do. The clocks follow in
 a few seconds, and summer time begins and ends by itself. The command is

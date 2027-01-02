@@ -17,8 +17,8 @@
      (~/.screensaver, as screensaver X Y), or off.
    - The display's backend: its switch files in ~, each with
      what it does, at the next session's start.
-   - The others: Wi-Fi, Services, Time zone and Hardware (this machine's devices
-     and their drivers; the title's "This machine..." too), their
+   - The others: the time zone (in the title), Wi-Fi, Services and Hardware
+     (this machine's devices and their drivers; in the title too), their
      windows; the sound, in the top bar. *)
 
 let display_file = Users.home () ^ "/.display"
@@ -102,6 +102,7 @@ let () =
       Gfx.fill g 0 0 w 34 0x1B3A57;
       Gui.label ~colour:0xFFFFFF ~bold:true ui 12 9 "Settings";
       (* (in sight at once; "Elsewhere" has it too, with the others) *)
+      if Gui.button ~h:24 ui (w - 300) 5 120 "Time zone..." then Gui.spawn "/bin/timezone.byte";
       if Gui.button ~h:24 ui (w - 172) 5 160 "This machine..." then Gui.spawn "/bin/hardware.byte";
       let y = ref 46 in
       let section title =
@@ -249,8 +250,7 @@ let () =
       if Gui.button ~h:24 ui 16 !y 110 "Wi-Fi" then Gui.spawn "/bin/wifi_window.byte";
       if Gui.button ~h:24 ui 134 !y 110 "Services" then Gui.spawn "/bin/services.byte";
       if Gui.button ~h:24 ui 252 !y 110 "Hardware" then Gui.spawn "/bin/hardware.byte";
-      if Gui.button ~h:24 ui 370 !y 110 "Time zone" then Gui.spawn "/bin/timezone.byte";
-      Gui.label ~colour:Gui.muted ui 492 (!y + 4) "Sound: top bar";
+      Gui.label ~colour:Gui.muted ui 374 (!y + 4) "The sound: in the top bar";
       y := !y + 36;
       if st.message <> "" then ignore (Gui.paragraph ~colour:Gui.accent ui 12 !y (w - 24) st.message);
       ())

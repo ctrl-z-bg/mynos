@@ -1977,7 +1977,7 @@ it. **See also** EDIT, FILES; chapter 10, 10.9.
 
 **Syntax** `timezone`
 
-**Type** Program (`/bin/timezone.byte`), graphical; Settings' **Time zone**.
+**Type** Program (`/bin/timezone.byte`), graphical; Settings' **Time zone...**.
 
 **Description** The time there now, and all the zones: type some of a name
 to find it, click it to set it (an administrator). As `date zone NAME`.
