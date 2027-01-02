@@ -516,6 +516,22 @@ if [ -f services/exfat/exfatfs.byte ] && [ -f tests/ext2/ops.byte ]; then
 fi
 }
 
+sec_ntfs() {
+# ntfsfs (mynos-e35k.14): disks that ntfs-3g and Linux's ntfs3 filled, read whole;
+# names that lead elsewhere; damaged ones; a stick in the whole system. Each a
+# boot, three at once
+if [ -f services/ntfs/ntfsfs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    export LIMIT=$((100 * slow))
+    ( for i in plain small names; do tests/ntfs/run.sh $i; done ) > "$tmp/ntfs1" 2>&1 &
+    ( for i in linux large 4k; do tests/ntfs/run.sh $i; done; tests/ntfs/run.sh broken 5 small ) > "$tmp/ntfs2" 2>&1 &
+    ( for i in 7 19; do tests/ntfs/run.sh broken $i; done
+      [ ! -f system/ramdisk.dsk ] || LIMIT=$((240 * slow)) tests/ntfs/run.sh stick ) > "$tmp/ntfs3" 2>&1 &
+    wait
+    unset LIMIT
+    cat "$tmp/ntfs1" "$tmp/ntfs2" "$tmp/ntfs3" >> "$part"
+fi
+}
+
 sec_ext2() {
 # ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
 # MyNOS and compared with the folder; disks to refuse, a USB stick, images
@@ -4418,7 +4434,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_ntfs; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
@@ -4665,6 +4681,19 @@ if [ -f services/exfat/exfatfs.byte ]; then                       # (mynos-e35k.
     expect "ext2: fatcuts: exfat: 12 of them used again: ok"
     if grep -aq '^exfat: cut off, .* things read back as they should be: ok' "$log"; then echo "ok    exfat: cut off while written, then used again"
     else bad "exfat: cut off while written, then used again"; fi
+fi
+if [ -f services/ntfs/ntfsfs.byte ]; then                         # (mynos-e35k.14)
+    of k
+    for i in plain small names linux large 4k; do
+        if grep -aq "^ntfs: $i: .* as they were written; .*: ok" "$log"; then echo "ok    ntfs: $i, read as it was written"; else bad "ntfs: $i, read as it was written"; fi
+        expect "ntfs: $i: the disk not written: ok"
+    done
+    for i in 5 7 19; do
+        if grep -aq "^ntfs: broken $i: .*: ok" "$log"; then echo "ok    ntfs: a damaged disk, $i"; else bad "ntfs: a damaged disk, $i"; fi
+    done
+    for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
+        expect "ntfs: stick: $i: ok"
+    done
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
     of k

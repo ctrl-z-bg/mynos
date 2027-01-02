@@ -30,6 +30,7 @@ let esp_type = "\x28\x73\x2A\xC1\x1F\xF8\xD2\x11\xBA\x4B\x00\xA0\xC9\x3E\xC9\x3B
 let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7"
 
 let is_exfat b = Bytes.sub_string b 3 8 = "EXFAT   "
+let is_ntfs b = Bytes.sub_string b 3 8 = "NTFS    "
 
 let gpt_volume d s0 types ours =
   if first_partition s0 [ 0xEE ] = None then None
@@ -60,25 +61,27 @@ let fat_start ?(gpt = true) d =
   match Bytes.of_string (Block.read d 0 1) with
   | s0 ->
     if is_bpb s0 then Some 0
-    else if is_exfat s0 then None                          (* (no partition table, whatever is in its place) *)
+    else if is_exfat s0 || is_ntfs s0 then None                          (* (no partition table, whatever is in its place) *)
     else (match first_partition s0 fat_types with
         | Some e -> Some (u32 s0 e)
         | None -> if gpt then (try gpt_fat d s0 with _ -> None) else None)
   | exception _ -> None
 
-(* where its exFAT volume starts (exfatfs): the whole disk, an MBR's partition
-   (type 7, which NTFS has too), or a GPT's *)
-let exfat_start d =
-  let is at = at > 0 && (try is_exfat (Bytes.of_string (Block.read d at 1)) with _ -> false) in
+(* where its exFAT volume starts (exfatfs), or its NTFS one (ntfsfs): the whole
+   disk, an MBR's partition (type 7, both), or a GPT's *)
+let volume_start ours d =
+  let is at = at > 0 && (try ours (Bytes.of_string (Block.read d at 1)) with _ -> false) in
   match Bytes.of_string (Block.read d 0 1) with
   | s0 ->
-    if is_exfat s0 then Some 0
-    else if u16 s0 510 <> 0xAA55 || is_bpb s0 then None
+    if ours s0 then Some 0
+    else if u16 s0 510 <> 0xAA55 || is_bpb s0 || is_exfat s0 || is_ntfs s0 then None
     else
       (match List.find_opt (fun e -> u8 s0 (e + 4) = 7 && is (u32 s0 (e + 8))) [ 446; 462; 478; 494 ] with
        | Some e -> Some (u32 s0 (e + 8))
-       | None -> try gpt_volume d s0 [ data_type ] is_exfat with _ -> None)
+       | None -> try gpt_volume d s0 [ data_type ] ours with _ -> None)
   | exception _ -> None
+let exfat_start d = volume_start is_exfat d
+let ntfs_start d = volume_start is_ntfs d
 
 (* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
    laptop's own disk, NTFS, before the USB stick in the list: the Samsung
@@ -264,14 +267,14 @@ let let_go ~say ~at device =
    Who has the system's disk looks for the drives that come after it (a USB
    stick, a card in a second slot) every two seconds: for each with a FAT
    volume it starts a fatfs of its own (fatfs.byte DEVICE), for an ext2 one an
-   ext2fs, for an exFAT one an exfatfs, which mounts it at /mnt/DEVICE. That one looks at its drive every
+   ext2fs, for an exFAT one an exfatfs, for an NTFS one an ntfsfs, which mounts it at /mnt/DEVICE. That one looks at its drive every
    two seconds too: gone (umsd: "the drive was removed"), it unmounts it and
    ends; another is started when it is back. *)
 
 let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "usb4"; "usb5"; "usb6"; "usb7"; "sd1"; "ahci0" ]
 
 (* what is started for a drive: its program, the volume's kind, the name of its
-   service. An exFAT volume before a FAT one: a disk that has both (a Mac's
+   service. An exFAT or NTFS volume before a FAT one: a disk that has both (a Mac's
    GPT, Ventoy's sticks) has its files on the exFAT, and on the FAT what
    starts a PC.
    A PC's SATA disk (ahci0) only when it holds MyNOS (the imager's install,
@@ -281,6 +284,7 @@ let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "usb4"; "usb5"; "usb6"; "usb7"; "
 let program_for s d =
   if s = "ahci0" then (if has_fat d && fat_label d = "MYNOS" then Some ("fatfs", "a FAT", "fatfs-", [ "ro" ]) else None)
   else if exfat_start d <> None then Some ("exfatfs", "an exFAT", "exfat-", [])
+  else if ntfs_start d <> None then Some ("ntfsfs", "an NTFS", "ntfs-", [])
   else if has_fat d then Some ("fatfs", "a FAT", "fatfs-", [])
   else if ext2_label d <> None then Some ("ext2fs", "an ext2", "ext2-", []) else None
 
@@ -289,7 +293,7 @@ let watch ~say ~taken =
   while true do
     Mynos.sleep 2.;
     List.iter (fun s ->
-        if s <> taken && registered s && not (List.exists (fun p -> registered (p ^ s)) [ "fatfs-"; "ext2-"; "exfat-" ])
+        if s <> taken && registered s && not (List.exists (fun p -> registered (p ^ s)) [ "fatfs-"; "ext2-"; "exfat-"; "ntfs-" ])
            (* (one that still checks its drive has no service yet) *)
            && (match Hashtbl.find_opt started s with
                | Some (t, pid) -> Mynos.uptime () -. t > 30.
