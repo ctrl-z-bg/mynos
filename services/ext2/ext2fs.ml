@@ -69,21 +69,21 @@ let superblock_at base =
   | b when u16 b 56 = 0xEF53 -> Some b
   | _ | exception _ -> None
 
-(* the whole disk, or its first Linux partition (an MBR's, type 0x83) *)
+(* the whole disk, or its first Linux partition (an MBR's 0x83, a GPT's
+   Linux file system: Parttab, as services/fs/drives.ml finds it) that
+   holds one *)
 let base, sb =
   match superblock_at 0 with
   | Some b -> 0, b
   | None ->
-    let s0 = try Bytes.of_string (Block.read dev 0 1) with _ -> Bytes.make 512 '\000' in
-    let rec first i =
-      if i = 4 then give_up "no ext2 file system"
-      else
-        let e = 446 + 16 * i in
-        if u16 s0 510 = 0xAA55 && u8 s0 (e + 4) = 0x83 then
-          let at = try u32 s0 (e + 8) with Too_large -> -3 in
-          match superblock_at at with Some b -> at, b | None -> first (i + 1)
-        else first (i + 1) in
-    first 0
+    let parts = match Parttab.read ~backup:false (fun lba n -> Block.read dev lba n) ~sectors:(Block.sectors dev) with
+      | Some t -> t.parts
+      | None | exception _ -> [] in
+    match List.find_map (fun (p : Parttab.part) ->
+        if (p.mbr_type = 0x83 || p.type_guid = Parttab.linux_fs) && p.first > 0 && p.first < (1 lsl 30) - 2
+        then Option.map (fun b -> (p.first, b)) (superblock_at p.first) else None) parts with
+    | Some x -> x
+    | None -> give_up "no ext2 file system"
 
 let field i = try u32 sb i with Too_large -> give_up "too large for this machine"
 
@@ -1570,7 +1570,7 @@ let eject caller =
   sync ();
   say_clean ();
   if Sectors.owes sectors > 0 then Fs.fail Fs.io;
-  ended := if Drives.let_go ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
+  ended := if Drives.let_go ~eject:(not (Drives.from_disks caller)) ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in

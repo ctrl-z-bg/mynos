@@ -150,7 +150,7 @@ let eject caller =
   Drives.not_busy (Hashtbl.fold (fun _ d l ->
       if d.client = Fsguard.pager () then (if d.holds then d.lender :: l else l)
       else if alive d.client then d.client :: l else l) descs []);
-  ended := if Drives.let_go ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
+  ended := if Drives.let_go ~eject:(not (Drives.from_disks caller)) ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in

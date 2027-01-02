@@ -13,6 +13,10 @@ let disks = [ "ata0"; "vblk0"; "sd0"; "usb0" ]
 
 let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
 
+(* the disk's partition table (Parttab), its backup GPT not read: looked at
+   often, never written here *)
+let table d = Parttab.read ~backup:false (fun lba n -> Block.read d lba n) ~sectors:(Block.sectors d)
+
 let fat_types = [ 0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E ]
 
 let first_partition s0 types =
@@ -56,15 +60,23 @@ let gpt_volume d s0 types ours =
 let gpt_fat d s0 = gpt_volume d s0 [ esp_type; data_type ] (boot_is d is_bpb)
 
 (* where the disk's FAT volume starts: the whole disk (0), its MBR's first
-   FAT partition, or (~gpt, the default) its GPT's *)
+   FAT partition, or (~gpt, the default) its GPT's first EFI system or
+   basic data partition that holds a FAT boot sector (mynos-85gq: a
+   machine's own disk as the imager installs MyNOS on it) *)
 let fat_start ?(gpt = true) d =
-  match Bytes.of_string (Block.read d 0 1) with
-  | s0 ->
-    if is_bpb s0 then Some 0
-    else if is_exfat s0 || is_ntfs s0 then None                          (* (no partition table, whatever is in its place) *)
-    else (match first_partition s0 fat_types with
-        | Some e -> Some (u32 s0 e)
-        | None -> if gpt then (try gpt_fat d s0 with _ -> None) else None)
+  match Block.read d 0 1 with
+  | s0 when Parttab.is_bpb s0 -> Some 0
+  | s0 when is_exfat (Bytes.of_string s0) || is_ntfs (Bytes.of_string s0) -> None   (* (no partition table, whatever is in its place) *)
+  | _ ->
+    (match try table d with _ -> None with
+     | Some { Parttab.scheme = Parttab.Mbr; parts; _ } ->
+       List.find_map (fun (p : Parttab.part) ->
+           if not p.logical && List.mem p.mbr_type Parttab.fat_types then Some p.first else None) parts
+     | Some { Parttab.scheme = Parttab.Gpt; parts; _ } when gpt ->
+       List.find_map (fun (p : Parttab.part) ->
+           if (p.type_guid = Parttab.esp || p.type_guid = Parttab.basic_data) && p.first > 0
+              && (try Parttab.is_bpb (Block.read d p.first 1) with _ -> false) then Some p.first else None) parts
+     | _ -> None)
   | exception _ -> None
 
 (* where its exFAT volume starts (exfatfs), or its NTFS one (ntfsfs): the whole
@@ -116,8 +128,9 @@ let volume_id d =
   | None -> ""
 
 (* its ext2 file system that ext2fs knows (services/ext2: its magic number, no
-   "incompat" feature but the one it has), on the whole drive or on its first
-   Linux partition: its label. A drive of another kind (ext4) is left alone:
+   "incompat" feature but the one it has), on the whole drive or on the first
+   Linux partition (an MBR's 0x83, a GPT's Linux file system) that holds one:
+   its label. A drive of another kind (ext4) is left alone:
    ext2fs would refuse it each time *)
 let ext2_label d =
   let known at =
@@ -130,10 +143,12 @@ let ext2_label d =
     match known 0 with
     | Some l -> Some l
     | None ->
-      let s0 = Bytes.of_string (Block.read d 0 1) in
-      match first_partition s0 [ 0x83 ] with
-      | Some e when u16 s0 (e + 2) < 0x4000 -> known (u32 s0 e)
-      | _ -> None
+      match table d with
+      | Some t ->
+        List.find_map (fun (p : Parttab.part) ->
+            if (p.mbr_type = 0x83 || p.type_guid = Parttab.linux_fs) && p.first > 0 && p.first < (1 lsl 30) - 2
+            then (try known p.first with _ -> None) else None) t.parts
+      | None -> None
   with _ -> None
 
 (* where a file system of its family starts that ext2fs does not know: an ext4
@@ -258,7 +273,10 @@ let mount ~say at service ~ro =
    service of one of the other drives: refused, with their names, while
    programs have files open there; else all is written, the drive's own cache
    too, the folder unmounted and the drive let go (Block.Eject). The service
-   then ends, as when the drive is gone. *)
+   then ends, as when the drive is gone. Asked by the disks service
+   (mynos-onhm.2, to change the drive's partitions or formats): the same,
+   but the drive is not ejected; the watch below starts a file service for
+   it again once that service has done. *)
 
 (* who may ask: a program of this machine's, not a confined one *)
 let may_eject caller ~service =
@@ -274,15 +292,26 @@ let not_busy holders =
       | Some p -> Printf.sprintf "%s (pid %d)" p.Mynos.name pid | None -> Printf.sprintf "pid %d" pid in
     failwith ("busy: files are open there, by " ^ String.concat ", " (List.map name pids))
 
+(* the disks service asking *)
+let from_disks caller =
+  List.exists (fun (n, _, pid) -> n = Diskctl.service && pid = caller.Ipc.pid)
+    (try Mynos.registered () with _ -> [])
+
 (* false: a drive that cannot be let go (a card's slot): all is written all
-   the same, and its service waits for it to go, serving nothing *)
-let let_go ~say ~at device =
+   the same, and its service waits for it to go, serving nothing.
+   ~eject:false (the disks service's): not ejected, the service ends *)
+let let_go ?(eject = true) ~say ~at device =
   let d = Block.connect ~service:device () in
   Block.flush d;
   (try Mount.call (Mount.Umount at) with _ -> ());
-  let ejected = match Block.call d Block.Eject with () -> true | exception _ -> false in
-  say (Printf.sprintf "%s ejected: %s unmounted, all of it written" device at);
-  ejected
+  if not eject then begin
+    say (Printf.sprintf "%s let go for the disks service: %s unmounted, all of it written" device at);
+    true
+  end else begin
+    let ejected = match Block.call d Block.Eject with () -> true | exception _ -> false in
+    say (Printf.sprintf "%s ejected: %s unmounted, all of it written" device at);
+    ejected
+  end
 
 (* ---- the other drives (mynos-ewyy.3) ----
 
@@ -323,7 +352,8 @@ let watch ~say ~taken =
                | Some (t, pid) -> Mynos.uptime () -. t > 30.
                                   && (match Mynos.process_info pid with
                                       | Some { Mynos.alive; _ } -> not alive | None -> true | exception Mynos.Error _ -> true)
-               | None -> true) then
+               | None -> true)
+           && not (Diskctl.busy s) then   (* (its partitions being changed: mynos-onhm.2) *)
           match (match Block.connect ~service:s () with
               | d -> program_for s d
               | exception _ -> None) with        (* (gone: umsd's own error, not Mynos.Error) *)
