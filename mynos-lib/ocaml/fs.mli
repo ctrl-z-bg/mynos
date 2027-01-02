@@ -83,8 +83,11 @@ type _ request =
   | Symlink : string * string -> unit request    (** what it says, its path *)
   | Readlink : string -> string request
   | Finish : unit request
-      (** init's alone, before the power goes: all is written to the disk,
-          and (ext2) nothing changes from here, for half a minute at most *)
+      (** from init, before the power goes: all is written to the disk, and
+          (ext2) nothing changes from here, for half a minute at most. From a
+          program, to the service of a drive that is not the system's: written,
+          unmounted and let go, to be taken out; [busy: ...] while files are
+          open there *)
   | Access : string * int * int -> unit request
       (** path, what ({!a_read} and the like, 0: only whether it is there), pid:
           whether {!Open}, or a change there, would be [denied] to the caller; for

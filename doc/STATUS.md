@@ -6209,3 +6209,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-02** — A PC's five Wi-Fi drivers (athd, ath5kd, iwmd; sta.c's rt2860d and brcmsd) scan again before a join if their list of networks is older than 15 s, so at every try again
   (mynos-hgx9): a router started again on another channel was tried for ever on the old one (the TravelMate, off the network for
   hours after a power cut). Compiled; not tried on a machine yet.
+- **2027-01-02** — UHCI, the USB 1.1 controllers of Intel's chipsets and VIA's (mynos-r9g1, `services/usb/uhci.c`): keyboards and mice
+  that an EHCI without a hub of its own hands over (ICH4 to ICH10), and all of USB on PCs before USB 2; sticks too. Up to 12 controllers
+  (an ICH9 has 8). No isochronous transfers, as on OHCI. Lane c: `sec_uhci`, a low-speed keyboard made of a script
+  (`fakedev.py lowkbd`), and the borrowed device on UHCI. Tried in QEMU only.
+- **2027-01-02** — exFAT (mynos-e35k.13): USB sticks over 32 GB and external disks, read and written, by a service of its own
+  (`services/exfat/exfatfs.ml`, `doc/decisions/exfat.md`), started as fatfs is for a drive that is plugged in. Lane k: `sec_exfat`
+  (random operations judged by fsck.exfat; a stick Linux filled; the machine stopped while it writes). Not tried on a real stick.
+- **2027-01-02** — USB drives taken out safely (mynos-e35k.12): `eject usb0`, or Eject in Files: refused, with the program's name, while
+  files are open there; else all written (the drive's cache too, an ext2 left clean), unmounted, the drive let go (fs/1's `finish` from a
+  program; block/1's new request `eject`), and not mounted again until it is plugged in again. Eight USB drives mounted by themselves, not
+  four. Lane c: `sec_eject`. Tried in QEMU (x86-64), not on a real stick.
+- **2027-01-02** — usbd: USB 3 hubs (mynos-e35k.2), and devices at 10 and 20 Gb/s, whose first packet had the wrong size. Lane c: a hub
+  made of a script (`fakedev.py hub3`), no devices behind it; neither tried with a real hub or a real 10 Gb/s device yet.

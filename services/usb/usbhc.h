@@ -12,7 +12,7 @@
 /*
  * usbd's two halves (doc/decisions/usb.md, choice 8): the common part
  * (usbd.c: devices, hubs, keyboards and mice, usb/1) and a controller's
- * (xhci.c, dwc2.c), which it reaches through struct usb_hc only. An
+ * (xhci.c, dwc2.c, ehci.c, ohci.c, uhci.c), which it reaches through struct usb_hc only. An
  * endpoint is named by its address (0x81: IN 1); the common part's
  * buffers are ordinary memory, each controller copying through DMA
  * memory of its own. A transfer's end is told in xHCI's completion codes,
@@ -45,11 +45,14 @@ static inline int usb_waited(const unsigned char * ep)
   return (ep[3] & 3) == 2 || ((ep[3] & 3) == 3 && !(ep[2] & 0x80));
 }
 
+#define USB_SUPER(SPEED) ((SPEED) >= 4)
+
 /* a device, on a root port or a hub's */
 struct dev {
   struct usb_hc * hc;                 /* its controller */
   void * x;                           /* the controller's own (xHCI: slot, contexts, rings) */
-  int port, speed;                    /* port: the root port; speed: 1 full, 2 low, 3 high, 4 super */
+  int port, speed;                    /* port: the root port; speed: 1 full, 2 low, 3 high, 4 super,
+                                         5 and on super at 10 Gb/s and more (USB_SUPER: any of them) */
   unsigned int route;                 /* the hubs' ports below it, 4 bits each */
   int depth;                          /* the hubs above it */
   struct dev * tt_hub;                /* a LS/FS device's high-speed hub (NULL: none) */

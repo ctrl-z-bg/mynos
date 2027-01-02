@@ -63,7 +63,7 @@ pci 0b       other    internal    -        Processor
 pci 0c       other    unknown     -        Serial bus controller
 pci 0c.00    other    unsupported -        FireWire (IEEE 1394) controller | no driver
 pci 0c.03    usb      unknown     -        USB controller
-pci 0c.03.00 usb      unsupported -        USB 1.1 controller (UHCI) | no UHCI driver: a keyboard or mouse that its EHCI hands it does not work: mynos-r9g1
+pci 0c.03.00 usb      supported   usbd     USB 1.1 controller (UHCI) | usbd: keyboards, mice, drives through EHCI's companion or alone; no isochronous transfers (no USB sound or cameras on it); tried in QEMU only: mynos-r9g1
 pci 0c.03.10 usb      supported   usbd     USB 1.1 controller (OHCI) | usbd: keyboards, mice, drives through EHCI's companion or alone; no isochronous transfers (no USB sound or cameras on it): mynos-gnfg
 pci 0c.03.20 usb      supported   usbd     USB 2.0 controller (EHCI) | usbd: high-speed devices, isochronous streams (mynos-3a9g.116.3.1.1); full-speed devices behind a hub not yet; low and full speed go to its companion
 pci 0c.03.30 usb      supported   usbd     USB 3 controller (xHCI) | usbd: keyboards, mice, USB 2 hubs, drives, sound, cameras, devices plugged in later; USB 3 hubs not yet: mynos-gx3x.2

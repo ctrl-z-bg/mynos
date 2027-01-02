@@ -199,6 +199,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `ahci0` | `services/ahci/ahcid.c` | C | io | `driver` | block/1 (a PC's SATA disk, read only unless `/etc/drivers/ahciwrite` names it, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
 | `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
+| `exfat-DEVICE` | `services/exfat/exfatfs.ml` | OCaml | — | fatfs, when an exFAT drive comes | fs/1 |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -370,7 +371,7 @@ without a leading slash; `""` is its root.
 | 22 | `link` | `(from:S,to:S)` | `U`: another name of a file | |
 | 23 | `symlink` | `(text:S,path:S)` | `U` | |
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
-| 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
+| 25 | `finish` | nothing | nothing. From init, before the power goes: all is on the disk, and (ext2) no change is taken for 30 s at most. From a program of this machine's, to the service of a drive that is not the system's: all written, the drive unmounted and let go, the service ended | `busy`: files are open there, and by which programs; `denied`: the system's disk |
 | 26 | `access` | `(path:S,what:I,pid:I)` | `U`: the caller may (what: 1 run or pass, 2 write, 4 read; 0: it is there), or `denied`, as an open would say. For the system's programs, whether process `pid` may | yes |
 | 27 | `wait` | `(fds:L<(fd:I,want:I)>,block:B)` | `L<I>`: `ready` of each descriptor, in one request (`poll`); with `block`, answered only once one of them has some of its `want` (`ready`'s bits), the caller giving up by freeing the channel. tmpfs's pipes; the others answer `invalid` | yes |
 
@@ -450,6 +451,8 @@ The driver of the first ATA disk (`services/ata/ata.ml`, OCaml, a
 | 1 | `read` | `(lba:I,count:I)`, 1 to 32 sectors | `S`: their bytes | yes |
 | 2 | `write` | `(lba:I,bytes:S)`, whole sectors, up to 32 | `U` | |
 | 3 | `flush` | `U`: the drive's cache to the disk | `U` | |
+| 4 | `model` | `U` | `S`: what the device says it is | yes |
+| 5 | `eject` | `U`: the drive let go, to be taken out (umsd; the others refuse) | `U` | |
 
 Whoever serves block/1 answers only programs of the system's namespace: the
 sectors are all the files, also those that the file services do not show to a
@@ -518,10 +521,13 @@ code 0, and there is no `/home/user`.
 
 - *Other drives* (mynos-ewyy.3): `fatfs.byte DEVICE` serves that block
   service only, as `fatfs-DEVICE`, and mounts it at `/mnt/DEVICE`. The
-  disk's `fatfs` looks every two seconds for `usb0`-`usb3` and `sd1`
+  disk's `fatfs` looks every two seconds for `usb0`-`usb7` and `sd1`
   (not its own): each with a FAT volume gets a `fatfs` of its own. That
   one reads the drive's first sector every two seconds; three failures
-  in a row (umsd: "the drive was removed"), it unmounts and ends.
+  in a row (umsd: "the drive was removed"), it unmounts and ends. Asked
+  `finish` by a program of this machine's (`eject`, Files) it refuses while
+  files are open there, else writes everything, unmounts, and asks the
+  drive's service to let it go (block/1's `eject`): mynos-e35k.12.
 - *FAT16 and FAT32* as `mkfs.fat` makes them, 512-byte sectors only;
   directories, 8.3 names with Windows NT's lower-case flags, VFAT long
   names; names compared without regard to case.
@@ -560,6 +566,22 @@ and modes are enforced on it (`doc/decisions/users.md`, step 5), once it has the
 folders belong to user 0, so on a Linux machine who has the card changes them with
 `sudo`; a home belongs to its user, 1000 the first. `wifi.env` found in `/boot` goes to
 `/etc/secrets` at the start (`doc/decisions/ext2-system-disk.md`).
+
+### exFAT drives
+
+`exfatfs.byte DEVICE` (`services/exfat/exfatfs.ml`, OCaml) serves the exFAT
+volume of a block service as `exfat-DEVICE` and mounts it at `/mnt/DEVICE`;
+the disk's `fatfs` starts one for a drive with such a volume (the whole drive,
+or a partition of an MBR or a GPT), before a FAT one of the same drive. Files of
+any length (1 GB on an i386, as elsewhere), names in any letters, up to 255
+units of UTF-16; `" * : < > ? \ |` are refused in them (`invalid`). Links are not
+there (`invalid`).
+
+Before the first change the volume is marked "dirty", and no longer after two
+quiet seconds: one pulled out in that time is looked at when it comes back (`it was
+not left clean`), and is mounted read only if two files have the same
+clusters. What the disk does not take is owed to it, as for ext2, below. The design:
+`doc/decisions/exfat.md`.
 
 ### ext2 drives
 

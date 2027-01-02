@@ -1,5 +1,5 @@
 (* The mount commands (mynos-ewyy.1, doc/decisions/filesystem.md), one
-   program by five names, as it is called:
+   program by six names, as it is called:
 
      mount                      the table of our namespace
      mount [-r] SERVICE PATH    a file service's root at PATH (-r: read-only)
@@ -17,10 +17,13 @@
                                 asked of a person; after --, PROGRAM run
                                 itself (a .byte by ocamlrun), not by sh
      df [-h]                    each mount's service: size, used, free
+     eject [DRIVE]              a drive (usb0, or /mnt/usb0) written, unmounted
+                                and let go: it can be taken out; without one,
+                                the drives there are
 
    They ask mountd (Mount, mount/1). The paths are made absolute against
    the current directory. On the RAM disk as mount.byte, and umount, bind,
-   ns and df: scripts of sh's, "#!!ocamlrun /bin/mount.byte --as NAME"
+   ns, df and eject: scripts of sh's, "#!!ocamlrun /bin/mount.byte --as NAME"
    (mount_main.ml: Mount is the library's module). *)
 
 let name, args =
@@ -68,6 +71,27 @@ let df h =
           (show free) (if size > 0 then (used * 100 + size - 1) / size else 0) e.path
       | exception _ -> Printf.eprintf "df: %s (%s): no answer\n" e.service e.path)
     (List.filter (fun (e : Mount.entry) -> e.root = "") (call Mount.List))
+
+(* the drives beside the system's: a file service's own folder in /mnt *)
+let drives () =
+  List.filter (fun (e : Mount.entry) ->
+      e.root = "" && e.path <> "/mnt/disk0" && Filename.dirname e.path = "/mnt") (call Mount.List)
+
+let eject = function
+  | None ->
+    (match drives () with
+     | [] -> print_endline "no drives to take out"
+     | l -> List.iter (fun (e : Mount.entry) -> Printf.printf "%s on %s\n" (Filename.basename e.path) e.path) l)
+  | Some d ->
+    let path = if String.contains d '/' then Mount.clean (absolute d) else "mnt/" ^ d in
+    match List.find_opt (fun (e : Mount.entry) -> Mount.clean e.path = path) (drives ()) with
+    | None -> fail "%s: no such drive (eject alone: those there are)" d
+    | Some e ->
+      match Fs.call (Fs.connect e.service) Fs.Finish with
+      | () -> Printf.printf "%s can be taken out\n" (Filename.basename e.path)
+      | exception Ipc.Remote_error (_, m) ->
+        fail "%s: %s" d (if String.starts_with ~prefix:"denied" m then "not a drive that can be taken out from here" else m)
+      | exception Mynos.Error (_, code) -> fail "%s: %s" d (Mynos.error_name code)
 
 (* a command of sh's in the new namespace (a shell without one), or a
    program itself (after --); its exit status ours *)
@@ -124,9 +148,12 @@ let () =
   | "ns", "new" :: cmd -> run_in_new cmd
   | "ns", "-p" :: profile :: rest -> run_confined profile rest
   | "df", ([] | [ "-h" ] as a) -> df (a <> [])
+  | "eject", [] -> eject None
+  | "eject", [ d ] -> eject (Some d)
   | "mount", _ -> fail "usage: mount [-r] SERVICE PATH (none: the table)"
   | "umount", _ -> fail "usage: umount PATH"
   | "bind", _ -> fail "usage: bind [-r] FROM TO"
   | "ns", _ -> fail "usage: ns [new [COMMAND ARGS...] | -p PROFILE [NAME=VALUE...] [COMMAND | -- PROGRAM ARGS]]"
   | "df", _ -> fail "usage: df [-h]"
-  | _ -> fail "called as mount, umount, bind, ns or df"
+  | "eject", _ -> fail "usage: eject [DRIVE]"
+  | _ -> fail "called as mount, umount, bind, ns, df or eject"

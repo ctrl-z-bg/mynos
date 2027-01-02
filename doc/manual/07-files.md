@@ -199,7 +199,8 @@ too. On a FAT disk, and in `/tmp`, what keeps people apart is where a file is: e
 home is its user's (6.14); on other ext2 drives permissions are shown and stop nobody.
 FAT keeps one of them, whether a file may be written. **Dates**: ext2 and
 `/tmp` keep the last change and the last reading that a program sets; FAT
-the last change, by two seconds, and the day of the last reading.
+the last change, by two seconds, and the day of the last reading; exFAT
+both, and, as FAT, whether a file may be written.
 
 **Changing only the case of a name.** `mv Notes.txt notes.txt` on
 `/home/user` renames the file: the names are the same file to FAT, and the
@@ -392,6 +393,7 @@ file protocol can be mounted, while MyNOS runs:
 | `mount` | the table |
 | `mount [-r] SERVICE PATH` | the service's files at `PATH` (`-r`: read-only) |
 | `umount PATH` | no longer there |
+| `eject [DRIVE]` | a stick written, unmounted and let go, to be taken out |
 | `bind [-r] FROM TO` | `TO` shows what `FROM` is: a folder at another path |
 | `df [-h]` | each mounted service: size, used, free |
 | `ns` | this shell's namespace: its number and its table |
@@ -455,7 +457,13 @@ namespace's processes only (`doc/decisions/proc.md`).
 **Mounted while running.** A USB stick (or a second card) put in while
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
 `fatfs` of its own, which the disk's `fatfs` starts when it sees the
-drive; taken out, it is unmounted. Another machine's folder comes at
+drive; taken out, it is unmounted. Sticks and disks formatted as FAT, as
+exFAT (most of those over 32 GB) and as ext2 are read and written; NTFS is
+not. Before you take it out, `eject usb0`
+(or the Eject button in Files): everything is written, the folder goes, and
+the drive is let go; it comes back when it is plugged in again. While a
+program has a file open there it is refused, and says which program.
+`eject` alone lists the drives. Another machine's folder comes at
 `/net/NAME` with `sshfs` (package `nettools`), and a shared folder of a
 NAS or of a Windows machine (SMB) with `smbfs`, which Files' Network
 place starts for you (10.9):
@@ -463,6 +471,8 @@ place starts for you (10.9):
 ```
   mynos:/home/user$ ls /mnt/usb0
   photos/
+  mynos:/home/user$ eject usb0
+  usb0 can be taken out
   mynos:/home/user$ sshfs alice@example.org:projects work &
   mynos:/home/user$ cat /net/work/notes.txt
   mynos:/home/user$ smbfs -l 192.168.1.100

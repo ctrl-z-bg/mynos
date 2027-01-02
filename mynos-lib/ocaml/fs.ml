@@ -176,9 +176,12 @@ module Protocol = struct
       request 23 "symlink" "Make a symbolic link that says text." symlink_args Wire.unit;
       request ~safe:true 24 "readlink" "What a symbolic link says." path Wire.string;
       request 25 "finish"
-        "init's alone, before the power goes: all is written to the disk, and (ext2) \
+        "From init, before the power goes: all is written to the disk, and (ext2) \
          nothing changes from here, for half a minute at most: a change gets the \
-         error read_only." Wire.unit Wire.unit;
+         error read_only. From a program of this machine's, to the service of a drive \
+         that is not the system's: all is written, the drive unmounted and let go, to \
+         be taken out; busy, with their names, while programs have files open there; \
+         denied for the system's disk and the services without a drive." Wire.unit Wire.unit;
       request ~safe:true 26 "access"
         "Whether the caller may (what: 1 run it, or pass through a folder, 2 write, 4 read, added \
          up; 0: whether it is there) as open would say: denied if not. For the system's \

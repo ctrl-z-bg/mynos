@@ -25,7 +25,7 @@
 # GLX: patch-dlls_winex11.drv_x11drv__main.c, patch-dlls_winex11.drv_opengl.c.
 
 DISTNAME=	wine-11.0
-PKGREVISION=	4
+PKGREVISION=	5
 CATEGORIES=	emulators
 MASTER_SITES=	https://dl.winehq.org/wine/source/11.0/
 EXTRACT_SUFX=	.tar.xz

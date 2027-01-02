@@ -29,7 +29,9 @@ let is_bpb b = u16 b 11 = 512 && List.mem (u8 b 13) [1; 2; 4; 8; 16; 32; 64; 128
 let esp_type = "\x28\x73\x2A\xC1\x1F\xF8\xD2\x11\xBA\x4B\x00\xA0\xC9\x3E\xC9\x3B"
 let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7"
 
-let gpt_fat d s0 =
+let is_exfat b = Bytes.sub_string b 3 8 = "EXFAT   "
+
+let gpt_volume d s0 types ours =
   if first_partition s0 [ 0xEE ] = None then None
   else
     let h = Bytes.of_string (Block.read d 1 1) in
@@ -46,10 +48,11 @@ let gpt_fat d s0 =
             let e = i * size in
             let t = Bytes.sub_string entries e 16 in
             let first = u32 entries (e + 32) in
-            if (t = esp_type || t = data_type) && first > 0
-               && (try is_bpb (Bytes.of_string (Block.read d first 1)) with _ -> false) then Some first
+            if List.mem t types && first > 0
+               && (try ours (Bytes.of_string (Block.read d first 1)) with _ -> false) then Some first
             else find (i + 1) in
         find 0
+let gpt_fat d s0 = gpt_volume d s0 [ esp_type; data_type ] is_bpb
 
 (* where the disk's FAT volume starts: the whole disk (0), its MBR's first
    FAT partition, or (~gpt, the default) its GPT's *)
@@ -57,9 +60,24 @@ let fat_start ?(gpt = true) d =
   match Bytes.of_string (Block.read d 0 1) with
   | s0 ->
     if is_bpb s0 then Some 0
+    else if is_exfat s0 then None                          (* (no partition table, whatever is in its place) *)
     else (match first_partition s0 fat_types with
         | Some e -> Some (u32 s0 e)
         | None -> if gpt then (try gpt_fat d s0 with _ -> None) else None)
+  | exception _ -> None
+
+(* where its exFAT volume starts (exfatfs): the whole disk, an MBR's partition
+   (type 7, which NTFS has too), or a GPT's *)
+let exfat_start d =
+  let is at = at > 0 && (try is_exfat (Bytes.of_string (Block.read d at 1)) with _ -> false) in
+  match Bytes.of_string (Block.read d 0 1) with
+  | s0 ->
+    if is_exfat s0 then Some 0
+    else if u16 s0 510 <> 0xAA55 || is_bpb s0 then None
+    else
+      (match List.find_opt (fun e -> u8 s0 (e + 4) = 7 && is (u32 s0 (e + 8))) [ 446; 462; 478; 494 ] with
+       | Some e -> Some (u32 s0 (e + 8))
+       | None -> try gpt_volume d s0 [ data_type ] is_exfat with _ -> None)
   | exception _ -> None
 
 (* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
@@ -209,45 +227,86 @@ let mount ~say at service ~ro =
   | () -> say (Printf.sprintf "%s mounted at %s%s" service at (if ro then ", read only" else ""))
   | exception e -> say (Printf.sprintf "%s not mounted at %s: %s" service at (Printexc.to_string e))
 
+(* ---- a drive taken out safely (mynos-e35k.12) ----
+
+   Fs.Finish from a person's program (eject, Files), not init, to the file
+   service of one of the other drives: refused, with their names, while
+   programs have files open there; else all is written, the drive's own cache
+   too, the folder unmounted and the drive let go (Block.Eject). The service
+   then ends, as when the drive is gone. *)
+
+(* who may ask: a program of this machine's, not a confined one *)
+let may_eject caller ~service =
+  Ipc.remote caller = None && not (Fsguard.confined caller.Ipc.pid ~service)
+
+(* [holders]: the processes that have files open there *)
+let not_busy holders =
+  match List.sort_uniq compare holders with
+  | [] -> ()
+  | pids ->
+    let all = try Mynos.processes () with _ -> [] in
+    let name pid = match List.find_opt (fun p -> p.Mynos.p_pid = pid) all with
+      | Some p -> Printf.sprintf "%s (pid %d)" p.Mynos.name pid | None -> Printf.sprintf "pid %d" pid in
+    failwith ("busy: files are open there, by " ^ String.concat ", " (List.map name pids))
+
+(* false: a drive that cannot be let go (a card's slot): all is written all
+   the same, and its service waits for it to go, serving nothing *)
+let let_go ~say ~at device =
+  let d = Block.connect ~service:device () in
+  Block.flush d;
+  (try Mount.call (Mount.Umount at) with _ -> ());
+  let ejected = match Block.call d Block.Eject with () -> true | exception _ -> false in
+  say (Printf.sprintf "%s ejected: %s unmounted, all of it written" device at);
+  ejected
+
 (* ---- the other drives (mynos-ewyy.3) ----
 
    Who has the system's disk looks for the drives that come after it (a USB
    stick, a card in a second slot) every two seconds: for each with a FAT
    volume it starts a fatfs of its own (fatfs.byte DEVICE), for an ext2 one an
-   ext2fs, which mounts it at /mnt/DEVICE. That one looks at its drive every
+   ext2fs, for an exFAT one an exfatfs, which mounts it at /mnt/DEVICE. That one looks at its drive every
    two seconds too: gone (umsd: "the drive was removed"), it unmounts it and
    ends; another is started when it is back. *)
 
-let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "sd1"; "ahci0" ]
+let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "usb4"; "usb5"; "usb6"; "usb7"; "sd1"; "ahci0" ]
 
-(* what is started for a drive: a FAT volume's fatfs, an ext2 one's ext2fs.
+(* what is started for a drive: its program, the volume's kind, the name of its
+   service. An exFAT volume before a FAT one: a disk that has both (a Mac's
+   GPT, Ventoy's sticks) has its files on the exFAT, and on the FAT what
+   starts a PC.
    A PC's SATA disk (ahci0) only when it holds MyNOS (the imager's install,
    its FAT volume labelled MYNOS), read only (fatfs.byte ahci0 ro): a stick
    reads the installed system's files (a hardware round's), never writes
    them; a laptop's own system (Windows', Linux's) is left alone *)
 let program_for s d =
-  if s = "ahci0" then (if has_fat d && fat_label d = "MYNOS" then Some ("fatfs", "FAT", [ "ro" ]) else None)
-  else if has_fat d then Some ("fatfs", "FAT", [])
-  else if ext2_label d <> None then Some ("ext2fs", "ext2", []) else None
+  if s = "ahci0" then (if has_fat d && fat_label d = "MYNOS" then Some ("fatfs", "a FAT", "fatfs-", [ "ro" ]) else None)
+  else if exfat_start d <> None then Some ("exfatfs", "an exFAT", "exfat-", [])
+  else if has_fat d then Some ("fatfs", "a FAT", "fatfs-", [])
+  else if ext2_label d <> None then Some ("ext2fs", "an ext2", "ext2-", []) else None
 
 let watch ~say ~taken =
   let started = Hashtbl.create 4 in
   while true do
     Mynos.sleep 2.;
     List.iter (fun s ->
-        if s <> taken && registered s && not (registered ("fatfs-" ^ s)) && not (registered ("ext2-" ^ s))
+        if s <> taken && registered s && not (List.exists (fun p -> registered (p ^ s)) [ "fatfs-"; "ext2-"; "exfat-" ])
+           (* (one that still checks its drive has no service yet) *)
            && (match Hashtbl.find_opt started s with
-               | Some t -> Mynos.uptime () -. t > 30. | None -> true) then
+               | Some (t, pid) -> Mynos.uptime () -. t > 30.
+                                  && (match Mynos.process_info pid with
+                                      | Some { Mynos.alive; _ } -> not alive | None -> true | exception Mynos.Error _ -> true)
+               | None -> true) then
           match (match Block.connect ~service:s () with
               | d -> program_for s d
               | exception _ -> None) with        (* (gone: umsd's own error, not Mynos.Error) *)
           | None -> ()
-          | Some (program, kind, args) ->
-            Hashtbl.replace started s (Mynos.uptime ());
-            let name = (if kind = "FAT" then "fatfs-" else "ext2-") ^ s in
+          | Some (program, kind, prefix, args) ->
+            let name = prefix ^ s in
+            Hashtbl.replace started s (Mynos.uptime (), 0);
             match Mynos.spawn "ocamlrun" (Array.of_list ([ "ocamlrun"; "/sbin/" ^ program ^ ".byte"; s ] @ args)) with
-            | pid -> say (Printf.sprintf "%s, %s %s volume: %s (pid %d) at /mnt/%s%s" s
-                            (if kind = "FAT" then "a" else "an") kind name pid s
+            | pid ->
+              Hashtbl.replace started s (Mynos.uptime (), pid);
+              say (Printf.sprintf "%s, %s volume: %s (pid %d) at /mnt/%s%s" s kind name pid s
                             (if args = [ "ro" ] then ", read only" else ""))
             | exception Mynos.Error (_, c) -> say (s ^ ": not started: " ^ Mynos.error_name c)) others
   done

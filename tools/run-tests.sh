@@ -499,6 +499,19 @@ if [ -f tests/fat/ramdisk.dsk ]; then
 fi
 }
 
+sec_exfat() {
+# exfatfs (mynos-e35k.13): operations at random on clusters of several sizes,
+# judged by fsck.exfat and a reader of the test's; a stick that Linux filled;
+# the machine stopped dead while it writes. Each a boot, two at once
+if [ -f services/exfat/exfatfs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 1 600 4K; LIMIT=$((120 * slow)) tests/exfat/run.sh linux
+      for i in 0 13 15; do LIMIT=$((60 * slow)) tests/exfat/run.sh broken $i; done ) > "$tmp/exfat1" 2>&1 &
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 2 600 64K; LIMIT=$((120 * slow)) tests/exfat/run.sh cut 3 1000 ) > "$tmp/exfat2" 2>&1 &
+    wait
+    cat "$tmp/exfat1" "$tmp/exfat2" >> "$part"
+fi
+}
+
 sec_ext2() {
 # ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
 # MyNOS and compared with the folder; disks to refuse, a USB stick, images
@@ -603,6 +616,14 @@ if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" != i386 ]; then
     MEM=256 timeout "${WAIT:-60}" tools/run-qemu.sh "tests/smp/thsig 15" \
         -- -display none -serial null -serial "file:$tmp/logts" || true
     cat "$tmp/logts" >> "$part"
+fi
+# getrusage(RUSAGE_THREAD) in a large address space: its cost, what it
+# costs the others' calls, the thread's own time (mynos-5xe5: Wine asks
+# at each sched_yield)
+if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rusage \
+        -- -display none -serial null -serial "file:$tmp/logru" || true
+    cat "$tmp/logru" >> "$part"
 fi
 }
 
@@ -1518,6 +1539,53 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
 fi
 }
 
+sec_uhci() {
+# UHCI (mynos-r9g1): EHCI's companion on Intel's chipsets. The same with an
+# ICH9's EHCI and two of its UHCIs: a USB 1.1 keyboard, a hub behind it with
+# a mouse, a low-speed keyboard made of a script (tests/usb/fakedev.py); a USB
+# stick on a UHCI of its own
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
+    : > "$tmp/loguhci"
+    cp $disk16 "$tmp/uhcidisk.img"
+    cp tests/fat/fat16.img "$tmp/uhcistick.img"
+    rm -f "$tmp/ulow" "$tmp/ulow.go"
+    python3 tests/usb/fakedev.py "$tmp/ulow" 200 lowkbd > "$tmp/ulow.out" 2>&1 & ulow=$!
+    i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/ulow" ]; do sleep 0.5; i=$((i + 1)); done
+    DISK=$tmp/uhcidisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loguhci" \
+           -monitor "unix:$tmp/mon-uhci,server,nowait" \
+           -device ich9-usb-ehci1,id=ehci \
+           -device ich9-usb-uhci1,id=uhci,masterbus=ehci.0,firstport=0,multifunction=on \
+           -device ich9-usb-uhci2,masterbus=ehci.0,firstport=2 \
+           -device usb-kbd,usb_version=1,bus=ehci.0,port=1 \
+           -device usb-hub,bus=ehci.0,port=3 -device usb-mouse,usb_version=1,bus=ehci.0,port=3.2 \
+           -chardev "socket,id=ulow,path=$tmp/ulow" -device usb-redir,bus=ehci.0,port=2,chardev=ulow \
+           -device piix3-usb-uhci,id=uhci2 \
+           -drive "if=none,id=ustick,file=$tmp/uhcistick.img,format=raw" \
+           -device usb-storage,bus=uhci2.0,port=1,drive=ustick &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! { grep -aq 'fatfs: fatfs-usb0 mounted' "$tmp/loguhci" &&
+                               grep -aq 'mynos:/' "$tmp/loguhci"; } 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 3
+    tools/type-keys.py "$tmp/mon-uhci" 'X=ok; echo uhcikeys-$X\n'; sleep 3
+    tools/type-keys.py "$tmp/mon-uhci" 'cat /mnt/usb0/home/user/hello.txt; echo uhci-stick-read-$?\n'
+    # (typed key by key: on a loaded machine 4 s were not enough)
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq '^uhci-stick-read-' "$tmp/loguhci"; do sleep 1; i=$((i + 1)); done
+    : > "$tmp/ulow.go"
+    i=0; while [ $i -lt 20 ] && ! grep -aq '^lowkeys' "$tmp/loguhci"; do sleep 1; i=$((i + 1)); done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-uhci" >/dev/null || true
+    wait $qemu || true
+    kill $ulow 2>/dev/null || true; wait $ulow 2>/dev/null || true
+    cat "$tmp/loguhci" >> "$part"
+fi
+}
+
 sec_hwsupport() {
 # hwsupport (mynos-ypwd): its table on the host (tests/hwsupport, run at
 # the build: made-up and QEMU devices classified, the repository's table
@@ -1598,13 +1666,14 @@ sec_usbdev() {
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
 # speaker's streams, sample by sample. The PCs: another on OHCI, and a
-# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1).
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1), and
+# one on UHCI (mynos-r9g1).
 # The xHCI's is on the machine's second one, the first has a mouse: a
 # laptop with Thunderbolt is such (mynos-gx3x.2)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uds= udn=
     uhc="-device qemu-xhci,id=uhc0 -device usb-mouse,bus=uhc0.0"
-    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
+    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci piix3-usb-uhci" ;; esac
     cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
@@ -1628,6 +1697,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     sleep 3
     for n in $udn; do
         uprod=; [ $n = 3 ] && uprod=" 2"                 # (EHCI's: fakedev.py's high-speed one)
+        [ $n = 4 ] && uprod=" 1 3"                       # (UHCI's: the third of the full-speed ones)
         tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n$uprod &\n"; sleep 3
         tools/type-keys.py "$tmp/mon-udev" "approve $n y\n"
         i=0; while [ $i -lt 40 ] && ! grep -aq "usbdev $n: done" "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
@@ -1665,6 +1735,70 @@ if [ -f system/usbd ]; then
     kill $uhd 2>/dev/null || true; wait $uhd 2>/dev/null || true
     sed 's/^/fakehub /' "$tmp/uhub.out" >> "$tmp/loguhub"
     cat "$tmp/loguhub" >> "$part"
+fi
+}
+
+sec_eject() {
+# A USB stick taken out safely (mynos-e35k.12): refused while a program has
+# a file open there; then written, unmounted and let go (the image read on
+# the host at once, still plugged in); not mounted again by itself; taken
+# out and put in again, mounted again, the file there
+if [ -f system/umsd ] || [ -f services/umsd/umsd ]; then
+    : > "$tmp/logeject"; cp $disk16 "$tmp/ejdisk.img"; cp tests/fat/fat16.img "$tmp/ejstick.img"
+    DISK=$tmp/ejdisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logeject" -monitor "unix:$tmp/mon-eject,server,nowait" \
+           -device qemu-xhci,id=ejx &
+    qemu=$!
+    emon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-eject" >/dev/null; }
+    etype() { tools/type-keys.py "$tmp/mon-eject" "$1\\n"; }
+    ewait() { i=0; while [ $i -lt $1 ] && [ "$(grep -acE "$2" "$tmp/logeject")" -lt "${3:-1}" ]; do sleep 0.5; i=$((i + 1)); done; }
+    ewait 180 'mynos:/'; sleep 1
+    emon "drive_add 0 if=none,id=ejs,file=$tmp/ejstick.img,format=raw"
+    emon "device_add usb-storage,bus=ejx.0,port=1,drive=ejs,id=ejdev"
+    ewait 120 'fatfs-usb0 mounted at /mnt/usb0'; sleep 1
+    etype 'sleep 12 < /mnt/usb0/home/user/hello.txt &'; sleep 1
+    etype 'eject usb0; echo eject-busy-$?'; ewait 20 '^eject-busy-'
+    sleep 13
+    etype 'echo kept > /mnt/usb0/kept.txt; eject usb0; echo eject-done-$?'; ewait 40 '^eject-done-'
+    mcopy -n -o -i "$tmp/ejstick.img" ::/kept.txt "$tmp/ejkept" 2>/dev/null &&
+        echo "eject-host: $(tr -d '\r\n' < "$tmp/ejkept")" > "$tmp/ejhost"
+    sleep 5; etype 'eject; echo eject-list-$?'; ewait 20 '^eject-list-'
+    emon "device_del ejdev"; sleep 3
+    emon "drive_add 0 if=none,id=ejs2,file=$tmp/ejstick.img,format=raw"
+    emon "device_add usb-storage,bus=ejx.0,port=1,drive=ejs2,id=ejdev2"
+    ewait 120 'fatfs-usb[0-9] mounted at /mnt/usb' 2; sleep 1
+    etype 'cat /mnt/usb*/kept.txt; echo eject-again-$?'; ewait 20 '^eject-again-'
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-eject" >/dev/null || true
+    wait $qemu || true
+    cat "$tmp/logeject" "$tmp/ejhost" >> "$part" 2>/dev/null
+fi
+}
+
+sec_usbhub3() {
+# A USB 3 hub made of a script (fakedev.py hub3, on xHCI; mynos-e35k.2):
+# told its depth, a port's device enabled by a reset, an inactive link by
+# a warm one; then an over-current's port powered again, and a device
+# that comes later. (The devices themselves are not there: each gets as
+# far as its address, asked through the hub)
+if [ -f system/usbd ]; then
+    : > "$tmp/loguhub3"; rm -f "$tmp/uhub3"
+    python3 tests/usb/fakedev.py "$tmp/uhub3" 120 hub3 > "$tmp/uhub3.out" 2>&1 & uhd=$!
+    i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/uhub3" ]; do sleep 0.5; i=$((i + 1)); done
+    MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loguhub3" -monitor "unix:$tmp/mon-uhub3,server,nowait" \
+           -device qemu-xhci,id=uh3 -chardev socket,id=ur3,path=$tmp/uhub3 -device usb-redir,bus=uh3.0,chardev=ur3 &
+    qemu=$!
+    i=0; while [ $i -lt 60 ] && ! grep -aqE 'usbd: port [0-9]+\.3: powered again' "$tmp/loguhub3"; do sleep 1; i=$((i + 1)); done
+    sleep 2
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-uhub3" >/dev/null || true
+    wait $qemu || true
+    kill $uhd 2>/dev/null || true; wait $uhd 2>/dev/null || true
+    # (from its last reset on: before it, what a PC's BIOS asked)
+    awk '/hub3: reset/ { n = 0; next } { l[n++] = $0 } END { for (i = 0; i < n; i++) print "fakehub3 " l[i] }' \
+        "$tmp/uhub3.out" >> "$tmp/loguhub3"
+    cat "$tmp/loguhub3" >> "$part"
 fi
 }
 
@@ -4264,14 +4398,14 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_uhci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_eject; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
@@ -4422,6 +4556,7 @@ if [ -f tests/smp/heap ]; then
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
+    [ "${ARCH:-i386}" != x86_64 ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi
@@ -4500,6 +4635,20 @@ fi
 if [ -f tests/domains/domains.byte ]; then
     of a
     expect "domains: all checks passed"
+fi
+if [ -f services/exfat/exfatfs.byte ]; then                       # (mynos-e35k.13)
+    of k
+    for i in 'exfat: 600 operations, .* ok' 'exfat: written, fsck.exfat finds nothing wrong: ok' \
+             'exfat: written, .* things read back as they should be: ok'; do
+        if [ "$(grep -ac "^$i" "$log")" = 2 ]; then echo "ok    $i, twice"; else bad "$i, twice"; fi
+    done
+    expect "exfat: broken 0: 274 files and folders"                 # (the four others lead out of their folder)
+    for i in 13 15; do
+        if grep -aq "^exfat: broken $i: .*: ok" "$log"; then echo "ok    exfat: a damaged stick, $i"; else bad "exfat: a damaged stick, $i"; fi
+    done
+    expect "exfat: 278 files and folders that Linux wrote, as it wrote them: ok"
+    if grep -aq '^exfat: cut off, .* things read back as they should be: ok' "$log"; then echo "ok    exfat: cut off while written, then used again"
+    else bad "exfat: cut off while written, then used again"; fi
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
     of k
@@ -5536,6 +5685,15 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"
     expect "ohci-stick-read-0"
 fi
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # UHCI (mynos-r9g1)
+    of c
+    for i in "usbd: port 2-1: a keyboard" "usbd: port 3-1: a hub" "usbd: port 3-1.2: a mouse" "usbd: port 2-2: low speed" "usbd: port 2-2: a keyboard" "usbd: port 4-1: full speed"; do
+        if sed -n '/^usbd: UHCI/,/^uhci-stick-read/p' "$log" | grep -aqF "$i"; then echo "ok    UHCI: $i"; else bad "UHCI: $i"; fi
+    done
+    expect "uhcikeys-ok"
+    expect "uhci-stick-read-0"
+    expect "lowkeys"
+fi
 if [ -n "$pc" ] && [ -f system/usbd ]; then                       # hwsupport (mynos-ypwd)
     of c
     expect "hwsupport-host: "
@@ -5578,8 +5736,29 @@ if [ -f system/usbd ] && grep -aq '^fakehub ' "$log"; then        # a hub's over
     then echo "ok    usbhub: a lasting over-current: the port off, tried every 30 s"
     else bad "usbhub: a lasting over-current: the port off, tried every 30 s"; fi
 fi
+if grep -aq '^eject-busy-' "$log"; then                           # a stick taken out safely (mynos-e35k.12)
+    of c
+    expect "usb0: busy: files are open there, by sh (pid "
+    expect "eject-busy-1"
+    expect "usb0 can be taken out"
+    expect "eject-done-0"
+    expect "eject-host: kept"                                     # all of it on the stick, still plugged in
+    expect "no drives to take out"                                # nor mounted again by itself
+    expect "eject-again-0"                                        # plugged in again
+fi
+if [ -f system/usbd ] && grep -aq '^fakehub3 ' "$log"; then       # a USB 3 hub (mynos-e35k.2)
+    of c
+    h3() { if grep -aqE "$2" "$log" && grep -aqE "$3" "$log"; then echo "ok    usbhub3: $1"; else bad "usbhub3: $1"; fi; }
+    h3 "a USB 3 hub, told its depth" "^usbd: port [0-9]+: a USB 3 hub, 4 ports" "^fakehub3 .* hub3: depth 0"
+    h3 "a device enabled by a reset, asked for its address" "^usbd: port [0-9]+\.1: no address" "^fakehub3 .* port 1: hot reset, enabled"
+    h3 "an inactive link brought back by a warm reset" "^usbd: port [0-9]+\.2: no address" "^fakehub3 .* port 2: warm reset, enabled"
+    h3 "a port's over-current over: powered again" "^usbd: port [0-9]+\.3: powered again" "^fakehub3 .* port 3 powered again"
+    h3 "a device plugged in later" "^usbd: port [0-9]+\.4: no address" "^fakehub3 .* port 4: hot reset, enabled"
+    if grep -aqE "^fakehub3 .*(refused|before the depth)" "$log"
+    then bad "usbhub3: nothing asked that a USB 3 hub refuses"; else echo "ok    usbhub3: nothing asked that a USB 3 hub refuses"; fi
+fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
-    for n in 1 ${pc:+2 3}; do
+    for n in 1 ${pc:+2 3 4}; do
         of c
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
@@ -5592,6 +5771,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's de
     else bad "usbd: two xHCIs, a device on each"; fi
     if [ -n "$pc" ]; then
         expect "usbdev 2: no streams: not yet on OHCI"
+        expect "usbdev 4: no streams: not yet on UHCI"
         # EHCI's isochronous IN and OUT (iTDs), at high speed
         expect "usbdev 3: speaker: feedback 48.000 frames a ms ok"
         if grep -aq "^usbdev 3: microphone: .* ok" "$log"; then echo "ok    usbdev 3: EHCI: the microphone's samples in a row"

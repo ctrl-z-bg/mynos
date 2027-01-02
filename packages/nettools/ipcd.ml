@@ -1577,7 +1577,7 @@ let user_said pid =
 let mount_point machine service =
   match List.assoc_opt service file_services with
   | Some folder -> Some ("/net/" ^ machine ^ "/" ^ folder)
-  | None when List.exists (fun prefix -> String.starts_with ~prefix service) [ "fatfs-"; "ext2-"; "sshfs-" ] ->
+  | None when List.exists (fun prefix -> String.starts_with ~prefix service) [ "fatfs-"; "ext2-"; "exfat-"; "sshfs-" ] ->
     Some ("/net/" ^ machine ^ "/" ^ service)
   | None -> None
 
