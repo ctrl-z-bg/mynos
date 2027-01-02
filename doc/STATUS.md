@@ -6206,3 +6206,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-02** — x86-64 (mynos-sx86): the processors' full speed (HWP) and deep sleep (C6) for the idle ones, which leaves the turbo to those
   that work: on the ASUS TUF Dash F15 `bench cpu` 791 -> 1016. `nohwp`, `nodeep` on the kernel's line. `/proc/stat`'s idle time counted
   from the kernel's start.
+- **2027-01-02** — A PC's five Wi-Fi drivers (athd, ath5kd, iwmd; sta.c's rt2860d and brcmsd) scan again before a join if their list of networks is older than 15 s, so at every try again
+  (mynos-hgx9): a router started again on another channel was tried for ever on the old one (the TravelMate, off the network for
+  hours after a power cut). Compiled; not tried on a machine yet.

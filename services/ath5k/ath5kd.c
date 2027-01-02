@@ -923,6 +923,10 @@ struct bss {
 #define MAX_BSS 64
 static struct bss bsses[MAX_BSS];
 static int nbss;
+static long long scanned_at;                    /* (the list's last scan) */
+#define SCAN_OLD_US 15000000LL                  /* (an older list: scanned again before a join, as a
+                                                   router started again may be on another channel;
+                                                   the retries, every 20 s, always: mynos-hgx9) */
 static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 static int ch_frames[NCHAN + 1], ch_beacons[NCHAN + 1], ch_bad[NCHAN + 1], ch_phyerr[NCHAN + 1], scan_ch;
 static int ch_nf[NCHAN + 1];
@@ -1566,6 +1570,7 @@ static int scan(struct ath5k_hw *ah)
   long long t0 = now_us();
   pthread_mutex_lock(&qlock);
   nbss = 0;
+  scanned_at = now_us();
   pthread_mutex_unlock(&qlock);
   memset(ch_frames, 0, sizeof ch_frames);
   memset(ch_beacons, 0, sizeof ch_beacons);
@@ -1881,7 +1886,7 @@ static int join(struct ath5k_hw *ah, const char * ssid, const char * pass, char 
   long long t0 = now_us();
   leave(ah, 1);
   for (k = 0; k < 2 && found < 0; k++) {
-    if (k == 1 || !nbss) {
+    if (k == 1 || !nbss || now_us() - scanned_at > SCAN_OLD_US) {
       r = scan(ah);
       if (r < 0) { want("the scan failed", err, errlen); return -1; }
     }
