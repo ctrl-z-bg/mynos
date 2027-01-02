@@ -33,6 +33,7 @@ let one_case service =
   let s = match String.rindex_opt service '/' with
     | Some i -> String.sub service (i + 1) (String.length service - i - 1) | None -> service in
   s = "fatfs" || String.starts_with ~prefix:"fatfs-" s || String.starts_with ~prefix:"exfat-" s
+  || String.starts_with ~prefix:"ntfs-" s
 
 let plain service = if one_case service then String.lowercase_ascii else Fun.id
 

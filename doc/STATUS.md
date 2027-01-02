@@ -6217,6 +6217,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   FAT: the file by its short name. Lane k: `names`, `namesfat`. In `sshfs` from the next nettools.
 - **2027-01-02** — A folder that is, again, one it is in (a damaged disk, or one made on purpose) is listed and not entered, on ext2, FAT and
   exFAT (an I/O error; mynos-9rep): `cp -r` and `find` went round in it for ever. Lane k: `names`, `namesfat`, `namesexfat`.
+- **2027-01-02** — ext4 drives, read only (mynos-e35k.14): `services/ext4/ext4fs.ml`, `doc/decisions/ext4.md`. The last changes of a drive
+  pulled out of a Linux machine are read from its journal, without writing it. What `ntfsfs` and `ext4fs` have in common is
+  `services/fs/readonly.ml`. Lane k: `sec_ext4` (disks that Linux filled, three of them pulled out, damaged ones, a stick in the whole
+  system). x86-64 and i386; not tried with a real disk.
+- **2027-01-02** — NTFS drives, read only (mynos-e35k.14): `services/ntfs/ntfsfs.ml`, `doc/decisions/ntfs.md`, started as `exfatfs` is
+  for a drive that is plugged in; compressed files and links too. Lane k: `sec_ntfs` (disks filled by ntfs-3g and by Linux's ntfs3,
+  damaged ones, a stick in the whole system). x86-64 and i386; not tried with a real disk, nor with one that Windows wrote.
 - **2027-01-02** — `exfatfs`: the same as `fatfs` below (mynos-9hl9): a stick pulled out during a rename had two names with one file's
   clusters, and was read only from then on. The next mount's walk finishes the move; saving over a file never leaves its name missing.
   Lane k: `fatcuts.py exfat`.

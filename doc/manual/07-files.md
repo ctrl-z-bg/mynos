@@ -458,8 +458,8 @@ namespace's processes only (`doc/decisions/proc.md`).
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
 `fatfs` of its own, which the disk's `fatfs` starts when it sees the
 drive; taken out, it is unmounted. Sticks and disks formatted as FAT, as
-exFAT (most of those over 32 GB) and as ext2 are read and written; NTFS is
-not. Before you take it out, `eject usb0`
+exFAT (most of those over 32 GB) and as ext2 are read and written. One formatted
+as NTFS (Windows' external disks) or ext4 (Linux's) is read only: copy your files off it. Before you take it out, `eject usb0`
 (or the Eject button in Files): everything is written, the folder goes, and
 the drive is let go; it comes back when it is plugged in again. While a
 program has a file open there it is refused, and says which program.
