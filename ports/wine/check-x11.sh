@@ -207,7 +207,7 @@ sleep 20; shot end
 fi
 mon quit; qemu=; sleep 2
 cd "$root"
-for f in boot.txt np.txt np.err x.log fonts.txt nd.txt; do
+for f in boot.txt np.txt np.err x.log fonts.txt nd.txt ${FILES:-}; do
     tools/in-container.sh test tools/ext2-disk.py mcopy -o -i $rel/disk.img ::/home/user/$f $rel/shots/$f >/dev/null 2>&1 || true
 done
 rm -f $w/disk.img

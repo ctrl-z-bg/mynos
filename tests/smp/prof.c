@@ -44,10 +44,11 @@ static int find(const char * name)
   for (i = 0; i < n; i++) { pid0[i] = ps[i].pid; ms0[i] = busy(ps[i].pid); }
   usleep(300000);
   for (i = 0; i < n; i++) {
-    unsigned int d;
+    int d;
     if (pid0[i] == getpid() || (strcmp(name, "-") && !strstr(ps[i].name, name))) continue;
-    d = busy(pid0[i]) - ms0[i];
-    if (d >= most) { most = d; best = pid0[i]; }
+    /* (less than before: a thread ended meanwhile, or it is not ours) */
+    d = (int)(busy(pid0[i]) - ms0[i]);
+    if (d >= (int)most) { most = d; best = pid0[i]; }
   }
   for (i = 0; i < n; i++) if (ps[i].pid == best) printf("prof: %.16s %d used %u ms of 300\n", ps[i].name, best, most);
   return best;
