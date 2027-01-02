@@ -103,6 +103,26 @@ static int isRamdiskFrame(paddr_t f)
 #endif
 }
 
+/* an entry counted in its page table's used (physicalmem.h): a user
+   frame, not the RAM disk's (what __OS_residentPages always counted) */
+static int counted(pte_t e)
+{
+  return HAS_FRAME(e) && (e & PF_USER) && !isRamdiskFrame(PTE_FRAME(e));
+}
+
+/* (paging.h) every table is reached through the direct map: the entry's
+   address says its table's frame. The frame's contents seen by every
+   processor before the entry that maps it (mynos-xp1a, paging.h) */
+void pte_set(pte_t * p, pte_t v)
+{
+  int d;
+  v = pte_hw(v);
+  d = counted(v) - counted(*p);
+  if (d) pmem_usedAdd((uint32_t)(((paddr_t)p - DIRECT_MAP) >> 12), d);
+  __asm__ volatile ("dsb ishst" : : : "memory");
+  *p = v;
+}
+
 /* a new space: the kernel's halves shared, the process's PDPT empty */
 /* a table entry: the next table's real address (mm.c) */
 pte_t arch_table_entry(paddr_t table);
@@ -371,6 +391,7 @@ static void freeSpace(paddr_t top)
   pte_t * pml4 = PHYS_TO_VIRT(top);
   pte_t * pdpt = PHYS_TO_VIRT(PTE_FRAME(pml4[0]));
   int i, j, k;
+  uint32_t n;
   for (i = 1; i < 512; i++) {
     pte_t * pd;
     if (!(pdpt[i] & PF_PRESENT)) continue;
@@ -379,8 +400,22 @@ static void freeSpace(paddr_t top)
       pte_t * pt;
       if (!(pd[j] & PF_PRESENT)) continue;
       pt = PHYS_TO_VIRT(PTE_FRAME(pd[j]));
+      n = 0;
       for (k = 0; k < 512; k++)
-	if (HAS_FRAME(pt[k])) unsetFrame(PTE_FRAME(pt[k]));
+	if (HAS_FRAME(pt[k])) {
+	  n += counted(pt[k]);
+	  unsetFrame(PTE_FRAME(pt[k]));
+	}
+      /* (the table's count as it should be: every entry written through
+	 pte_set. Said, never mended: a count off is a write that bypassed
+	 it, the test suite's to find, mynos-1ryo) */
+      if (n != pmem_used(PTE_FRAME(pd[j]) >> 12)) {
+	printk("rss: a page table of ");
+	print_uint(n);
+	printk(" user frames counted ");
+	print_uint(pmem_used(PTE_FRAME(pd[j]) >> 12));
+	print_char('\n');
+      }
       unsetFrame(PTE_FRAME(pd[j]));
     }
     unsetFrame(PTE_FRAME(pdpt[i]));
@@ -409,11 +444,13 @@ void freeAddressSpace(process_descriptor_t * d)
   d->processData = NULL;
 }
 
+/* (the sum of its page tables' counts, pte_set's: one word for 2 MB, not
+   one for each page, under the big lock: mynos-1ryo) */
 uint32_t __OS_residentPages(process_descriptor_t * p)
 {
   pte_t * pml4, * pdpt;
   uint32_t n = 0;
-  int i, j, k;
+  int i, j;
   if (p == NULL || !p->isAlive || p->tss == NULL) return 0;
   pml4 = PHYS_TO_VIRT(THREAD_SPACE(p->tss));
   pdpt = PHYS_TO_VIRT(PTE_FRAME(pml4[0]));
@@ -421,15 +458,8 @@ uint32_t __OS_residentPages(process_descriptor_t * p)
     pte_t * pd;
     if (!(pdpt[i] & PF_PRESENT)) continue;
     pd = PHYS_TO_VIRT(PTE_FRAME(pdpt[i]));
-    for (j = 0; j < 512; j++) {
-      pte_t * pt;
-      if (!(pd[j] & PF_PRESENT)) continue;
-      pt = PHYS_TO_VIRT(PTE_FRAME(pd[j]));
-      for (k = 0; k < 512; k++)
-	if (HAS_FRAME(pt[k]) && (pt[k] & PF_USER) &&
-	    !isRamdiskFrame(PTE_FRAME(pt[k])))
-	  n++;
-    }
+    for (j = 0; j < 512; j++)
+      if (pd[j] & PF_PRESENT) n += pmem_used(PTE_FRAME(pd[j]) >> 12);
   }
   return n;
 }
@@ -495,23 +525,23 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
       for (k = 0; k < 512; k++) {
 	pte_t e = spt[k];
 	if (IS_NOACCESS_ENTRY(e)) {           /* no access: the frame shared */
-	  dpt[k] = e;
+	  pte_set(&dpt[k], e);
 	  pmem_set(PTE_FRAME(e) >> 12);
 	  continue;
 	}
-	if (!(e & PF_PRESENT)) { dpt[k] = e; continue; }
+	if (!(e & PF_PRESENT)) { pte_set(&dpt[k], e); continue; }
 	if (!(e & PF_USER)) {                 /* the kernel's: a copy */
 	  paddr_t f = new_frame();
 	  if (f == 0) { nomem = 1; break; }
 	  kmemcpy(PHYS_TO_VIRT(f), PHYS_TO_VIRT(PTE_FRAME(e)), PAGE_SIZE);
-	  dpt[k] = f | PTE_FLAGS(e);
+	  pte_set(&dpt[k], f | PTE_FLAGS(e));
 	  continue;
 	}
 	if (!(e & PF_SHARED) && (e & PF_READWRITE) && !(e & PF_COW)) {
 	  pte_set(&spt[k], (e | PF_COW) & ~(pte_t)PF_READWRITE);
 	  e = spt[k];
 	}
-	dpt[k] = e;
+	pte_set(&dpt[k], e);
 	if (!isRamdiskFrame(PTE_FRAME(e))) pmem_set(PTE_FRAME(e) >> 12);
       }
       if (nomem) break;

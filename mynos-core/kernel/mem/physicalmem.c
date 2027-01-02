@@ -91,11 +91,10 @@ void pmem_createPhyMemManager() {
   for (i = 0; i < __total_phy_pages; i++) {
     if (!__IS_PHYSICAL_PAGE_FREE(i)) {
       pmemdes.page[i].countref = 1;
-      // TODO FLAGS!!!
     } else {
       pmemdes.page[i].countref = 0;
-      // TODO FLAGS!!!
     }
+    pmemdes.page[i].used = 0;
   }
 
   /* ok, the manager exists */

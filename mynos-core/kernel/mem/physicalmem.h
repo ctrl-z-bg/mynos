@@ -29,7 +29,7 @@
 /* Physical Page Descriptor Type */
 typedef struct {
   /* a page table's frame: how many of its entries hold a user frame
-     (x86-64's pte_set keeps it; __OS_residentPages sums them, mynos-1ryo);
+     (each architecture's pte_set keeps it; __OS_residentPages sums them, mynos-1ryo);
      0 when the frame is taken (pmem_set) */
   ushort16_t used;
   ushort16_t countref;
