@@ -20,6 +20,7 @@ type item = {
   extra : string;               (* the device's own words: its class, its interfaces *)
   driver : string;              (* its drivers this boot; "" none *)
   running : bool;               (* all of them running (or none named) *)
+  by : string list;             (* the services that drive it: the table's, or who holds it *)
 }
 
 type t = {
@@ -82,7 +83,8 @@ let item s ~kind ~place ~ids ?(extra = "") (v : Table.verdict) =
     match v.status with
     | Table.Supported | Table.Partial -> drivers_state s v.drivers
     | _ -> ("", true) in
-  { kind = (if v.kind = "" then kind else v.kind); place; ids; verdict = v; extra; driver; running }
+  let by = match v.status with Table.Supported | Table.Partial -> v.drivers | _ -> [] in
+  { kind = (if v.kind = "" then kind else v.kind); place; ids; verdict = v; extra; driver; running; by }
 
 (* {1 PCI} *)
 
@@ -138,7 +140,8 @@ let usb table s notes =
              driver devd started *)
           let held = List.filter_map (fun (i : Usb.interface) ->
               match holder s i.holder with "" -> None | h -> Some h) d.interfaces in
-          if held <> [] then { it with driver = ""; running = true } else it) devices
+          if held <> [] then { it with driver = ""; running = true; by = List.sort_uniq compare held }
+          else it) devices
 
 (* {1 HD Audio, ACPI} *)
 
@@ -162,7 +165,7 @@ let sound table s notes live =
     List.map (fun (vendor, device, driven) ->
         let v = Table.hda table ~vendor ~device in
         let it = item s ~kind:"sound" ~place:"hda codec" ~ids:(Printf.sprintf "%04x:%04x" vendor device) v in
-        if driven then { it with driver = "soundd drives it"; running = true }
+        if driven then { it with driver = "soundd drives it"; running = true; by = [ "soundd" ] }
         else if v.status = Table.Supported || v.status = Table.Partial then
           { it with driver = "soundd: not the codec it drives"; running = false }
         else it) codecs
