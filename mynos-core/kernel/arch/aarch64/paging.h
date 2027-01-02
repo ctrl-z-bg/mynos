@@ -117,11 +117,12 @@ static inline pte_t pte_hw(pte_t v)
    by the zeroing that lands after them. musl's malloc saw its slots'
    headers change under it (jsd's crashes on a Pi 400 and 500, kheap in
    seconds: mynos-xp1a); x86's ordered stores hide it */
-static inline void pte_set(pte_t * p, pte_t v)
-{
-  __asm__ volatile ("dsb ishst" : : : "memory");
-  *p = pte_hw(v);
-}
+/* (space.c) the store, after pte_hw, and its page table's count of
+   entries with a user frame kept (ppagedes_t's used), as x86-64's: what
+   __OS_residentPages sums, instead of reading every entry of every table
+   under the big lock (mynos-1ryo). Every write of a process's entry goes
+   through here */
+void pte_set(pte_t * p, pte_t v);
 /* ARMv8.0 keeps no accessed and dirty bits for MyNOS: they are kept by
    software, with faults (the pager's clock and write-back, pager.c).
    Use forgotten: the access flag off too, the next access faults;

@@ -6212,6 +6212,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-02** — Names that lead elsewhere (empty, `..`, with a `/` or a NUL), on a damaged or hostile disk or from another machine, are
   left out of every file service's lists by the library (`Fs`, mynos-jdu2): on ext2 and FAT a walk (`cp -r`) never ended, or broke off.
   FAT: the file by its short name. Lane k: `names`, `namesfat`. In `sshfs` from the next nettools.
+- **2027-01-02** — `fatfs`: a machine that stops, or a stick pulled out, between any two writes leaves no cluster in two files (mynos-4qc2).
+  The FAT's sectors go to the disk in an order in which no file leads to a cluster still free there; a rename is one write
+  where both entries are in one sector, else both are marked as one file's until it is done, and `fatfs` finishes it when it next reads
+  either folder; a file renamed over another (every `Save`) takes its entry, so that the name is there all the time, and keeps its
+  date. Lane k, `cutsfat`: the disk after every one of 2900 writes, FAT16 and FAT32 (`tests/ext2/fatcuts.py`).
 - **2027-01-02** — UHCI, the USB 1.1 controllers of Intel's chipsets and VIA's (mynos-r9g1, `services/usb/uhci.c`): keyboards and mice
   that an EHCI without a hub of its own hands over (ICH4 to ICH10), and all of USB on PCs before USB 2; sticks too. Up to 12 controllers
   (an ICH9 has 8). No isochronous transfers, as on OHCI. Lane c: `sec_uhci`, a low-speed keyboard made of a script

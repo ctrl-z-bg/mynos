@@ -196,9 +196,16 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 void * arch_cow_window(paddr_t * phys);
 
 
-/* an entry written (mem/, the pager): on x86 a store; an architecture
-   whose entries carry more than MyNOS's bits sets them here (aarch64) */
-static inline void pte_set(pte_t * p, pte_t v) { *p = v; }
+/* an entry of a process's page table written (mem/, the pager, the
+   loader, fork, IPC's pages): a store, and its table's count of entries
+   with a user frame kept (ppagedes_t's used, space.c): what
+   __OS_residentPages sums, instead of reading every entry of every table
+   (mynos-1ryo). The table's frame from the entry's address, as the
+   current space maps it (the recursive window, another process's
+   window, a kernel alias). Every write that gives an entry a user frame
+   or takes it away goes through here; flags changed in place (the
+   copy-on-write mark, PF_SHARED) need not */
+void pte_set(pte_t * p, pte_t v);
 /* the pager's clock: the page's use, its writes, forgotten */
 static inline void pte_mark_old(pte_t * p) { *p &= ~(pte_t)0x20; }      /* accessed */
 static inline void pte_mark_clean(pte_t * p) { *p &= ~(pte_t)0x40; }    /* dirty */

@@ -37,7 +37,8 @@ tables.
   disks and Ventoy's sticks the FAT one is what starts a PC.
 - **The order of writing**: bitmap, FAT, entries; a file removed or cut, the
   entry first. A stick pulled at any moment has at worst clusters that are
-  nobody's, never one of two files.
+  nobody's, never one of two files, but for a rename cut between its two writes
+  (two names of one file: read only at the next mount; mynos-9hl9).
 - **Left dirty** (pulled while it was written): walked before it is mounted, and
   clusters that files have but the bitmap says are free are marked. It stays
   marked dirty, so that Windows or `fsck.exfat` looks at it and finds the

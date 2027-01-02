@@ -386,14 +386,14 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       int file, prot = pageProt(elf_phdata, elf_ex.e_phnum, chunkBase + k * PAGE_SIZE, &file);
       if (k < real) {
 	if (prot)
-	  pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k) | PF_PRESENT |
-	    mem_protFlags(prot);
+	  pte_set(&pt[k], LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k) | PF_PRESENT |
+		  mem_protFlags(prot));
 	else {
-	  pt[k] = 0;
+	  pte_set(&pt[k], 0);
 	  __OS_releasePages(pages + PDPT_ENTRIES * k, 1, 1, 0);
 	}
       } else
-	pt[k] = prot ? mem_protFlags(prot) | PF_LOGICAL_PRESENT : 0;
+	pte_set(&pt[k], prot ? mem_protFlags(prot) | PF_LOGICAL_PRESENT : 0);
     }
     newPD[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_USER | PF_READWRITE | PF_PRESENT;
     lastPT[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_READWRITE | PF_PRESENT;
@@ -421,17 +421,17 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   /* allocate-on-demand the user stack, except its top pages: they hold the
      initial process stack (argc, argv, envp, auxv) */
   for (i = 0; i < USER_STACK_NPAGES - stack.npages; i++)
-    *(pun++) = PF_USER | PF_LOGICAL_PRESENT | PF_READWRITE;
+    pte_set(pun++, PF_USER | PF_LOGICAL_PRESENT | PF_READWRITE);
   for (i = 0; i < stack.npages; i++)
-    *(pun++) = LINEAR_TO_PHYSICAL_ADDRESS(stack.page[i])
-      | PF_USER | PF_PRESENT | PF_READWRITE;
+    pte_set(pun++, LINEAR_TO_PHYSICAL_ADDRESS(stack.page[i])
+	    | PF_USER | PF_PRESENT | PF_READWRITE);
   ALIAS(stackPages, stack.npages);
 
   /* allocate the kernel stack */
   for (i = 0; i < KERNEL_STACK_NPAGES; i++) {
     if ((stackFrame = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
     ALIAS(stackFrame, 1);
-    *(pun++) = LINEAR_TO_PHYSICAL_ADDRESS(stackFrame) | PF_READWRITE | PF_PRESENT;
+    pte_set(pun++, LINEAR_TO_PHYSICAL_ADDRESS(stackFrame) | PF_READWRITE | PF_PRESENT);
     /* at the end of this cycle stackData points to the last kernel
        stack page of the new process, mapped in the current process page */
     stackData = stackFrame;
@@ -442,7 +442,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
     if ((currPF = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
     ALIAS(currPF, 1);
     kbzero(currPF, PAGE_SIZE);
-    *(pun++) = LINEAR_TO_PHYSICAL_ADDRESS(currPF) | PF_READWRITE | PF_PRESENT;
+    pte_set(pun++, LINEAR_TO_PHYSICAL_ADDRESS(currPF) | PF_READWRITE | PF_PRESENT);
   }
   
   /* copy the first shared entries in the PTs images */
@@ -549,23 +549,35 @@ static int isRamdiskPT(uint32_t frame) {
 #define isRamdiskPT(frame) 0
 #endif
 
+/* an entry counted in its page table's used (physicalmem.h): a user
+   frame (what __OS_residentPages always counted; the RAM disk's tables,
+   shared by all, are never summed) */
+static int counted(pte_t e) {
+  return HAS_FRAME(e) && (e & PF_USER);
+}
+
+/* (paging.h) */
+void pte_set(pte_t * p, pte_t v) {
+  int d = counted(v) - counted(*p);
+  if (d) pmem_usedAdd(arch_virt_to_phys((vaddr_t)p) >> 12, d);
+  *p = v;
+}
+
 /* a live process's pages in memory: present user pages of its own
    page tables (the RAM disk's, shared by all, apart), for sysmonitor
-   (native 38) */
+   (native 38): the sum of its tables' counts, pte_set's, one word for
+   4 MB, not one for each page (mynos-1ryo) */
 uint32_t __OS_residentPages(process_descriptor_t * p) {
-  uint32_t * w, saved, unused, i, j, n = 0;
+  uint32_t * w, saved, i, n = 0;
   uint32_t pdFrame;
   if (p == NULL || !p->isAlive || p->tss == NULL) return 0;
   pdFrame = ((uint32_t)p->tss->pgdir) >> 12;
+  /* (the directory alone in the window: no table mapped after it) */
   w = __mem_mapFrame(pdFrame, &saved);
   for (i = _asm_last_kernel_page_dir_entry_used + 1; i < LAST_PDPT_INDEX; i++) {
-    uint32_t pde;
-    w = __mem_mapFrame(pdFrame, &unused);
-    pde = w[i];
+    uint32_t pde = w[i];
     if (!(pde & PF_PRESENT) || isRamdiskPT(pde >> 12)) continue;
-    w = __mem_mapFrame(pde >> 12, &unused);
-    for (j = 0; j < PDPT_ENTRIES; j++)
-      if (HAS_FRAME(w[j]) && (w[j] & PF_USER)) n++;
+    n += pmem_used(pde >> 12);
   }
   __mem_unmapFrame(saved);
   return n;
@@ -609,7 +621,7 @@ vaddr_t __OS_mapRamdisk(void) {
  * page tables and the shared RAM disk ones are not the process's.
  */
 void __OS_freeSpaceFrames(uint32_t pdFrame, uint32_t mirrorFrame) {
-  uint32_t * w, saved, unused, i, j;
+  uint32_t * w, saved, unused, i, j, n;
   int pdSeen = 0;
 
   /* one window: map the directory to read an entry, then its table */
@@ -622,12 +634,24 @@ void __OS_freeSpaceFrames(uint32_t pdFrame, uint32_t mirrorFrame) {
     ptFrame = pde >> 12;
     if (!(pde & PF_PRESENT) || isRamdiskPT(ptFrame)) continue;
     w = __mem_mapFrame(ptFrame, &unused);
+    n = 0;
     for (j = 0; j < PDPT_ENTRIES; j++)
       if (HAS_FRAME(w[j])) {
 	/* the page directory is mapped as a page too (top area) */
 	if ((w[j] >> 12) == pdFrame) pdSeen = 1;
+	n += counted(w[j]);
 	unsetFrame(w[j] >> 12);
       }
+    /* (the table's count as it should be: every entry written through
+       pte_set. Said, never mended: a count off is a write that bypassed
+       it, the test suite's to find, mynos-1ryo) */
+    if (n != pmem_used(ptFrame)) {
+      printk("rss: a page table of ");
+      print_uint(n);
+      printk(" user frames counted ");
+      print_uint(pmem_used(ptFrame));
+      print_char('\n');
+    }
     unsetFrame(ptFrame);
   }
   __mem_unmapFrame(saved);
@@ -688,7 +712,7 @@ static uint32_t copy_page_table(uint32_t ptp, uint32_t * ptc) {
 	   ro check is not done in superuser mode, so cow cannot work) */
 	if (!(*pte & PF_USER)) {
 	  if ((pf = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return -1;
-	  ptc[i] = LINEAR_TO_PHYSICAL_ADDRESS(pf) | flags;
+	  pte_set(&ptc[i], LINEAR_TO_PHYSICAL_ADDRESS(pf) | flags);
 	  
 	  /* copy the page frame */
 	  kmemcpy((void*)pf, (void*)__MEM_LINEAR_ADDRESS(ptp, i, 0), 
@@ -705,21 +729,21 @@ static uint32_t copy_page_table(uint32_t ptp, uint32_t * ptc) {
 	    INVALIDATE_THE_CACHE(__MEM_LINEAR_ADDRESS(ptp, i, 0));
 	  }
 	  /* anyway copy the pte...*/
-	  ptc[i] = *pte;
+	  pte_set(&ptc[i], *pte);
 	  /* ... and increment the page references counter */
 	  pmem_set((*pte)>>12);
 	}
       } else  // logical allocated
-	ptc[i] = flags;
+	pte_set(&ptc[i], flags);
     } else if (IS_NOACCESS_ENTRY(*pte)) {
       /* a page with no access: its frame shared, one more reference (made
 	 writable later, copy-on-write then: regcalls.c) */
-      ptc[i] = *pte;
+      pte_set(&ptc[i], *pte);
       pmem_set((*pte) >> 12);
     } else if (IS_PAGER_ENTRY(*pte))
-      ptc[i] = *pte;   /* the external pager's: the child asks it too */
+      pte_set(&ptc[i], *pte);   /* the external pager's: the child asks it too */
     else
-      ptc[i] = 0;
+      pte_set(&ptc[i], 0);
   }
   return 1;
 }
