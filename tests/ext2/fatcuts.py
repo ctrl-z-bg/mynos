@@ -190,7 +190,7 @@ def judge(a):
             elif what == "END": stays = None
             # (a file made less than a second before, and not asked for by an
             # fsync, may not be there yet: then from when it is, mynos-69f2)
-            elif what == "STAYS": stays = p; seen = p in kept
+            elif what == "STAYS": stays = p; seen = p in kept or type(v) is not Volume   # (exFAT: at once)
             elif what == "SAFE": promised[p] = ("D",) if x[0] == "dir" else (int(x[0]), x[1]); ended = True
             elif what == "GONE": promised[p] = None; ended = True
             i += 1
