@@ -130,9 +130,12 @@ else trap 'rm -rf "$tmp"' EXIT; fi
 disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img diskpair=tests/fat/fat16.img fs=fatfs fsp=fatfs
 if [ -n "${EXT2DISK:-}" ]; then
     [ -n "${MYNOS_TEST_CONTAINER:-}" ] || { echo "run-tests.sh: EXT2DISK=1 only in the test container (tools/run-tests-all.sh)" >&2; exit 2; }
+    # (the packages' disk 16 MB larger: an ext2 one has some 4 MB less for
+    # files than the FAT one, and Ariadne, the last installed there, needs
+    # 24 MB: its archive, its files and its program in /usr/local/bin)
     for i in 16 32 emu; do
-        eval "from=\$disk$i"
-        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
+        eval "from=\$disk$i"; more=0; [ $i != 32 ] || more=16
+        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576 + more)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
     done
     # (the two machines' of lane h 4 MB larger: a 16 MB ext2 has 1 MB of
     # inodes, and their recordings filled the rest)
