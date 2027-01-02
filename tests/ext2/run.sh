@@ -17,6 +17,7 @@
 #   held           the same, and the host holds one write for 12 s: the driver
 #                  waits (mynos-mii0)
 #   save, savefat  module Save on a disk that fills, ext2 and FAT, and in /tmp
+#   cutsfat        FAT, the disk as it was after every one of the writes (fatcuts.py)
 #   shaky          ext2 and FAT on disks that refuse some writes, all from one on,
 #                  or a sector (shaky.py)
 #   system         the whole system on an ext2 disk, /boot beside it (system.py)
@@ -40,6 +41,9 @@ cd "$(dirname "$0")/../.."
 case $1 in check*)
     for i in 1k 2k 4k mix; do tests/ext2/checkbroken.py tests/ext2/$i.img ${1#check}000 ${COUNT:-400} & done; wait; exit 0 ;;
 system) python3 tests/ext2/system.py; exit 0 ;;
+cutsfat) python3 tests/ext2/fatcuts.py fat16 1
+    # (a FAT32's image is longer than a string may be on the i386)
+    [ "${ARCH:-i386}" = i386 ] || python3 tests/ext2/fatcuts.py fat32 2; exit 0 ;;
 shaky)
     for i in "ext2 900 9" "ext2 700 0" "ext2 bad 1" "fat16 425 9" "fat16 1301 9 6" "fat16 700 0" "fat16 bad 1" "fat32 560 9"; do echo "$i"; done |
         xargs -P 3 -I{} sh -c 'python3 tests/ext2/shaky.py {}'; exit 0 ;;

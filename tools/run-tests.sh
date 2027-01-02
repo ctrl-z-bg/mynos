@@ -521,14 +521,14 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1 system names" "2k refuse stick cuts2 links check0 unread namesfat" "4k broken0 write1 many programs save savefat shaky"; do
+        for p in "1k disk posix fence held1 system names" "2k refuse stick cuts2 links check0 unread namesfat cutsfat" "4k broken0 write1 many programs save savefat shaky"; do
             ( for i in $p; do
                   v=${VIRTIO:-}; case $i in disk|unread|shaky|held*) v= ;; esac    # (about the driver: ata on a PC)
                   VIRTIO=$v OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true
               done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system names namesfat; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system names namesfat cutsfat; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -4679,6 +4679,11 @@ if [ -f tests/fat/ramdisk.dsk ]; then
              "fat16, 9 writes refused from the 425-th" "fat16, 9 writes refused from the 1301-th" "fat16, all writes refused from the 700-th" \
              "fat16, a sector never written" "fat32, 9 writes refused from the 560-th"; do
         expect "ext2: shaky: $i: ok"                                   # (mynos-tvzi)
+    done
+    for i in "fat16 12" "fat32 4"; do                                  # a FAT disk, cut after any write (mynos-4qc2)
+        [ "${ARCH:-i386} ${i% *}" = "i386 fat32" ] && continue
+        expect "ext2: fatcuts: ${i% *}: after every write, each cluster in one file, and nothing lost: ok"
+        expect "ext2: fatcuts: $(echo $i | sed 's/ /: /') of them used again: ok"
     done
     expect "ext2: cuts: every disk repaired by ext2fs's own check, nothing lost: ok"
     if [ "$(grep -ac '^ext2: check: 400 disks broken at random: .*: ok' "$log")" = 4 ]; then echo "ok    ext2: check: 1600 disks broken at random refused untouched, or repaired"
