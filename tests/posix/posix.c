@@ -525,11 +525,13 @@ static void pipes(void)
   f.fd = p[0]; f.events = POLLIN;
   check("  poll: nothing to read", poll(&f, 1, 0) == 0);
   wfd = p[1];
+  /* (from before the thread: a check's line takes 25 ms to the serial port,
+     of the 100 that it waits; mynos-iz33) */
+  t0 = ms_now();
   pthread_create(&t, NULL, late, NULL);
   /* (with another thread: musl's own would tell it by a signal, and end us) */
   check("  seteuid, setgroups: the one user is 0", seteuid(0) == 0 && setuid(getuid()) == 0
         && setgroups(0, NULL) == 0 && setegid(7) == 0 && setegid(0) == 0 && seteuid(7) == -1 && errno == EINVAL);
-  t0 = ms_now();
   n = poll(&f, 1, 3000);
   check("  poll waits for another thread's write", n == 1 && (f.revents & POLLIN)
         && ms_now() - t0 >= 80 && ms_now() - t0 < 1000);
@@ -2782,14 +2784,16 @@ static void self_stops(void)
     pthread_create(&t, NULL, spin_shared, NULL);
     while (*spun_shared < 1000) ;
     raise(SIGSTOP);
-    _exit(10);
+    /* (not before the other thread has had its turn: mynos-vgq4) */
+    b = *spun_shared;
+    for (end = ms_now() + 2000; *spun_shared == b && ms_now() < end; ) ;
+    _exit(*spun_shared != b ? 10 : 13);
   }
   i = stopped_by(pid, SIGSTOP);
   a = *spun_shared; usleep(100000); b = *spun_shared;
   check("  with a second thread at work: it stops too", i && a == b && a >= 1000);
   kill(pid, SIGCONT);
-  usleep(50000);
-  check("  and goes on after SIGCONT", *spun_shared > b && status_of(pid) == 10);
+  check("  and goes on after SIGCONT", status_of(pid) == 10 && *spun_shared > b);
   munmap((void *)spun_shared, 4096);
 
   if ((pid = fork()) == 0) { for (i = 0; i < 200; i++) raise(SIGSTOP); _exit(11); }
