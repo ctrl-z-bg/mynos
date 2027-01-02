@@ -1,0 +1,34 @@
+model: D a
+model: D a/b
+model: D a/b/c
+model: D holes
+model: D more
+model: D Été 日本
+model: F Case 8 ffb0347a836ff32dd3b3218cae1f15f7
+model: F LongNameForDos.text 4 9f77f26c315725a34de4c706aeedfe7f
+model: F a/b/c/deep.txt 6 b1946ac92492d2347c6235b4d2611184
+model: F a/second name 700 65a36795916b4ea2821623adbfd93f29
+model: F case 6 d15dbfcb847653913855e21370d83af1
+model: F empty 0 d41d8cd98f00b204e9800998ecf8427e
+model: F long 1 1 2db95e8e1a9267b7a1188556b2013b33
+model: F long 200001 200001 f32504c79cb75a6da2933329622dc3c7
+model: F long 4095 4095 4005423067d39a9b8a377b2bac07175a
+model: F long 4096 4096 2e063a612e39604d5358241c64bb94c9
+model: F long 4097 4097 ca3bdabb1cdeec5c0a30ae5d9740b711
+model: F long 511 511 8502b0d8190931a4b85dec36266179bd
+model: F long 512 512 33fbb1ac16d70708e38653c4309b044c
+model: F long 513 513 afbddd3edb5e5b45758980cad06f759a
+model: F long 65536 65536 578e21e8f3b688cdb0d3bc4de76affaf
+model: F long 700 700 65a36795916b4ea2821623adbfd93f29
+model: F pieces 90112 571ea1611b40c397466422ae642cb945
+model: F streams 9 a196f9208c4cb04242aa4e3287ff5755
+model: F Été 日本/🐧 penguin.txt 5 5f423b7772a80f77438407c8b78ff305
+model: L a/broken link nowhere/è
+model: L junction C:/Users
+model: L link a/b/c/deep.txt
+model: L windows file link a/b/c/deep.txt
+model: L windows link a/b
+model: L wsl a/b/c
+model: M holes 5076 d5bcbfa3771c319cda19e2d04f4534b7
+model: M more 900 0005f6a936e5c74602903ecc44f6c23b
+model: N wof

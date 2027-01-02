@@ -8,6 +8,7 @@ file its bytes. For ever: what is on the disk is what a cut leaves (ext2:
 ext2fs's own check puts it right; FAT: nothing in two files).
 Lines "ext2: shaky: ... ok" or "FAIL". ARCH: as tools/run-qemu.sh."""
 import hashlib, os, re, shutil, signal, subprocess, sys, tempfile, time
+import fatcuts
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 os.environ["PATH"] += ":/usr/sbin:/sbin"
 kind, bad, at, count = sys.argv[1], sys.argv[2] == "bad", int(sys.argv[2].replace("bad", "1")), int(sys.argv[3]); seed = sys.argv[4] if len(sys.argv) > 4 else "1"
@@ -79,7 +80,9 @@ if kind == "ext2":
     if code: wrong.append("e2fsck: " + text[:900])
 else:
     code, text = out("fsck.fat", "-n", img)
-    if code if count else re.search(r"share clusters|Contains a free|Bad start|Start cluster", text): wrong.append("fsck.fat: " + text[:900])
+    if count:
+        if code: wrong.append("fsck.fat: " + text[:900])
+    else: wrong += fatcuts.Volume(open(img, "rb").read()).walk()[1][:4]    # (a file being moved has two names, marked: mynos-4qc2)
 if count:
     there = {}; T = D + "/out"; os.makedirs(T)
     if kind == "ext2": run("debugfs", "-R", "rdump / " + T, img)

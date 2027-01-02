@@ -222,7 +222,7 @@ let service_device s =
   List.find_map (fun p ->
       if String.starts_with ~prefix:p s && s <> "fatfs-boot" then
         Some (String.sub s (String.length p) (String.length s - String.length p))
-      else None) [ "fatfs-"; "ext2-" ]
+      else None) [ "fatfs-"; "ext2-"; "exfat-" ]
 
 (* the devices, each with its size, its model, whether it is the system's
    (where /mnt/disk0 and /boot are) and where it is mounted; [unsure]: what
@@ -289,7 +289,7 @@ let stop_services ~say dev =
       | Some pid ->
         (try Mynos.kill pid with _ -> ());
         if not (wait_for 50 (fun () -> owner service = None)) then bad "%s: its %s (pid %d) does not end" dev service pid
-      | None -> ()) [ "fatfs-" ^ dev; "ext2-" ^ dev ]
+      | None -> ()) [ "fatfs-" ^ dev; "ext2-" ^ dev; "exfat-" ^ dev ]
 
 (* the device's FAT volume, mounted at /mnt/DEV by a fatfs of its own (as
    the system's fatfs starts one for a drive put in: its watch may have

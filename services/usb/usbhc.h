@@ -12,7 +12,7 @@
 /*
  * usbd's two halves (doc/decisions/usb.md, choice 8): the common part
  * (usbd.c: devices, hubs, keyboards and mice, usb/1) and a controller's
- * (xhci.c, dwc2.c), which it reaches through struct usb_hc only. An
+ * (xhci.c, dwc2.c, ehci.c, ohci.c, uhci.c), which it reaches through struct usb_hc only. An
  * endpoint is named by its address (0x81: IN 1); the common part's
  * buffers are ordinary memory, each controller copying through DMA
  * memory of its own. A transfer's end is told in xHCI's completion codes,

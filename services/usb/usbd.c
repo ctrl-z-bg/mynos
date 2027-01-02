@@ -58,10 +58,11 @@ struct usb_hc * xhci_find(void);
 struct usb_hc * dwc2_find(void);
 int ehci_find(struct usb_hc ** out, int max);   /* (USB 2's: an old PC's, ehci.c) */
 int ohci_find(struct usb_hc ** out, int max);   /* (USB 1.1's: EHCI's companions on AMD's, ohci.c) */
+int uhci_find(struct usb_hc ** out, int max);   /* (the same on Intel's and VIA's, uhci.c) */
 
 /* ---- the controllers ---- */
 
-#define MAXHC 8                          /* (the ASUS X501U: an xHCI, two EHCIs, two OHCIs) */
+#define MAXHC 12                         /* (an ICH9: two EHCIs, six UHCIs; and an xHCI on a card) */
 static struct usb_hc * hcs[MAXHC];
 static int nhcs;
 
@@ -1912,8 +1913,9 @@ int main(void)
   if (!nhcs && (h = dwc2_find()) != NULL) hcs[nhcs++] = h;   /* (a Pi 3's, a Zero 2 W's) */
   nhcs += ehci_find(hcs + nhcs, MAXHC - nhcs);              /* (a PC's USB 2: the N510's) */
   nhcs += ohci_find(hcs + nhcs, MAXHC - nhcs);              /* (its USB 1.1 companions: the X501U's) */
+  nhcs += uhci_find(hcs + nhcs, MAXHC - nhcs);              /* (and Intel's) */
   if (!nhcs) {
-    mynos_log("usbd: no USB controller (xHCI, DWC2, EHCI)\n");
+    mynos_log("usbd: no USB controller (xHCI, DWC2, EHCI, OHCI, UHCI)\n");
     return 0;                         /* by choice: init does not start it again */
   }
   for (n = 0; n < nhcs; n++) hcs[n]->number = n + 1;

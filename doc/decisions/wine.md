@@ -519,6 +519,21 @@ the mesa package (26.3.3-2), which the package now depends on.
   (next 73721866): 86 ms (`tests/wsstall.c`, `tests/writecost.c`).
 - *Not there:* Vulkan, CSMT, display mode changes, MIDI.
 
+**11.0nb5** (2027-01-02, mynos-5xe5): wined3d's command thread (CSMT) on,
+as Wine has it: `patch-dlls_wined3d_wined3d__main.c` gone. Its 0-1 frames
+a second were not the hand-over between the threads but libmynos's
+`getrusage`: Wine's `NtYieldExecution` asks for `RUSAGE_THREAD` before and
+after each `sched_yield`, and the answer came from procstat, which counts
+the pages in memory through every page table of the process, under the
+kernel's lock (about 2 ms in Wine's space); wined3d's thread yields in a
+loop waiting for its command thread, and every other one waited for the
+lock. `RUSAGE_THREAD` is now the thread's own time alone (next c62490e7,
+`tests/smp/rusage`). Measured with the registry's `csmt` at 1 on 11.0nb4,
+the value that is now the default: Direct3D 9, 1 frame a second before,
+24-32 after, 30-31 with CSMT off, on a PC in QEMU with KVM (softpipe,
+`tests/gl.c`: a triangle, nothing for the program's own thread to do
+meanwhile, so nothing for CSMT to win either).
+
 ## X's extensions (2026-12-30, mynos-m3mx.25)
 
 Wine's X11 driver loads an extension's library by name when configure

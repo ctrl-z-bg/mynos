@@ -199,7 +199,8 @@ too. On a FAT disk, and in `/tmp`, what keeps people apart is where a file is: e
 home is its user's (6.14); on other ext2 drives permissions are shown and stop nobody.
 FAT keeps one of them, whether a file may be written. **Dates**: ext2 and
 `/tmp` keep the last change and the last reading that a program sets; FAT
-the last change, by two seconds, and the day of the last reading.
+the last change, by two seconds, and the day of the last reading; exFAT
+both, and, as FAT, whether a file may be written.
 
 **Changing only the case of a name.** `mv Notes.txt notes.txt` on
 `/home/user` renames the file: the names are the same file to FAT, and the
@@ -456,7 +457,9 @@ namespace's processes only (`doc/decisions/proc.md`).
 **Mounted while running.** A USB stick (or a second card) put in while
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
 `fatfs` of its own, which the disk's `fatfs` starts when it sees the
-drive; taken out, it is unmounted. Before you take it out, `eject usb0`
+drive; taken out, it is unmounted. Sticks and disks formatted as FAT, as
+exFAT (most of those over 32 GB) and as ext2 are read and written. One formatted
+as NTFS (Windows' external disks) or ext4 (Linux's) is read only: copy your files off it. Before you take it out, `eject usb0`
 (or the Eject button in Files): everything is written, the folder goes, and
 the drive is let go; it comes back when it is plugged in again. While a
 program has a file open there it is refused, and says which program.

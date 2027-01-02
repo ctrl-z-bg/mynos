@@ -223,6 +223,10 @@ val connect : string -> client
 (** The file service registered under this name: "memrofs", "tmpfs",
     "fatfs". *)
 
+(** A name that no program may see: empty, [.], [..], with a [/] or a NUL. A
+    [List]'s answer never has one, whatever the disk or the other machine says. *)
+val misleading : string -> bool
+
 val call : client -> 'a request -> 'a
 (** @raise Ipc.Remote_error with the error's message. *)
 

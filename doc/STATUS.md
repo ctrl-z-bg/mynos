@@ -6209,6 +6209,33 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2027-01-02** — A PC's five Wi-Fi drivers (athd, ath5kd, iwmd; sta.c's rt2860d and brcmsd) scan again before a join if their list of networks is older than 15 s, so at every try again
   (mynos-hgx9): a router started again on another channel was tried for ever on the old one (the TravelMate, off the network for
   hours after a power cut). Compiled; not tried on a machine yet.
+- **2027-01-02** — Names that lead elsewhere (empty, `..`, with a `/` or a NUL), on a damaged or hostile disk or from another machine, are
+  left out of every file service's lists by the library (`Fs`, mynos-jdu2): on ext2 and FAT a walk (`cp -r`) never ended, or broke off.
+  FAT: the file by its short name. Lane k: `names`, `namesfat`. In `sshfs` from the next nettools.
+- **2027-01-02** — A folder that is, again, one it is in (a damaged disk, or one made on purpose) is listed and not entered, on ext2, FAT and
+  exFAT (an I/O error; mynos-9rep): `cp -r` and `find` went round in it for ever. Lane k: `names`, `namesfat`, `namesexfat`.
+- **2027-01-02** — ext4 drives, read only (mynos-e35k.14): `services/ext4/ext4fs.ml`, `doc/decisions/ext4.md`. The last changes of a drive
+  pulled out of a Linux machine are read from its journal, without writing it. What `ntfsfs` and `ext4fs` have in common is
+  `services/fs/readonly.ml`. Lane k: `sec_ext4` (disks that Linux filled, three of them pulled out, damaged ones, a stick in the whole
+  system). x86-64 and i386; not tried with a real disk.
+- **2027-01-02** — NTFS drives, read only (mynos-e35k.14): `services/ntfs/ntfsfs.ml`, `doc/decisions/ntfs.md`, started as `exfatfs` is
+  for a drive that is plugged in; compressed files and links too. Lane k: `sec_ntfs` (disks filled by ntfs-3g and by Linux's ntfs3,
+  damaged ones, a stick in the whole system). x86-64 and i386; not tried with a real disk, nor with one that Windows wrote.
+- **2027-01-02** — `exfatfs`: the same as `fatfs` below (mynos-9hl9): a stick pulled out during a rename had two names with one file's
+  clusters, and was read only from then on. The next mount's walk finishes the move; saving over a file never leaves its name missing.
+  Lane k: `fatcuts.py exfat`.
+- **2027-01-02** — `fatfs`: a machine that stops, or a stick pulled out, between any two writes leaves no cluster in two files (mynos-4qc2).
+  The FAT's sectors go to the disk in an order in which no file leads to a cluster still free there; a rename is one write
+  where both entries are in one sector, else both are marked as one file's until it is done, and `fatfs` finishes it when it next reads
+  either folder; a file renamed over another (every `Save`) takes its entry, so that the name is there all the time, and keeps its
+  date. Lane k, `cutsfat`: the disk after every one of 2900 writes, FAT16 and FAT32 (`tests/ext2/fatcuts.py`).
+- **2027-01-02** — UHCI, the USB 1.1 controllers of Intel's chipsets and VIA's (mynos-r9g1, `services/usb/uhci.c`): keyboards and mice
+  that an EHCI without a hub of its own hands over (ICH4 to ICH10), and all of USB on PCs before USB 2; sticks too. Up to 12 controllers
+  (an ICH9 has 8). No isochronous transfers, as on OHCI. Lane c: `sec_uhci`, a low-speed keyboard made of a script
+  (`fakedev.py lowkbd`), and the borrowed device on UHCI. Tried in QEMU only.
+- **2027-01-02** — exFAT (mynos-e35k.13): USB sticks over 32 GB and external disks, read and written, by a service of its own
+  (`services/exfat/exfatfs.ml`, `doc/decisions/exfat.md`), started as fatfs is for a drive that is plugged in. Lane k: `sec_exfat`
+  (random operations judged by fsck.exfat; a stick Linux filled; the machine stopped while it writes). Not tried on a real stick.
 - **2027-01-02** — USB drives taken out safely (mynos-e35k.12): `eject usb0`, or Eject in Files: refused, with the program's name, while
   files are open there; else all written (the drive's cache too, an ext2 left clean), unmounted, the drive let go (fs/1's `finish` from a
   program; block/1's new request `eject`), and not mounted again until it is plugged in again. Eight USB drives mounted by themselves, not

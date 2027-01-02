@@ -199,6 +199,9 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `ahci0` | `services/ahci/ahcid.c` | C | io | `driver` | block/1 (a PC's SATA disk, read only unless `/etc/drivers/ahciwrite` names it, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
 | `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
+| `exfat-DEVICE` | `services/exfat/exfatfs.ml` | OCaml | — | fatfs, when an exFAT drive comes | fs/1 |
+| `ntfs-DEVICE` | `services/ntfs/ntfsfs.ml` | OCaml | — | fatfs, when an NTFS drive comes | fs/1, read only |
+| `ext4-DEVICE` | `services/ext4/ext4fs.ml` | OCaml | — | fatfs, when an ext4 drive comes | fs/1, read only |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -350,7 +353,7 @@ without a leading slash; `""` is its root.
 | 2 | `read` | `(fd:I,max:I)` | `S`: up to 16,384 bytes; `""` at the end | yes |
 | 3 | `write` | `(fd:I,data:S)` | `I`: bytes written | |
 | 4 | `seek` | `(fd:I,offset:I,whence:I)` | `I`: the new position | yes |
-| 5 | `list` | `path:S` | `L<(name:S,size:I)>`, size −1: a directory | yes |
+| 5 | `list` | `path:S` | `L<(name:S,size:I)>`, size −1: a directory. Never a name that is empty, `.`, `..`, or has a `/` or a NUL, whatever the disk or the other machine has (`Fs`, mynos-jdu2) | yes |
 | 6 | `remove` | `path:S` | `U` | |
 | 7 | `mkdir` | `path:S` | `U` | |
 | 8 | `rmdir` | `path:S` (empty) | `U` | |
@@ -520,7 +523,7 @@ code 0, and there is no `/home/user`.
 
 - *Other drives* (mynos-ewyy.3): `fatfs.byte DEVICE` serves that block
   service only, as `fatfs-DEVICE`, and mounts it at `/mnt/DEVICE`. The
-  disk's `fatfs` looks every two seconds for `usb0`-`usb3` and `sd1`
+  disk's `fatfs` looks every two seconds for `usb0`-`usb7` and `sd1`
   (not its own): each with a FAT volume gets a `fatfs` of its own. That
   one reads the drive's first sector every two seconds; three failures
   in a row (umsd: "the drive was removed"), it unmounts and ends. Asked
@@ -565,6 +568,41 @@ and modes are enforced on it (`doc/decisions/users.md`, step 5), once it has the
 folders belong to user 0, so on a Linux machine who has the card changes them with
 `sudo`; a home belongs to its user, 1000 the first. `wifi.env` found in `/boot` goes to
 `/etc/secrets` at the start (`doc/decisions/ext2-system-disk.md`).
+
+### exFAT drives
+
+`exfatfs.byte DEVICE` (`services/exfat/exfatfs.ml`, OCaml) serves the exFAT
+volume of a block service as `exfat-DEVICE` and mounts it at `/mnt/DEVICE`;
+the disk's `fatfs` starts one for a drive with such a volume (the whole drive,
+or a partition of an MBR or a GPT), before a FAT one of the same drive. Files of
+any length (1 GB on an i386, as elsewhere), names in any letters, up to 255
+units of UTF-16; `" * : < > ? \ |` are refused in them (`invalid`). Links are not
+there (`invalid`).
+
+Before the first change the volume is marked "dirty", and no longer after two
+quiet seconds: one pulled out in that time is looked at when it comes back (`it was
+not left clean`), and is mounted read only if two files have the same
+clusters. What the disk does not take is owed to it, as for ext2, below. The design:
+`doc/decisions/exfat.md`.
+
+### NTFS drives
+
+`ntfsfs.byte DEVICE` (`services/ntfs/ntfsfs.ml`, OCaml) serves the NTFS volume
+of a block service as `ntfs-DEVICE` and mounts it at `/mnt/DEVICE`, read only;
+the disk's `fatfs` starts one as it does for exFAT. Nothing is ever written to
+the drive: what would change it is refused (`read_only`). NTFS's own
+compression is read; files encrypted by Windows (`denied`) or kept by it in
+another way (`io`) are not, and the log says why. Symbolic links and junctions are
+links. The design: `doc/decisions/ntfs.md`.
+
+### ext4 drives
+
+`ext4fs.byte DEVICE` (`services/ext4/ext4fs.ml`, OCaml) serves the ext4 volume
+of a block service as `ext4-DEVICE` and mounts it at `/mnt/DEVICE`, read only.
+An ext3 that was not left clean is its work too; what `ext2fs` can have is
+`ext2fs`'s. The last changes of a drive pulled out of a Linux machine are read from
+its journal, and the drive is not written. Modes and owners are shown; encrypted files
+are refused (`denied`). The design: `doc/decisions/ext4.md`.
 
 ### ext2 drives
 

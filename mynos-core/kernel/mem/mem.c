@@ -447,7 +447,7 @@ void * __OS_releasePages(void *pageaddr, unsigned int npages,
 #endif
 
     /* let's zero the page table entry */
-    *pte = 0;
+    pte_set(pte, 0);
 
     /* invalidate the cache */
     INVALIDATE_THE_CACHE(addr);

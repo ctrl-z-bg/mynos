@@ -130,9 +130,12 @@ else trap 'rm -rf "$tmp"' EXIT; fi
 disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img diskpair=tests/fat/fat16.img fs=fatfs fsp=fatfs
 if [ -n "${EXT2DISK:-}" ]; then
     [ -n "${MYNOS_TEST_CONTAINER:-}" ] || { echo "run-tests.sh: EXT2DISK=1 only in the test container (tools/run-tests-all.sh)" >&2; exit 2; }
+    # (the packages' disk 16 MB larger: an ext2 one has some 4 MB less for
+    # files than the FAT one, and Ariadne, the last installed there, needs
+    # 24 MB: its archive, its files and its program in /usr/local/bin)
     for i in 16 32 emu; do
-        eval "from=\$disk$i"
-        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
+        eval "from=\$disk$i"; more=0; [ $i != 32 ] || more=16
+        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576 + more)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
     done
     # (the two machines' of lane h 4 MB larger: a 16 MB ext2 has 1 MB of
     # inodes, and their recordings filled the rest)
@@ -499,6 +502,52 @@ if [ -f tests/fat/ramdisk.dsk ]; then
 fi
 }
 
+sec_exfat() {
+# exfatfs (mynos-e35k.13): operations at random on clusters of several sizes,
+# judged by fsck.exfat and a reader of the test's; a stick that Linux filled;
+# the machine stopped dead while it writes. Each a boot, two at once
+if [ -f services/exfat/exfatfs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 1 600 4K; LIMIT=$((120 * slow)) tests/exfat/run.sh linux
+      for i in 0 13 15; do LIMIT=$((60 * slow)) tests/exfat/run.sh broken $i; done ) > "$tmp/exfat1" 2>&1 &
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 2 600 64K; LIMIT=$((120 * slow)) tests/exfat/run.sh cut 3 1000
+      LIMIT=$((120 * slow)) python3 tests/ext2/fatcuts.py exfat 1 ) > "$tmp/exfat2" 2>&1 &
+    wait
+    cat "$tmp/exfat1" "$tmp/exfat2" >> "$part"
+fi
+}
+
+sec_ntfs() {
+# ntfsfs (mynos-e35k.14): disks that ntfs-3g and Linux's ntfs3 filled, read whole;
+# names that lead elsewhere; damaged ones; a stick in the whole system. Each a
+# boot, three at once
+if [ -f services/ntfs/ntfsfs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    export LIMIT=$((100 * slow))
+    ( for i in plain small names; do tests/ntfs/run.sh $i; done ) > "$tmp/ntfs1" 2>&1 &
+    ( for i in linux large 4k; do tests/ntfs/run.sh $i; done; tests/ntfs/run.sh broken 5 small ) > "$tmp/ntfs2" 2>&1 &
+    ( for i in 7 19; do tests/ntfs/run.sh broken $i; done
+      [ ! -f system/ramdisk.dsk ] || LIMIT=$((240 * slow)) tests/ntfs/run.sh stick ) > "$tmp/ntfs3" 2>&1 &
+    wait
+    unset LIMIT
+    cat "$tmp/ntfs1" "$tmp/ntfs2" "$tmp/ntfs3" >> "$part"
+fi
+}
+
+sec_ext4() {
+# ext4fs (mynos-e35k.14): disks that Linux filled, three of them pulled out (the
+# journal), read whole; damaged ones; a stick in the whole system, its ext4 beside
+# an EFI partition. Each a boot, three at once
+if [ -f services/ext4/ext4fs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    export LIMIT=$((100 * slow))
+    ( for i in plain small cut; do tests/ext4/run.sh $i; done ) > "$tmp/ext41" 2>&1 &
+    ( for i in odd old data; do tests/ext4/run.sh $i; done ) > "$tmp/ext42" 2>&1 &
+    ( tests/ext4/run.sh broken 19 small; tests/ext4/run.sh broken 26 plain; tests/ext4/run.sh broken 5 cut; tests/ext4/run.sh broken 7 old
+      [ ! -f system/ramdisk.dsk ] || LIMIT=$((240 * slow)) tests/ext4/run.sh stick ) > "$tmp/ext43" 2>&1 &
+    wait
+    unset LIMIT
+    cat "$tmp/ext41" "$tmp/ext42" "$tmp/ext43" >> "$part"
+fi
+}
+
 sec_ext2() {
 # ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
 # MyNOS and compared with the folder; disks to refuse, a USB stick, images
@@ -508,14 +557,14 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1 system" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 many programs save savefat shaky"; do
+        for p in "1k disk posix fence held1 system names" "2k refuse stick cuts2 links check0 unread namesfat namesexfat cutsfat" "4k broken0 write1 many programs save savefat shaky"; do
             ( for i in $p; do
                   v=${VIRTIO:-}; case $i in disk|unread|shaky|held*) v= ;; esac    # (about the driver: ata on a PC)
                   VIRTIO=$v OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true
               done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system names namesfat namesexfat cutsfat; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -606,11 +655,20 @@ if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" != i386 ]; then
 fi
 # getrusage(RUSAGE_THREAD) in a large address space: its cost, what it
 # costs the others' calls, the thread's own time (mynos-5xe5: Wine asks
-# at each sched_yield)
-if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ]; then
+# at each sched_yield). It and rss, x86-64's, judge times of microseconds
+# between processors: with KVM only, not in the emulated round (the ext2 disk's)
+if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ] && [ -n "${KVM:-}" ]; then
     MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rusage \
         -- -display none -serial null -serial "file:$tmp/logru" || true
     cat "$tmp/logru" >> "$part"
+fi
+# a process's pages in memory as procstat says them: its cost with many
+# page tables, what it costs the others' calls, the count as pages come
+# and go and across fork (the count kept per page table, mynos-1ryo)
+if [ -f tests/smp/rss ] && { [ "${ARCH:-i386}" != x86_64 ] || [ -n "${KVM:-}" ]; }; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rss \
+        -- -display none -serial null -serial "file:$tmp/logrs" || true
+    cat "$tmp/logrs" >> "$part"
 fi
 }
 
@@ -1526,6 +1584,53 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
 fi
 }
 
+sec_uhci() {
+# UHCI (mynos-r9g1): EHCI's companion on Intel's chipsets. The same with an
+# ICH9's EHCI and two of its UHCIs: a USB 1.1 keyboard, a hub behind it with
+# a mouse, a low-speed keyboard made of a script (tests/usb/fakedev.py); a USB
+# stick on a UHCI of its own
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
+    : > "$tmp/loguhci"
+    cp $disk16 "$tmp/uhcidisk.img"
+    cp tests/fat/fat16.img "$tmp/uhcistick.img"
+    rm -f "$tmp/ulow" "$tmp/ulow.go"
+    python3 tests/usb/fakedev.py "$tmp/ulow" 200 lowkbd > "$tmp/ulow.out" 2>&1 & ulow=$!
+    i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/ulow" ]; do sleep 0.5; i=$((i + 1)); done
+    DISK=$tmp/uhcidisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loguhci" \
+           -monitor "unix:$tmp/mon-uhci,server,nowait" \
+           -device ich9-usb-ehci1,id=ehci \
+           -device ich9-usb-uhci1,id=uhci,masterbus=ehci.0,firstport=0,multifunction=on \
+           -device ich9-usb-uhci2,masterbus=ehci.0,firstport=2 \
+           -device usb-kbd,usb_version=1,bus=ehci.0,port=1 \
+           -device usb-hub,bus=ehci.0,port=3 -device usb-mouse,usb_version=1,bus=ehci.0,port=3.2 \
+           -chardev "socket,id=ulow,path=$tmp/ulow" -device usb-redir,bus=ehci.0,port=2,chardev=ulow \
+           -device piix3-usb-uhci,id=uhci2 \
+           -drive "if=none,id=ustick,file=$tmp/uhcistick.img,format=raw" \
+           -device usb-storage,bus=uhci2.0,port=1,drive=ustick &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! { grep -aq 'fatfs: fatfs-usb0 mounted' "$tmp/loguhci" &&
+                               grep -aq 'mynos:/' "$tmp/loguhci"; } 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 3
+    tools/type-keys.py "$tmp/mon-uhci" 'X=ok; echo uhcikeys-$X\n'; sleep 3
+    tools/type-keys.py "$tmp/mon-uhci" 'cat /mnt/usb0/home/user/hello.txt; echo uhci-stick-read-$?\n'
+    # (typed key by key: on a loaded machine 4 s were not enough)
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq '^uhci-stick-read-' "$tmp/loguhci"; do sleep 1; i=$((i + 1)); done
+    : > "$tmp/ulow.go"
+    i=0; while [ $i -lt 20 ] && ! grep -aq '^lowkeys' "$tmp/loguhci"; do sleep 1; i=$((i + 1)); done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-uhci" >/dev/null || true
+    wait $qemu || true
+    kill $ulow 2>/dev/null || true; wait $ulow 2>/dev/null || true
+    cat "$tmp/loguhci" >> "$part"
+fi
+}
+
 sec_hwsupport() {
 # hwsupport (mynos-ypwd): its table on the host (tests/hwsupport, run at
 # the build: made-up and QEMU devices classified, the repository's table
@@ -1606,13 +1711,14 @@ sec_usbdev() {
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
 # speaker's streams, sample by sample. The PCs: another on OHCI, and a
-# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1).
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1), and
+# one on UHCI (mynos-r9g1).
 # The xHCI's is on the machine's second one, the first has a mouse: a
 # laptop with Thunderbolt is such (mynos-gx3x.2)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uds= udn=
     uhc="-device qemu-xhci,id=uhc0 -device usb-mouse,bus=uhc0.0"
-    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
+    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci piix3-usb-uhci" ;; esac
     cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
@@ -1636,6 +1742,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     sleep 3
     for n in $udn; do
         uprod=; [ $n = 3 ] && uprod=" 2"                 # (EHCI's: fakedev.py's high-speed one)
+        [ $n = 4 ] && uprod=" 1 3"                       # (UHCI's: the third of the full-speed ones)
         tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n$uprod &\n"; sleep 3
         tools/type-keys.py "$tmp/mon-udev" "approve $n y\n"
         i=0; while [ $i -lt 40 ] && ! grep -aq "usbdev $n: done" "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
@@ -4336,14 +4443,14 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_eject; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_e1000e; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_uhci; timed sec_usbdev; timed sec_usbhub; timed sec_usbhub3; timed sec_eject; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_ntfs; timed sec_ext4; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
@@ -4494,7 +4601,8 @@ if [ -f tests/smp/heap ]; then
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
-    [ "${ARCH:-i386}" != x86_64 ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
+    [ "${ARCH:-i386}" != x86_64 ] || [ -z "${KVM:-}" ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
+    [ "${ARCH:-i386}" = x86_64 ] && [ -z "${KVM:-}" ] || expect "rss: all checks passed"      # procstat's pages in memory, counted per page table (mynos-1ryo)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi
@@ -4574,6 +4682,48 @@ if [ -f tests/domains/domains.byte ]; then
     of a
     expect "domains: all checks passed"
 fi
+if [ -f services/exfat/exfatfs.byte ]; then                       # (mynos-e35k.13)
+    of k
+    for i in 'exfat: 600 operations, .* ok' 'exfat: written, fsck.exfat finds nothing wrong: ok' \
+             'exfat: written, .* things read back as they should be: ok'; do
+        if [ "$(grep -ac "^$i" "$log")" = 2 ]; then echo "ok    $i, twice"; else bad "$i, twice"; fi
+    done
+    expect "exfat: broken 0: 274 files and folders"                 # (the four others lead out of their folder)
+    for i in 13 15; do
+        if grep -aq "^exfat: broken $i: .*: ok" "$log"; then echo "ok    exfat: a damaged stick, $i"; else bad "exfat: a damaged stick, $i"; fi
+    done
+    expect "exfat: 278 files and folders that Linux wrote, as it wrote them: ok"
+    expect "ext2: fatcuts: exfat: after every write, each cluster in one file, and nothing lost: ok"     # (mynos-9hl9)
+    expect "ext2: fatcuts: exfat: 12 of them used again: ok"
+    if grep -aq '^exfat: cut off, .* things read back as they should be: ok' "$log"; then echo "ok    exfat: cut off while written, then used again"
+    else bad "exfat: cut off while written, then used again"; fi
+fi
+if [ -f services/ntfs/ntfsfs.byte ]; then                         # (mynos-e35k.14)
+    of k
+    for i in plain small names linux large 4k; do
+        if grep -aq "^ntfs: $i: .* as they were written; .*: ok" "$log"; then echo "ok    ntfs: $i, read as it was written"; else bad "ntfs: $i, read as it was written"; fi
+        expect "ntfs: $i: the disk not written: ok"
+    done
+    for i in 5 7 19; do
+        if grep -aq "^ntfs: broken $i: .*: ok" "$log"; then echo "ok    ntfs: a damaged disk, $i"; else bad "ntfs: a damaged disk, $i"; fi
+    done
+    for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
+        expect "ntfs: stick: $i: ok"
+    done
+fi
+if [ -f services/ext4/ext4fs.byte ]; then                         # (mynos-e35k.14)
+    of k
+    for i in plain small cut odd old data; do
+        if grep -aq "^ext4: $i: .* as they were written; .*: ok" "$log"; then echo "ok    ext4: $i, read as it was written"; else bad "ext4: $i, read as it was written"; fi
+        expect "ext4: $i: the disk not written: ok"
+    done
+    for i in 5 7 19 26; do
+        if grep -aq "^ext4: broken $i: .*: ok" "$log"; then echo "ok    ext4: a damaged disk, $i"; else bad "ext4: a damaged disk, $i"; fi
+    done
+    for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
+        expect "ext4: stick: $i: ok"
+    done
+fi
 if [ -f tests/fat/ramdisk.dsk ]; then
     of k
     expect "ext2: 1k: 760 files and folders as they were made, ok"   # (mynos-8byl)
@@ -4603,6 +4753,15 @@ if [ -f tests/fat/ramdisk.dsk ]; then
              "fat16, 9 writes refused from the 425-th" "fat16, 9 writes refused from the 1301-th" "fat16, all writes refused from the 700-th" \
              "fat16, a sector never written" "fat32, 9 writes refused from the 560-th"; do
         expect "ext2: shaky: $i: ok"                                   # (mynos-tvzi)
+    done
+    for i in "names: names that lead elsewhere not shown, the 9" "namesfat: names that lead elsewhere not shown, the 11" \
+             "namesexfat: names that lead elsewhere not shown, the 274"; do                     # (mynos-jdu2, mynos-9rep)
+        expect "ext2: $i others there: ok"
+    done
+    for i in "fat16 12" "fat32 4"; do                                  # a FAT disk, cut after any write (mynos-4qc2)
+        [ "${ARCH:-i386} ${i% *}" = "i386 fat32" ] && continue
+        expect "ext2: fatcuts: ${i% *}: after every write, each cluster in one file, and nothing lost: ok"
+        expect "ext2: fatcuts: $(echo $i | sed 's/ /: /') of them used again: ok"
     done
     expect "ext2: cuts: every disk repaired by ext2fs's own check, nothing lost: ok"
     if [ "$(grep -ac '^ext2: check: 400 disks broken at random: .*: ok' "$log")" = 4 ]; then echo "ok    ext2: check: 1600 disks broken at random refused untouched, or repaired"
@@ -5609,6 +5768,15 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"
     expect "ohci-stick-read-0"
 fi
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # UHCI (mynos-r9g1)
+    of c
+    for i in "usbd: port 2-1: a keyboard" "usbd: port 3-1: a hub" "usbd: port 3-1.2: a mouse" "usbd: port 2-2: low speed" "usbd: port 2-2: a keyboard" "usbd: port 4-1: full speed"; do
+        if sed -n '/^usbd: UHCI/,/^uhci-stick-read/p' "$log" | grep -aqF "$i"; then echo "ok    UHCI: $i"; else bad "UHCI: $i"; fi
+    done
+    expect "uhcikeys-ok"
+    expect "uhci-stick-read-0"
+    expect "lowkeys"
+fi
 if [ -n "$pc" ] && [ -f system/usbd ]; then                       # hwsupport (mynos-ypwd)
     of c
     expect "hwsupport-host: "
@@ -5673,7 +5841,7 @@ if [ -f system/usbd ] && grep -aq '^fakehub3 ' "$log"; then       # a USB 3 hub 
     then bad "usbhub3: nothing asked that a USB 3 hub refuses"; else echo "ok    usbhub3: nothing asked that a USB 3 hub refuses"; fi
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
-    for n in 1 ${pc:+2 3}; do
+    for n in 1 ${pc:+2 3 4}; do
         of c
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
@@ -5686,6 +5854,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's de
     else bad "usbd: two xHCIs, a device on each"; fi
     if [ -n "$pc" ]; then
         expect "usbdev 2: no streams: not yet on OHCI"
+        expect "usbdev 4: no streams: not yet on UHCI"
         # EHCI's isochronous IN and OUT (iTDs), at high speed
         expect "usbdev 3: speaker: feedback 48.000 frames a ms ok"
         if grep -aq "^usbdev 3: microphone: .* ok" "$log"; then echo "ok    usbdev 3: EHCI: the microphone's samples in a row"
@@ -5741,6 +5910,9 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu-msx2: all checks passed"
 fi
 reject "PANIC"
+# (a page table whose count of user frames, pte_set's, is not what it holds:
+# a write of an entry that bypassed it, x86-64: mynos-1ryo)
+reject "rss: a page table"
 reject "page fault (?)"
 reject "Problems releasing pages"
 reject "kernel heap:"

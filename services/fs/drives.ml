@@ -17,6 +17,48 @@ let registered name = match Mynos.lookup name with _ -> true | exception Mynos.E
    often, never written here *)
 let table d = Parttab.read ~backup:false (fun lba n -> Block.read d lba n) ~sectors:(Block.sectors d)
 
+let fat_types = [ 0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E ]
+
+let first_partition s0 types =
+  if u16 s0 510 <> 0xAA55 then None
+  else Option.map (fun i -> 446 + 16 * i + 8) (List.find_opt (fun i -> List.mem (u8 s0 (446 + 16 * i + 4)) types) [ 0; 1; 2; 3 ])
+
+let is_bpb b = u16 b 11 = 512 && List.mem (u8 b 13) [1; 2; 4; 8; 16; 32; 64; 128] && (u8 b 16 = 1 || u8 b 16 = 2)
+
+(* a GPT's FAT partition (mynos-85gq: a machine's own disk as the imager
+   installs MyNOS on it, its EFI system partition): the protective MBR's
+   0xEE, the primary header at sector 1, the first entry that is an EFI
+   system partition or Microsoft's basic data and holds a FAT boot sector.
+   (Sector numbers below 2^30 on an i386: disks of 512 GB) *)
+let esp_type = "\x28\x73\x2A\xC1\x1F\xF8\xD2\x11\xBA\x4B\x00\xA0\xC9\x3E\xC9\x3B"
+let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7"
+
+let is_exfat b = Bytes.sub_string b 3 8 = "EXFAT   "
+let is_ntfs b = Bytes.sub_string b 3 8 = "NTFS    "
+
+let boot_is d test at = at > 0 && (try test (Bytes.of_string (Block.read d at 1)) with _ -> false)
+let gpt_volume d s0 types ours =
+  if first_partition s0 [ 0xEE ] = None then None
+  else
+    let h = Bytes.of_string (Block.read d 1 1) in
+    if Bytes.sub_string h 0 8 <> "EFI PART" then None
+    else
+      let at = u32 h 72 and n = min (u32 h 80) 128 and size = u32 h 84 in
+      if size < 128 || size > 512 || 512 mod size <> 0 || at < 2 then None
+      else
+        let per = 512 / size in
+        let entries = Bytes.of_string (Block.read d at ((n + per - 1) / per)) in
+        let rec find i =
+          if i >= n then None
+          else
+            let e = i * size in
+            let t = Bytes.sub_string entries e 16 in
+            let first = u32 entries (e + 32) in
+            if List.mem t types && ours first then Some first
+            else find (i + 1) in
+        find 0
+let gpt_fat d s0 = gpt_volume d s0 [ esp_type; data_type ] (boot_is d is_bpb)
+
 (* where the disk's FAT volume starts: the whole disk (0), its MBR's first
    FAT partition, or (~gpt, the default) its GPT's first EFI system or
    basic data partition that holds a FAT boot sector (mynos-85gq: a
@@ -24,6 +66,7 @@ let table d = Parttab.read ~backup:false (fun lba n -> Block.read d lba n) ~sect
 let fat_start ?(gpt = true) d =
   match Block.read d 0 1 with
   | s0 when Parttab.is_bpb s0 -> Some 0
+  | s0 when is_exfat (Bytes.of_string s0) || is_ntfs (Bytes.of_string s0) -> None   (* (no partition table, whatever is in its place) *)
   | _ ->
     (match try table d with _ -> None with
      | Some { Parttab.scheme = Parttab.Mbr; parts; _ } ->
@@ -35,6 +78,22 @@ let fat_start ?(gpt = true) d =
               && (try Parttab.is_bpb (Block.read d p.first 1) with _ -> false) then Some p.first else None) parts
      | _ -> None)
   | exception _ -> None
+
+(* where its exFAT volume starts (exfatfs), or its NTFS one (ntfsfs): the whole
+   disk, an MBR's partition (type 7, both), or a GPT's *)
+let volume_start ours d =
+  let is = boot_is d ours in
+  match Bytes.of_string (Block.read d 0 1) with
+  | s0 ->
+    if ours s0 then Some 0
+    else if u16 s0 510 <> 0xAA55 || is_bpb s0 || is_exfat s0 || is_ntfs s0 then None
+    else
+      (match List.find_opt (fun e -> u8 s0 (e + 4) = 7 && is (u32 s0 (e + 8))) [ 446; 462; 478; 494 ] with
+       | Some e -> Some (u32 s0 (e + 8))
+       | None -> try gpt_volume d s0 [ data_type ] is with _ -> None)
+  | exception _ -> None
+let exfat_start d = volume_start is_exfat d
+let ntfs_start d = volume_start is_ntfs d
 
 (* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
    laptop's own disk, NTFS, before the USB stick in the list: the Samsung
@@ -91,6 +150,28 @@ let ext2_label d =
             then (try known p.first with _ -> None) else None) t.parts
       | None -> None
   with _ -> None
+
+(* where a file system of its family starts that ext2fs does not know: an ext4
+   (an ext3 to be put right from its journal): ext4fs's, on the whole drive, a
+   Linux partition of an MBR, or one of a GPT (Linux's type, or data) *)
+let linux_type = "\xAF\x3D\xC6\x0F\x83\x84\x72\x47\x8E\x79\x3D\x69\xD8\x47\x7D\xE4"
+let ext4_start d =
+  let is at = try let b = Bytes.of_string (Block.read d (at + 2) 1) in
+      u16 b 56 = 0xEF53 && not (u16 b 96 land lnot 0x2 = 0 && u16 b 98 = 0) with _ -> false in
+  match Bytes.of_string (Block.read d 0 1) with
+  | s0 ->
+    if is 0 then Some 0
+    else if u16 s0 510 <> 0xAA55 then None
+    else
+      (match List.find_opt (fun e -> u8 s0 (e + 4) = 0x83 && u16 s0 (e + 10) < 0x4000 && is (u32 s0 (e + 8))) [ 446; 462; 478; 494 ] with
+       | Some e -> Some (u32 s0 (e + 8))
+       | None -> try gpt_volume d s0 [ linux_type; data_type ] is with _ -> None)
+  | exception _ -> None
+
+(* its FAT volume is only what starts a PC (a GPT's EFI system partition) *)
+let only_esp d =
+  fat_start ~gpt:false d = None
+  && (try gpt_volume d (Bytes.of_string (Block.read d 0 1)) [ data_type ] (boot_is d is_bpb) = None with _ -> false)
 
 type kind = Fat | Ext2
 
@@ -237,41 +318,53 @@ let let_go ?(eject = true) ~say ~at device =
    Who has the system's disk looks for the drives that come after it (a USB
    stick, a card in a second slot) every two seconds: for each with a FAT
    volume it starts a fatfs of its own (fatfs.byte DEVICE), for an ext2 one an
-   ext2fs, which mounts it at /mnt/DEVICE. That one looks at its drive every
+   ext2fs, for an exFAT one an exfatfs, for an NTFS one an ntfsfs, for an ext4 one an ext4fs, which mounts it at /mnt/DEVICE. That one looks at its drive every
    two seconds too: gone (umsd: "the drive was removed"), it unmounts it and
    ends; another is started when it is back. *)
 
 let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "usb4"; "usb5"; "usb6"; "usb7"; "sd1"; "ahci0" ]
 
-(* what is started for a drive: a FAT volume's fatfs, an ext2 one's ext2fs.
+(* what is started for a drive: its program, the volume's kind, the name of its
+   service. An exFAT or NTFS volume before a FAT one: a disk that has both (a Mac's
+   GPT, Ventoy's sticks) has its files on the exFAT, and on the FAT what
+   starts a PC. (So with an ext4 beside an EFI system partition; but on a
+   Raspberry Pi OS card the FAT one, config.txt's, is shown, as before)
    A PC's SATA disk (ahci0) only when it holds MyNOS (the imager's install,
    its FAT volume labelled MYNOS), read only (fatfs.byte ahci0 ro): a stick
    reads the installed system's files (a hardware round's), never writes
    them; a laptop's own system (Windows', Linux's) is left alone *)
 let program_for s d =
-  if s = "ahci0" then (if has_fat d && fat_label d = "MYNOS" then Some ("fatfs", "FAT", [ "ro" ]) else None)
-  else if has_fat d then Some ("fatfs", "FAT", [])
-  else if ext2_label d <> None then Some ("ext2fs", "ext2", []) else None
+  if s = "ahci0" then (if has_fat d && fat_label d = "MYNOS" then Some ("fatfs", "a FAT", "fatfs-", [ "ro" ]) else None)
+  else if exfat_start d <> None then Some ("exfatfs", "an exFAT", "exfat-", [])
+  else if ntfs_start d <> None then Some ("ntfsfs", "an NTFS", "ntfs-", [])
+  else if has_fat d && not (only_esp d && ext4_start d <> None) then Some ("fatfs", "a FAT", "fatfs-", [])
+  else if ext2_label d <> None then Some ("ext2fs", "an ext2", "ext2-", [])
+  else if ext4_start d <> None then Some ("ext4fs", "an ext4", "ext4-", []) else None
 
 let watch ~say ~taken =
   let started = Hashtbl.create 4 in
   while true do
     Mynos.sleep 2.;
     List.iter (fun s ->
-        if s <> taken && registered s && not (registered ("fatfs-" ^ s)) && not (registered ("ext2-" ^ s))
+        if s <> taken && registered s && not (List.exists (fun p -> registered (p ^ s)) [ "fatfs-"; "ext2-"; "exfat-"; "ntfs-"; "ext4-" ])
+           (* (one that still checks its drive has no service yet) *)
            && (match Hashtbl.find_opt started s with
-               | Some t -> Mynos.uptime () -. t > 30. | None -> true)
+               | Some (t, pid) -> Mynos.uptime () -. t > 30.
+                                  && (match Mynos.process_info pid with
+                                      | Some { Mynos.alive; _ } -> not alive | None -> true | exception Mynos.Error _ -> true)
+               | None -> true)
            && not (Diskctl.busy s) then   (* (its partitions being changed: mynos-onhm.2) *)
           match (match Block.connect ~service:s () with
               | d -> program_for s d
               | exception _ -> None) with        (* (gone: umsd's own error, not Mynos.Error) *)
           | None -> ()
-          | Some (program, kind, args) ->
-            Hashtbl.replace started s (Mynos.uptime ());
-            let name = (if kind = "FAT" then "fatfs-" else "ext2-") ^ s in
+          | Some (program, kind, prefix, args) ->
+            let name = prefix ^ s in
+            Hashtbl.replace started s (Mynos.uptime (), 0);
             match Mynos.spawn "ocamlrun" (Array.of_list ([ "ocamlrun"; "/sbin/" ^ program ^ ".byte"; s ] @ args)) with
-            | pid -> say (Printf.sprintf "%s, %s %s volume: %s (pid %d) at /mnt/%s%s" s
-                            (if kind = "FAT" then "a" else "an") kind name pid s
+            | pid ->
+              Hashtbl.replace started s (Mynos.uptime (), pid);
+              say (Printf.sprintf "%s, %s volume: %s (pid %d) at /mnt/%s%s" s kind name pid s
                             (if args = [ "ro" ] then ", read only" else ""))
             | exception Mynos.Error (_, c) -> say (s ^ ": not started: " ^ Mynos.error_name c)) others
   done

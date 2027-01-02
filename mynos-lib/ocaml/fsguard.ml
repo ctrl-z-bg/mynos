@@ -27,11 +27,13 @@ let inside root name = root = "" || name = root || String.starts_with ~prefix:(r
 
 (* FAT does not tell capitals: "etc/SECRETS" is "etc/secrets", and what is
    hidden or read only there is so however it is written (mynos-5nvd). As
-   fatfs compares names (its [same]). Another machine's too: self/fatfs *)
+   fatfs compares names (its [same]). Another machine's too: self/fatfs. exFAT's the
+   same: exfatfs finds no name by the capitals of other letters *)
 let one_case service =
   let s = match String.rindex_opt service '/' with
     | Some i -> String.sub service (i + 1) (String.length service - i - 1) | None -> service in
-  s = "fatfs" || String.starts_with ~prefix:"fatfs-" s
+  s = "fatfs" || String.starts_with ~prefix:"fatfs-" s || String.starts_with ~prefix:"exfat-" s
+  || String.starts_with ~prefix:"ntfs-" s
 
 let plain service = if one_case service then String.lowercase_ascii else Fun.id
 
