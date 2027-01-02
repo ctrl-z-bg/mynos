@@ -173,7 +173,10 @@ make -C services/ata
 make -C services/fatfs
 make -C services/ext2
 make -C services/exfat
+make -C services/ntfs
+make -C services/ext4
 make -C services/secrets
+make -C services/disks
 make -C services/users
 make -C services/svcfs
 make -C services/procfs
@@ -182,6 +185,7 @@ make -C services/virtio
 make -C tests/storage
 make -C tests/fat
 make -C tests/ext2
+make -C tests/zone
 make -C tests/emu
 make -C services/net
 make -C httpd

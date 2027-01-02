@@ -7,11 +7,13 @@
         line each, for the host to compare with what Linux's tools find
      read DRIVER DEVICE PROGRAM   what a disk made elsewhere has, as such lines
      big DRIVER DEVICE PROGRAM   a file longer than 4 GB
-     cuts SEED OPERATIONS DRIVER DEVICE   the file system on an image in
+     after N SECTORS DRIVER DEVICE PROGRAM   disks as a cut left them, one after
+        the other on the machine's: read, and written on
+     cuts SEED OPERATIONS DRIVER DEVICE [PROGRAM]   the file system on an image in
         memory (/img/work), each write to it put down on the machine's disk,
         in order (a sector: "WRITE lba sectors", then the data), and between
         them what must be there from then on ("SAFE path size md5", "GONE
-        path"): the host makes the disk as it was after any of them *)
+        path"; "STAYS path", during an operation): the host makes the disk as it was after any of them *)
 
 let say fmt = Printf.printf (fmt ^^ "\n%!")
 let rec wait_for f n = f () || n > 0 && (Mynos.sleep 0.05; wait_for f (n - 1))
@@ -50,6 +52,7 @@ let same p b = match read p with
   | exception Sys_error e -> fail "%s" e
 
 (* one operation. told: what is so once it is done (cuts) *)
+let replacing : (string -> unit) ref = ref ignore       (* a file's name, about to be another's *)
 let step rnd ~told =
   let int = Random.State.int rnd in
   let pick a = a.(int (Array.length a)) in
@@ -130,6 +133,7 @@ let step rnd ~told =
       let there = Hashtbl.find_opt model q in
       let may = q <> p && not (below p q) && (match there with None -> true | Some Dir -> false | Some _ -> t <> Dir) in
       let one = match t, there with File a, Some (File b) -> a == b | _ -> false in   (* two names of one file: both stay *)
+      if may && q <> p && there <> None then !replacing q;
       match Sys.rename (real p) (real q) with
       | () ->
         if not may && q <> p then fail "rename %s %s: done, and it could not be" p q
@@ -364,6 +368,48 @@ let () =
     exit 0
   | _ -> ()
 
+(* ntfsfs's and ext4fs's (tests/ntfs/run.sh): a file read here and there is what it was from
+   one end to the other; its length said before it is opened *)
+let places = ref 0
+let in_places p whole =
+  let size = String.length whole in
+  if (Unix.stat (real p)).Unix.st_size <> size then fail "%s: its length: %d, not %d" p (Unix.stat (real p)).Unix.st_size size;
+  if size > 5000 then begin
+    let fd = Unix.openfile (real p) [ Unix.O_RDONLY ] 0 in
+    let rnd = Random.State.make [| size |] and b = Bytes.create 20000 in
+    for _ = 1 to 30 do
+      let at = Random.State.int rnd size in
+      ignore (Unix.lseek fd at Unix.SEEK_SET);
+      let n = Unix.read fd b 0 (1 + Random.State.int rnd 20000) in
+      incr places;
+      if n = 0 || Bytes.sub_string b 0 n <> String.sub whole at n then fail "%s: %d bytes at %d are others" p n at
+    done;
+    Unix.close fd
+  end
+
+let read_only () =
+  say "ops: %d reads here and there" !places;
+  (match Unix.stat (real "empty") with
+   | s -> if s.Unix.st_mtime <> 1000000000. then fail "the date of 'empty': %f" s.Unix.st_mtime
+   | exception Unix.Unix_error _ -> ());
+  (* (ext4's, past the 32 bits) *)
+  (match Unix.stat (real "pipe"), Unix.stat (real "few/2"), Unix.stat (real "Été 日本") with
+   | p, o, d -> if p.Unix.st_kind <> Unix.S_FIFO || o.Unix.st_uid <> 1000 || o.Unix.st_gid <> 70000 || d.Unix.st_mtime <> 4102444800. then
+       fail "a pipe, an owner or a date: %d %d, %f" o.Unix.st_uid o.Unix.st_gid d.Unix.st_mtime
+   | exception Unix.Unix_error _ -> ());
+  List.iter (fun (what, f) -> match f () with
+      | () -> fail "read only, and not refused: %s" what
+      | exception (Unix.Unix_error (Unix.EROFS, _, _) | Sys_error _) -> ()
+      | exception e -> fail "%s: %s" what (Printexc.to_string e))
+    [ "a new file", (fun () -> ignore (Unix.openfile (real "new") [ Unix.O_WRONLY; Unix.O_CREAT ] 0o644));
+      "a file written", (fun () -> ignore (Unix.openfile (real "empty") [ Unix.O_WRONLY ] 0));
+      "a folder", (fun () -> Unix.mkdir (real "newer") 0o755);
+      "a file removed", (fun () -> Unix.unlink (real "empty"));
+      "a folder removed", (fun () -> Unix.rmdir (real "a/b"));
+      "another name", (fun () -> Unix.rename (real "empty") (real "full"));
+      "a link", (fun () -> Unix.symlink "x" (real "y"));
+      "a date", (fun () -> Unix.utimes (real "empty") 5. 5.) ]
+
 let () =
   ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
   ignore (wait_for (service "mount") 100);
@@ -399,16 +445,35 @@ let () =
    | [ "read"; d; dev; program ] ->               (* a disk made elsewhere: what it has, as the model's lines *)
      driver d dev;
      ignore (start ~program dev);
-     let rec walk rel = Array.iter (fun n ->
+     let reads = List.mem program [ "ntfsfs.byte"; "ext4fs.byte" ] in     (* (those that only read) *)
+     let rec walk rel =
+       let names = Sys.readdir (if rel = "" then !top else real rel) in
+       (* (a line to the serial port is 20 ms: the files of a big folder are one, here) *)
+       let lines = ref [] in
+       let tell l = if reads && Array.length names > 100 then lines := l :: !lines else say "model: %s" l in
+       Array.iter (fun n ->
          let p = if rel = "" then n else rel ^ "/" ^ n in
-         if Sys.is_directory (real p) then begin
+         if reads && (match Unix.lstat (real p) with s -> s.Unix.st_kind = Unix.S_LNK | exception Unix.Unix_error _ -> false) then
+           say "model: L %s %s" p (Unix.readlink (real p))
+         else if Sys.is_directory (real p) then begin
            say "model: D %s" p;
            if String.length p < 400 then try walk p with Sys_error e -> say "ops: %s" e    (* (a broken one may go round) *)
          end
-         else match read p with b -> say "model: F %s %d %s" p (String.length b) (Digest.to_hex (Digest.string b))
-           | exception Sys_error e -> say "ops: %s" e)
-         (Sys.readdir (if rel = "" then !top else real rel)) in
-     (try walk "" with e -> fail "%s" (Printexc.to_string e))
+         else if reads && (match Unix.stat (real p) with s -> s.Unix.st_size > 12000000 | exception Unix.Unix_error _ -> false) then begin
+           (* (too long to have whole: its end, and a piece of its middle) *)
+           let size = (Unix.stat (real p)).Unix.st_size and fd = Unix.openfile (real p) [ Unix.O_RDONLY ] 0 and b = Bytes.create 1000 in
+           let get at = ignore (Unix.lseek fd at Unix.SEEK_SET); Bytes.sub_string b 0 (Unix.read fd b 0 1000) in
+           let last = get (size - 1000) in
+           say "model: B %s %d %s" p size (Digest.to_hex (Digest.string (last ^ get (size / 2))))
+         end
+         else match read p with
+           | b -> tell (Printf.sprintf "F %s %d %s" p (String.length b) (Digest.to_hex (Digest.string b))); if reads then in_places p b
+           | exception Sys_error e -> say "ops: %s" e; if reads then say "model: N %s" p)
+         names;
+       if !lines <> [] then
+         say "model: M %s %d %s" rel (List.length !lines) (Digest.to_hex (Digest.string (String.concat "\n" (List.sort compare !lines)))) in
+     (try walk "" with e -> fail "%s" (Printexc.to_string e));
+     if reads then read_only ()
    | [ "big"; d; dev; program ] ->                (* a file longer than FAT's 4 GB (64-bit machines) *)
      driver d dev;
      ignore (start ~program dev);
@@ -526,8 +591,10 @@ let () =
          | Link text -> say "model: L %s %s" p text
          | File { contents = b } -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
      say "ops: %d operations, %d refused, %d things left: %s" (int_of_string n) !failed (Hashtbl.length model) (if !bad = 0 then "ok" else "FAIL")
-   | [ "cuts"; seed; n; d; dev ] ->
+   | "cuts" :: seed :: n :: d :: dev :: program when List.length program < 2 ->
      driver d dev;
+     let program = match program with [ p ] -> p | _ -> "ext2fs.byte" in
+     links := program = "ext2fs.byte";
      let log = Block.connect ~service:dev () in
      let at = ref 0 and lock = Mutex.create () in
      let sectors s = let n = (String.length s + 511) / 512 * 512 in s ^ String.make (n - String.length s) '\000' in
@@ -545,7 +612,8 @@ let () =
              | Block.Model -> ""
              | Block.Eject -> () }) ());
      ignore (wait_for (service "work0") 100);
-     ignore (start "work0");
+     ignore (start ~program "work0");
+     if not !links then replacing := (fun p -> put (sectors (Printf.sprintf "STAYS - - %s\n" p)));
      let rnd = Random.State.make [| int_of_string seed |] in
      let changed = Hashtbl.create 16 in
      (try
@@ -574,6 +642,37 @@ let () =
      Mynos.sleep 1.;
      say "ops: %d operations, %d KB of writes put down, in %.1f s: %s" (int_of_string n) (!at / 2) (Mynos.uptime () -. t0)
        (if !bad = 0 then "ok" else "FAIL")
+   | [ "after"; n; size; d; dev; program ] ->     (* N disks of SIZE sectors on the machine's, each as a cut left it (fatcuts.py) *)
+     driver d dev;
+     let all = Block.connect ~service:dev () and size = int_of_string size in
+     for i = 0 to int_of_string n - 1 do
+       let name = Printf.sprintf "work%d" i in
+       ignore (Thread.create (fun () ->
+           Block.serve name { Block.handle = fun (type a) _ (r : a Block.request) : a ->
+               match r with
+               | Block.Info -> size
+               | Block.Read (lba, n) -> Block.read all (i * size + lba) n
+               | Block.Write (lba, s) -> Block.write all (i * size + lba) s
+               | Block.Flush -> ()
+               | Block.Model -> ""
+               | Block.Eject -> () }) ());
+       ignore (wait_for (service name) 100);
+       let pid = start ~program name in
+       (try
+          let rec walk rel l = Array.fold_left (fun l n ->
+              let p = if rel = "" then n else rel ^ "/" ^ n in
+              if Sys.is_directory (real p) then walk p (p :: l) else (ignore (read p); p :: l))
+              l (let a = Sys.readdir (if rel = "" then !top else real rel) in Array.sort compare a; a) in
+          (* every other file gone, and its room taken by new ones *)
+          let files = List.filter (fun p -> not (Sys.is_directory (real p))) (walk "" []) in
+          List.iteri (fun k p -> if (k + i) land 1 = 0 then Sys.remove (real p)
+                       else Out_channel.with_open_gen [ Open_wronly; Open_append; Open_binary ] 0o600 (real p) (fun oc -> output_string oc (String.make 3000 'a'))) files;
+          for k = 1 to 20 do save (real (Printf.sprintf "after%d" k)) (fun oc -> output_string oc (String.make 20000 'b')) done
+        with e -> fail "%s: %s" name (Printexc.to_string e));
+       Mynos.sleep 1.5;
+       Mynos.kill pid
+     done;
+     say "ops: after: %s disks: %s" n (if !bad = 0 then "ok" else "FAIL")
    | [ "posix"; d; dev ] ->                       (* tests/posix's program there *)
      driver d dev;
      ignore (ocamlrun ~io:true [ "pagerd.byte" ]);

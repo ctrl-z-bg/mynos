@@ -8,7 +8,7 @@ MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-lib/o
 PROGRAMS = gui.byte welcome.byte clock.byte services.byte terminal.byte recordings.byte files.byte \
 	tour.byte log_window.byte \
 	system.byte \
-	agent_window.byte ask.byte text.byte wifi_window.byte approvals.byte agents.byte \
+	agent_window.byte ask.byte text.byte wifi_window.byte timezone.byte approvals.byte agents.byte \
 	screensaver.byte copied.byte settings.byte turnoff.byte
 
 all: $(PROGRAMS)

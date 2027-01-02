@@ -34,6 +34,7 @@
 # doc/decisions/ext2-system-disk.md): in the test container, which has
 # e2fsprogs
 set -eu
+umask 022        # (the tests' disks take their files' modes from the host: mynos-3kc0)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -130,9 +131,12 @@ else trap 'rm -rf "$tmp"' EXIT; fi
 disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img diskpair=tests/fat/fat16.img fs=fatfs fsp=fatfs
 if [ -n "${EXT2DISK:-}" ]; then
     [ -n "${MYNOS_TEST_CONTAINER:-}" ] || { echo "run-tests.sh: EXT2DISK=1 only in the test container (tools/run-tests-all.sh)" >&2; exit 2; }
+    # (the packages' disk 16 MB larger: an ext2 one has some 4 MB less for
+    # files than the FAT one, and Ariadne, the last installed there, needs
+    # 24 MB: its archive, its files and its program in /usr/local/bin)
     for i in 16 32 emu; do
-        eval "from=\$disk$i"
-        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
+        eval "from=\$disk$i"; more=0; [ $i != 32 ] || more=16
+        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576 + more)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
     done
     # (the two machines' of lane h 4 MB larger: a 16 MB ext2 has 1 MB of
     # inodes, and their recordings filled the rest)
@@ -506,9 +510,49 @@ sec_exfat() {
 if [ -f services/exfat/exfatfs.byte ] && [ -f tests/ext2/ops.byte ]; then
     ( LIMIT=$((120 * slow)) tests/exfat/run.sh 1 600 4K; LIMIT=$((120 * slow)) tests/exfat/run.sh linux
       for i in 0 13 15; do LIMIT=$((60 * slow)) tests/exfat/run.sh broken $i; done ) > "$tmp/exfat1" 2>&1 &
-    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 2 600 64K; LIMIT=$((120 * slow)) tests/exfat/run.sh cut 3 1000 ) > "$tmp/exfat2" 2>&1 &
+    ( LIMIT=$((120 * slow)) tests/exfat/run.sh 2 600 64K; LIMIT=$((120 * slow)) tests/exfat/run.sh cut 3 1000
+      LIMIT=$((120 * slow)) python3 tests/ext2/fatcuts.py exfat 1 ) > "$tmp/exfat2" 2>&1 &
     wait
     cat "$tmp/exfat1" "$tmp/exfat2" >> "$part"
+fi
+}
+
+sec_ntfs() {
+# ntfsfs (mynos-e35k.14): disks that ntfs-3g and Linux's ntfs3 filled, read whole;
+# names that lead elsewhere; damaged ones; a stick in the whole system. Each a
+# boot, three at once
+if [ -f services/ntfs/ntfsfs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    export LIMIT=$((100 * slow))
+    ( for i in plain small names; do tests/ntfs/run.sh $i; done ) > "$tmp/ntfs1" 2>&1 &
+    ( for i in linux large 4k; do tests/ntfs/run.sh $i; done; tests/ntfs/run.sh broken 5 small ) > "$tmp/ntfs2" 2>&1 &
+    ( for i in 7 19; do tests/ntfs/run.sh broken $i; done
+      [ ! -f system/ramdisk.dsk ] || LIMIT=$((240 * slow)) tests/ntfs/run.sh stick ) > "$tmp/ntfs3" 2>&1 &
+    wait
+    unset LIMIT
+    cat "$tmp/ntfs1" "$tmp/ntfs2" "$tmp/ntfs3" >> "$part"
+fi
+}
+
+sec_ext4() {
+# ext4fs (mynos-e35k.14): disks that Linux filled, three of them pulled out (the
+# journal), read whole; damaged ones; a stick in the whole system, its ext4 beside
+# an EFI partition. Each a boot, three at once
+if [ -f services/ext4/ext4fs.byte ] && [ -f tests/ext2/ops.byte ]; then
+    export LIMIT=$((100 * slow))
+    ( for i in plain small cut; do tests/ext4/run.sh $i; done ) > "$tmp/ext41" 2>&1 &
+    ( for i in odd old data; do tests/ext4/run.sh $i; done ) > "$tmp/ext42" 2>&1 &
+    ( tests/ext4/run.sh broken 19 small; tests/ext4/run.sh broken 26 plain; tests/ext4/run.sh broken 5 cut; tests/ext4/run.sh broken 7 old
+      [ ! -f system/ramdisk.dsk ] || LIMIT=$((240 * slow)) tests/ext4/run.sh stick ) > "$tmp/ext43" 2>&1 &
+    wait
+    unset LIMIT
+    cat "$tmp/ext41" "$tmp/ext42" "$tmp/ext43" >> "$part"
+fi
+}
+
+sec_zone() {
+# the machine's time zone (mynos-fskb), in a whole system started just before summer time
+if [ -f tests/zone/check.byte ] && [ -f system/ramdisk.dsk ]; then
+    LIMIT=$((240 * slow)) tests/zone/run.sh >> "$part" 2>&1 || true
 fi
 }
 
@@ -521,14 +565,14 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1 system" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 many programs save savefat shaky"; do
+        for p in "1k disk posix fence held1 system names" "2k refuse stick cuts2 links check0 unread namesfat namesexfat cutsfat" "4k broken0 write1 many programs save savefat shaky"; do
             ( for i in $p; do
                   v=${VIRTIO:-}; case $i in disk|unread|shaky|held*) v= ;; esac    # (about the driver: ata on a PC)
                   VIRTIO=$v OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true
               done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 many links fence programs check0 held1 unread shaky save savefat system names namesfat namesexfat cutsfat; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -619,11 +663,20 @@ if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" != i386 ]; then
 fi
 # getrusage(RUSAGE_THREAD) in a large address space: its cost, what it
 # costs the others' calls, the thread's own time (mynos-5xe5: Wine asks
-# at each sched_yield)
-if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ]; then
+# at each sched_yield). It and rss, x86-64's, judge times of microseconds
+# between processors: with KVM only, not in the emulated round (the ext2 disk's)
+if [ -f tests/smp/rusage ] && [ "${ARCH:-i386}" = x86_64 ] && [ -n "${KVM:-}" ]; then
     MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rusage \
         -- -display none -serial null -serial "file:$tmp/logru" || true
     cat "$tmp/logru" >> "$part"
+fi
+# a process's pages in memory as procstat says them: its cost with many
+# page tables, what it costs the others' calls, the count as pages come
+# and go and across fork (the count kept per page table, mynos-1ryo)
+if [ -f tests/smp/rss ] && { [ "${ARCH:-i386}" != x86_64 ] || [ -n "${KVM:-}" ]; }; then
+    MEM=256 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/rss \
+        -- -display none -serial null -serial "file:$tmp/logrs" || true
+    cat "$tmp/logrs" >> "$part"
 fi
 }
 
@@ -1594,7 +1647,8 @@ sec_hwsupport() {
 # QEMU's xHCI with a keyboard and a mouse behind a hub, an HD Audio card,
 # its standard VGA and a pci-testdev (not in the table): each classified,
 # its driver running or not; and a table of the test's own, whose drivers
-# are not there or found nothing
+# are not there or found nothing; then the Hardware window (mynos-hb75,
+# tests/hwsupport/window.py): devices plugged in and taken out, said
 if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f system/usbd ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/loghw"
     # (the host's result into the lane's log itself: QEMU's serial file
@@ -1607,6 +1661,7 @@ if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f system/usbd ] && [ -f tests
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/loghw" \
            -monitor "unix:$tmp/mon-hw,server,nowait" \
+           -qmp "unix:$tmp/qmp-hw,server,nowait" \
            -netdev user,id=e1 -device e1000,netdev=e1 -device pci-testdev &
     qemu=$!
     i=0
@@ -1620,6 +1675,9 @@ if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f system/usbd ] && [ -f tests
     i=0; while [ $i -lt 60 ] && ! grep -aq '^hw-end-2' "$tmp/loghw"; do sleep 1; i=$((i + 1)); done
     tools/type-keys.py "$tmp/mon-hw" 'hwsupport --table /home/user/hwt.txt; echo hw-end-3\n'
     i=0; while [ $i -lt 60 ] && ! grep -aq '^hw-end-3' "$tmp/loghw"; do sleep 1; i=$((i + 1)); done
+    cp tests/fat/fat16.img "$tmp/hwstick.img"
+    tools/type-keys.py "$tmp/mon-hw" 'gui\n'
+    SLOW=$slow python3 tests/hwsupport/window.py "$tmp/mon-hw" "$tmp/qmp-hw" "$tmp" "$tmp/hwstick.img" >> "$part" 2>&1 || true
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-hw" >/dev/null || true
     wait $qemu || true
     cat "$tmp/loghw" >> "$part"
@@ -4405,7 +4463,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_exfat; timed sec_ntfs; timed sec_ext4; timed sec_zone; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
@@ -4476,20 +4534,24 @@ expect "Hello from OCaml on MyNOS!"
 # its failures were reported as skipped)
 of c
 if [ -f systems/mynox/ramdisk.dsk ]; then
+    # (an answer may have the next line's first keys before it, echoed as they
+    # are typed: anywhere in a line, but not as the command itself, which has
+    # a $ or a quote there: mynos-lp2c)
+    answered() { if grep -a "^mynox-log: " "$log" | grep -aqF -- "$1"; then echo "ok    mynox-log: $1"; else bad "mynox-log: $1"; fi; }
     expect "mynox-log: init: started /bin/sh -l"
-    expect "mynox-log: mynox-ok-/home/user"
-    expect "mynox-log: mynox-sum-5050"
-    expect "mynox-log: MYNOX-DISK"
-    expect "mynox-log: mynox-script-123"
+    answered "mynox-ok-/home/user"
+    answered "mynox-sum-5050"
+    answered "MYNOX-DISK"
+    answered "mynox-script-123"
     # (vi's screen may end where the next line's output begins: anywhere in the line)
     if grep -aq "mynox-vi-aYc" "$log"; then echo "ok    mynox-log: mynox-vi-aYc"; else bad "mynox-log: mynox-vi-aYc"; fi
-    expect "mynox-log: mynox-vi-none-0"
-    expect "mynox-log: MYNOX-KB"
-    expect "mynox-log: mynox-ping-0 2"
-    expect "mynox-log: mynox-etc-user-1"
-    expect "mynox-log: mynox-keygen-0"
-    expect "mynox-log: mynox-proc-1-1-1-/usr/bin/readlink"    # /proc: pidof, ps's args, exe (mynos-7wqy.9)
-    expect "mynox-log: mynox-if-10.0.2.15-1-1-1"              # ifconfig, route -n, /proc/net/dev, setting refused (mynos-7wqy.16)
+    answered "mynox-vi-none-0"
+    answered "MYNOX-KB"
+    answered "mynox-ping-0 2"
+    answered "mynox-etc-user-1"
+    answered "mynox-keygen-0"
+    answered "mynox-proc-1-1-1-/usr/bin/readlink"    # /proc: pidof, ps's args, exe (mynos-7wqy.9)
+    answered "mynox-if-10.0.2.15-1-1-1"              # ifconfig, route -n, /proc/net/dev, setting refused (mynos-7wqy.16)
     if [ -x build/mynox-tools/usr/bin/git ] && command -v mke2fs >/dev/null 2>&1; then
         expect "mynox-ext2: mx2-fs-/etc/passwd-2-hi-755-2"        # ext2: links, a mode, names by case
         expect "mynox-ext2: mx2-git-1-0"                         # git there
@@ -4556,7 +4618,8 @@ if [ -f tests/smp/heap ]; then
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     [ "${ARCH:-i386}" != x86_64 ] || expect "gsbase: all checks passed"   # GS's base for each thread (mynos-m3mx.5)
-    [ "${ARCH:-i386}" != x86_64 ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
+    [ "${ARCH:-i386}" != x86_64 ] || [ -z "${KVM:-}" ] || expect "rusage: all checks passed"   # getrusage(RUSAGE_THREAD) in a large space (mynos-5xe5)
+    [ "${ARCH:-i386}" = x86_64 ] && [ -z "${KVM:-}" ] || expect "rss: all checks passed"      # procstat's pages in memory, counted per page table (mynos-1ryo)
     [ "${ARCH:-i386}" != x86_64 ] || expect "compat32: all checks passed" # 32-bit code, the LDT (mynos-m3mx.31)
     [ "${ARCH:-i386}" = i386 ] || expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9, .12)
 fi
@@ -4647,8 +4710,43 @@ if [ -f services/exfat/exfatfs.byte ]; then                       # (mynos-e35k.
         if grep -aq "^exfat: broken $i: .*: ok" "$log"; then echo "ok    exfat: a damaged stick, $i"; else bad "exfat: a damaged stick, $i"; fi
     done
     expect "exfat: 278 files and folders that Linux wrote, as it wrote them: ok"
+    expect "ext2: fatcuts: exfat: after every write, each cluster in one file, and nothing lost: ok"     # (mynos-9hl9)
+    expect "ext2: fatcuts: exfat: 12 of them used again: ok"
     if grep -aq '^exfat: cut off, .* things read back as they should be: ok' "$log"; then echo "ok    exfat: cut off while written, then used again"
     else bad "exfat: cut off while written, then used again"; fi
+fi
+if [ -f services/ntfs/ntfsfs.byte ]; then                         # (mynos-e35k.14)
+    of k
+    for i in plain small names linux large 4k; do
+        if grep -aq "^ntfs: $i: .* as they were written; .*: ok" "$log"; then echo "ok    ntfs: $i, read as it was written"; else bad "ntfs: $i, read as it was written"; fi
+        expect "ntfs: $i: the disk not written: ok"
+    done
+    for i in 5 7 19; do
+        if grep -aq "^ntfs: broken $i: .*: ok" "$log"; then echo "ok    ntfs: a damaged disk, $i"; else bad "ntfs: a damaged disk, $i"; fi
+    done
+    for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
+        expect "ntfs: stick: $i: ok"
+    done
+fi
+if [ -f tests/zone/check.byte ]; then                              # (mynos-fskb)
+    of k
+    for i in "UTC until one is set" "a zone that is not there" "Rome, in winter" "the C library follows /etc/localtime" "and TZ" \
+             "touch and ls" "date -u" "summer time begins by itself" "an hour that is not there"; do
+        expect "zone: $i: ok"
+    done
+fi
+if [ -f services/ext4/ext4fs.byte ]; then                         # (mynos-e35k.14)
+    of k
+    for i in plain small cut odd old data; do
+        if grep -aq "^ext4: $i: .* as they were written; .*: ok" "$log"; then echo "ok    ext4: $i, read as it was written"; else bad "ext4: $i, read as it was written"; fi
+        expect "ext4: $i: the disk not written: ok"
+    done
+    for i in 5 7 19 26; do
+        if grep -aq "^ext4: broken $i: .*: ok" "$log"; then echo "ok    ext4: a damaged disk, $i"; else bad "ext4: a damaged disk, $i"; fi
+    done
+    for i in "at /mnt/usb0 by itself, a file read" "a file copied off it" "nothing made on it" ejected "the disk not written"; do
+        expect "ext4: stick: $i: ok"
+    done
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
     of k
@@ -4679,6 +4777,15 @@ if [ -f tests/fat/ramdisk.dsk ]; then
              "fat16, 9 writes refused from the 425-th" "fat16, 9 writes refused from the 1301-th" "fat16, all writes refused from the 700-th" \
              "fat16, a sector never written" "fat32, 9 writes refused from the 560-th"; do
         expect "ext2: shaky: $i: ok"                                   # (mynos-tvzi)
+    done
+    for i in "names: names that lead elsewhere not shown, the 9" "namesfat: names that lead elsewhere not shown, the 11" \
+             "namesexfat: names that lead elsewhere not shown, the 274"; do                     # (mynos-jdu2, mynos-9rep)
+        expect "ext2: $i others there: ok"
+    done
+    for i in "fat16 12" "fat32 4"; do                                  # a FAT disk, cut after any write (mynos-4qc2)
+        [ "${ARCH:-i386} ${i% *}" = "i386 fat32" ] && continue
+        expect "ext2: fatcuts: ${i% *}: after every write, each cluster in one file, and nothing lost: ok"
+        expect "ext2: fatcuts: $(echo $i | sed 's/ /: /') of them used again: ok"
     done
     expect "ext2: cuts: every disk repaired by ext2fs's own check, nothing lost: ok"
     if [ "$(grep -ac '^ext2: check: 400 disks broken at random: .*: ok' "$log")" = 4 ]; then echo "ok    ext2: check: 1600 disks broken at random refused untouched, or repaired"
@@ -5723,6 +5830,11 @@ if [ -n "$pc" ] && [ -f system/usbd ]; then                       # hwsupport (m
     expect "* eth0: the card virtio, up"
     expect "* vblk0 (vblkd)"
     expect "8086:1237  internal: QEMU's i440FX host bridge"
+    expect "hardware-window: the window: ok"                  # mynos-hb75
+    expect "hardware-window: plugged in, no driver: ok"
+    expect "hardware-window: plugged in, driven: ok"
+    expect "hardware-window: taken out: ok"
+    expect "hardware-window: the drivers: ok"
     [ "${ARCH:-i386}" = x86_64 ] && expect "supported: Power button (ACPI's fixed one)"
     expect "but: nosuchd: not a service of this system"
     expect "but: athd found nothing it drives: see service log athd"
@@ -5827,6 +5939,9 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu-msx2: all checks passed"
 fi
 reject "PANIC"
+# (a page table whose count of user frames, pte_set's, is not what it holds:
+# a write of an entry that bypassed it, x86-64: mynos-1ryo)
+reject "rss: a page table"
 reject "page fault (?)"
 reject "Problems releasing pages"
 reject "kernel heap:"

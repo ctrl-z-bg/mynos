@@ -525,11 +525,13 @@ static void pipes(void)
   f.fd = p[0]; f.events = POLLIN;
   check("  poll: nothing to read", poll(&f, 1, 0) == 0);
   wfd = p[1];
+  /* (from before the thread: a check's line takes 25 ms to the serial port,
+     of the 100 that it waits; mynos-iz33) */
+  t0 = ms_now();
   pthread_create(&t, NULL, late, NULL);
   /* (with another thread: musl's own would tell it by a signal, and end us) */
   check("  seteuid, setgroups: the one user is 0", seteuid(0) == 0 && setuid(getuid()) == 0
         && setgroups(0, NULL) == 0 && setegid(7) == 0 && setegid(0) == 0 && seteuid(7) == -1 && errno == EINVAL);
-  t0 = ms_now();
   n = poll(&f, 1, 3000);
   check("  poll waits for another thread's write", n == 1 && (f.revents & POLLIN)
         && ms_now() - t0 >= 80 && ms_now() - t0 < 1000);
@@ -812,13 +814,18 @@ static void one_file(void)
 }
 
 /* threads that open, write, read again and close files of their own, at once:
-   more than the requests that can wait at a service (10) */
+   more than the requests that can wait at a service (10). 40 rounds each, or
+   what 10 s allow, 8 at least: on ext2 on QEMU's IDE disk a round takes 50 ms
+   (a write there 6.5 ms, most of it the words' way to the port; on virtio a
+   round takes 3 ms), and the 40 took 47 s: the run, cut off at its limit,
+   looked like a hang (mynos-c40r) */
 #define OPENERS 24
+static long openers_from;
 static void * opener(void * name)
 {
   char b[64];
   int i, fd;
-  for (i = 0; i < 40; i++) {
+  for (i = 0; i < 40 && (i < 8 || ms_now() - openers_from < 10000); i++) {
     int n = snprintf(b, sizeof b, "%s %d", (char *)name, i);
     if ((fd = open(name, O_RDWR | O_CREAT | O_TRUNC, 0600)) < 0) return "open";
     if (write(fd, b, n + 1) != n + 1) return "write";
@@ -835,6 +842,7 @@ static void open_at_once(void)
   pthread_t t[OPENERS];
   void * r, * bad = NULL;
   int i;
+  openers_from = ms_now();
   for (i = 0; i < OPENERS; i++) {
     snprintf(names[i], sizeof names[i], "%s-%d", F("th"), i);
     pthread_create(&t[i], NULL, opener, names[i]);
@@ -2782,14 +2790,16 @@ static void self_stops(void)
     pthread_create(&t, NULL, spin_shared, NULL);
     while (*spun_shared < 1000) ;
     raise(SIGSTOP);
-    _exit(10);
+    /* (not before the other thread has had its turn: mynos-vgq4) */
+    b = *spun_shared;
+    for (end = ms_now() + 2000; *spun_shared == b && ms_now() < end; ) ;
+    _exit(*spun_shared != b ? 10 : 13);
   }
   i = stopped_by(pid, SIGSTOP);
   a = *spun_shared; usleep(100000); b = *spun_shared;
   check("  with a second thread at work: it stops too", i && a == b && a >= 1000);
   kill(pid, SIGCONT);
-  usleep(50000);
-  check("  and goes on after SIGCONT", *spun_shared > b && status_of(pid) == 10);
+  check("  and goes on after SIGCONT", status_of(pid) == 10 && *spun_shared > b);
   munmap((void *)spun_shared, 4096);
 
   if ((pid = fork()) == 0) { for (i = 0; i < 200; i++) raise(SIGSTOP); _exit(11); }

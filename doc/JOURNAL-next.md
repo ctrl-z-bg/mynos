@@ -7903,3 +7903,41 @@ firmware and GRUB with it. Now since the kernel's start.
 **Measured.** The local PC, QEMU KVM 4 processors, CSMT on: 1 frame a second before, 24 after (the PC loaded by others' QEMUs: OpenGL 44-48 in the same run, 58 unloaded); CSMT off on the same build 30-31. CSMT stays off in the package: nothing to gain in this test (softpipe draws in one thread either way).
 **Left.** procstat itself (RUSAGE_SELF, ps, sysinfo, the OOM killer) still walks the page tables under the lock: mynos-1ryo.
 **Lesson.** A profile before the fixes: three sched_yield fixes went to a cause that one sample of where the thread was would have named.
+
+## 2027-01-02 — ps and getrusage held the big lock for milliseconds: procstat read every page table (mynos-1ryo)
+
+**Symptom.** After getrusage(RUSAGE_THREAD) stopped asking it (mynos-5xe5), procstat (native 38: ps, sysinfo, getrusage(RUSAGE_SELF), OCaml's Sys.time, the OOM killer) still took about 2 ms in Wine's address space, with the big lock held: every other processor's system call, fault or interrupt waited. Nothing specific to Wine: any large process (jsd, Ariadne) made every ps and every RUSAGE_SELF do the same.
+**Cause.** The kernel kept no count of a process's pages in memory: `__OS_residentPages` read all entries of all its page tables each time, 512 (1024 on the i386) for every 2 MB (4 MB) of space with a table.
+**Fix.** Each page table keeps the count of its entries that hold a user frame, in its frame's descriptor (ppagedes_t's `used`, the `flags` nothing read): `pte_set`, through which every write of a process's entry now goes, adds the difference (the table's frame from the entry's address: the direct map on x86-64 and AArch64, the current space's mapping on the i386). procstat sums one word per table. On x86-64 the loader's, fork's, IPC's page transfers' and munmap's direct writes went through it; on AArch64 they already did (mynos-xp1a), but fork's child entries; on the i386 the loader's, fork's and another process's entry writes. A permanent check: as a process's tables are freed, each table's count is compared with what it holds; a difference prints "rss: a page table of N user frames counted M", which the suite rejects. i386's procstat also maps the directory once, not at each entry.
+**Measured.** tests/smp/rss (lane a, all three architectures), old kernel then new: x86-64 (KVM) 2000 procstats with 2048 page tables 4880 ms, 14-19 ms now; another thread's 20000 calls beside them 23.6 s, 122-125 ms now. AArch64 (Pi 4, KVM) 6811 ms, 30 ms now; the calls beside 77.4 s, 332 ms now. i386 (one processor, 256 tables of 4 MB) 7515 ms, 106 ms now. The count is exact across touch, munmap, PROT_NONE, fork and copy-on-write; a fault costs the same (1770 ns a page against 1800 on x86-64, median of six alternating rounds).
+**Lesson.** Nothing in the count was Wine's: a fix found through one program is the kernel's, for all its architectures, in the same change.
+
+## 2027-01-02 — The Hardware window showed a stick 10 s after it was taken out: umsd holds its answers (mynos-hb75)
+
+**Symptom.** With the window live (usbd's devices asked every 2 s), a stick plugged in was there at once; taken out, it stayed on the list some 10 s.
+**Cause.** Not usbd, which said it gone at once. Report.collect asks each block service its size and model before it gives anything back, and umsd
+keeps a request for a drive just gone waiting up to 15 s, in case it comes back (a Pi 400's ports whose power dips).
+**Fix.** `collect ~early`: the devices given as soon as they are known, the services' lines after; the asking in a domain of its own, so the
+window never waits.
+**Checked.** sec_hwsupport wants the "taken out" strip within 9 s.
+**Trap.** In QEMU, `mouse_move` does not put the pointer where the suite's other windows want it when displayd takes the vmmouse: QMP's
+`input-send-event` with absolute places does (tests/hwsupport/window.py).
+**Trap.** QEMU's `usb-serial` on a null chardev is accepted and never plugged in: `usb-ccid` is the device nobody drives.
+
+## 2027-01-02 — Emacs took minutes to unpack on a USB stick: 60 ms for each small file (mynos-69f2)
+
+**Symptom.** On the ASUS TUF, started from a stick, `pkg install emacs30` and `vice` took many minutes.
+**How it was looked at.** Without starting the PC again: the real stick lent to MyNOS in QEMU (`-device usb-host,vendorid=..,productid=..`, after
+`setfacl` on its `/dev/bus/usb` node), small programs that time each write, and `trace` for the messages down to umsd.
+**Cause.** Each write takes that stick some 10 ms, of 512 bytes as of 16 KB, when it is not where the last one was. fatfs wrote what it
+owed (the FAT, twice, and the entry) before every request but reads and writes, so five writes for each file made; emacs30 has 4380
+files. And clusters were taken from the first free one on, so a new file went into the holes that removed ones had left.
+**Fix.** The entries of new files and of files written are held with the FAT's sectors, and go together once a second (`sync`, `flush_held`:
+the FAT first, so that no entry leads to a free cluster); the first cluster is looked for in 4 MB free in one piece. What takes something
+away (a removal, a rename, a truncation) and an fsync still write what is owed first, then in mynos-4qc2's order.
+**What changes for programs.** A file made and closed is on the disk within 1.25 s, not at the close: who needs it there asks (fsync), as on
+any Unix. `fatcuts.py` expected it at a rename over a name made less than a second before: now only once it is there, or was asked for.
+**Measured,** on the stick: 150 files of 6600 bytes, 60 -> 15 ms each; 4 MB written again in place, 2.7 -> 10-11 MB/s (Linux: 12-16); a new
+file of 4 MB, 0.4 -> 1.0 MB/s, 3.8 s of its 4 in one write: the stick stops by itself, under Linux too. `fatcuts.py`: FAT16 seeds 1, 2, FAT32 2, 3,
+3594 disks, none wrong.
+**Lesson.** The time of a write on flash is in where it goes, not in how long it is.

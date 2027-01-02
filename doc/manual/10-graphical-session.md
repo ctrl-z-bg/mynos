@@ -50,7 +50,8 @@ closes it.
 ## 10.2 Step 2: the screen
 
 The **top bar** (figure 10-1) has, from the left: the **MyNOS menu**; a **tab** for
-each window, the focused one lit; and a clock, in UTC. The rest is the
+each window, the focused one lit; and a clock, in
+the machine's time zone (10.7). The rest is the
 **desktop**, with the project's logo, a Minotaur from the 2003 website,
 faint in its corner.
 
@@ -268,8 +269,14 @@ OCaml's `Graphics` (20.6): h, j, k and l slide the tiles, q quits.
 
 ## 10.7 The Clock
 
-A round clock with three hands, the time in figures under it, in UTC.
-It redraws itself every second. Close it with its close box.
+A round clock with three hands, the time in figures under it, in
+the machine's time zone. It redraws itself every second. Close it with its close box.
+
+**The time zone.** A new system shows UTC. **Time zone...**, at the top of
+Settings, opens the list of all the zones: type some of a city's name
+(`rome`), and click the zone. An administrator's to do. The clocks follow in
+a few seconds, and summer time begins and ends by itself. The command is
+`date zone Europe/Rome`.
 
 ## 10.8 Services: a form for any request
 
@@ -468,6 +475,21 @@ processes brought into view. Chapter 11 explains it.
 
 *Figure 10-7. The System window. Every box is a process; orange ones
 reach the hardware themselves; each says what it is written in.*
+
+**This machine's devices.** Settings' **This machine...** (or `hardware &`
+in a Terminal) opens the Hardware window: what the computer has, and which
+program drives it. Under **Devices**, at the left, each device with its
+kind, a green edge if MyNOS supports it, amber if in part, red if not; at
+the right the chosen one: what works and what is missing, and its driver
+as it runs now, since when, how many times it was started again, its
+processor time and memory, its last lines. Under **Drivers**, the drivers
+that run, and the devices of each; a click on a driver's name or on a
+device goes from one to the other. A device plugged in or taken out is
+said at the left's bottom within a few seconds, for a minute, with the
+driver that took it, or that none did. **Show all** adds the parts that
+need no driver (bridges, memory controllers) and the drivers that found
+nothing here. The window only looks: the menu's Services starts and stops
+what can be. `hwsupport` prints the same list in a Terminal (chapter 13).
 
 ## 10.12 Agent
 

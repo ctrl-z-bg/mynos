@@ -17,11 +17,16 @@
 #   held           the same, and the host holds one write for 12 s: the driver
 #                  waits (mynos-mii0)
 #   save, savefat  module Save on a disk that fills, ext2 and FAT, and in /tmp
+#   cutsfat        FAT, the disk as it was after every one of the writes (fatcuts.py)
 #   shaky          ext2 and FAT on disks that refuse some writes, all from one on,
 #                  or a sector (shaky.py)
 #   system         the whole system on an ext2 disk, /boot beside it (system.py)
 #   unread         the 4k image, a folder of it on a sector that cannot be read:
 #                  an error, not an empty folder
+#   names, namesfat  ext2's and FAT's entries with names that lead elsewhere
+#                  (empty, "..", with / or a NUL: names.py): not shown, and a walk ends
+#                  (and folders that are, again, one they are in: not entered);
+#                  namesexfat: such folders on exFAT
 #   posix          tests/posix on it
 #   links          dates, permissions and links on it (links.c)
 #   programs       ls -l, cp -r, mv, touch -d, ln, chmod, stat, find... on it and in
@@ -38,6 +43,9 @@ cd "$(dirname "$0")/../.."
 case $1 in check*)
     for i in 1k 2k 4k mix; do tests/ext2/checkbroken.py tests/ext2/$i.img ${1#check}000 ${COUNT:-400} & done; wait; exit 0 ;;
 system) python3 tests/ext2/system.py; exit 0 ;;
+cutsfat) python3 tests/ext2/fatcuts.py fat16 1
+    # (a FAT32's image is longer than a string may be on the i386)
+    [ "${ARCH:-i386}" = i386 ] || python3 tests/ext2/fatcuts.py fat32 2; exit 0 ;;
 shaky)
     for i in "ext2 900 9" "ext2 700 0" "ext2 bad 1" "fat16 425 9" "fat16 1301 9 6" "fat16 700 0" "fat16 bad 1" "fat32 560 9"; do echo "$i"; done |
         xargs -P 3 -I{} sh -c 'python3 tests/ext2/shaky.py {}'; exit 0 ;;
@@ -53,12 +61,15 @@ case $part in
           bad=$(debugfs -R 'bmap /many 0' "$disk" 2> /dev/null); plan="disk:$dev:$drv"
           printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nonce = "off"\nsector = "%s"\n' $((bad * 8)) > "$out/bad"; export BLKDEBUG="$out/bad" ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
-    posix|links|fence|programs|many|write*|cuts*|held*|savefat|save)
-        n=${part#write}; n=${n#held}; n=${n#savefat}; n=${n#save}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n#many}; n=${n:-1}; bs=$((1024 << (n % 3)))
+    names|namesfat|namesexfat|posix|links|fence|programs|many|write*|cuts*|held*|savefat|save)
+        n=${part#write}; n=${n#namesfat}; n=${n#namesexfat}; n=${n#names}; n=${n#held}; n=${n#savefat}; n=${n#save}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n#many}; n=${n:-1}; bs=$((1024 << (n % 3)))
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
             held*) mke2fs -q -F -t ext2 -b $bs "$disk" 40M; plan="write $n ${OPS:-300} $drv $dev"; export BLKDEBUG=; hold=ide0-hd0; [ $dev = vblk0 ] && hold=vd ;;
+            names) python3 $t/names.py ext2 "$disk" > "$out/want"; plan="read $drv $dev ext2fs.byte" ;;
+            namesfat) python3 $t/names.py fat "$disk" > "$out/want"; plan="read $drv $dev fatfs.byte"; work="fatfs.byte=$root/services/fatfs/fatfs.byte" ;;
+            namesexfat) python3 $t/names.py exfat "$disk" > "$out/want"; plan="read $drv $dev exfatfs.byte"; work="exfatfs.byte=$root/services/exfat/exfatfs.byte" ;;
             save) mke2fs -q -F -t ext2 -b 1024 "$disk" 4M; plan="save ext2fs.byte $drv $dev" ;;
             savefat) mkfs.fat -C -F 16 -s 1 "$disk" 4600 > /dev/null; plan="save fatfs.byte $drv $dev"; work="fatfs.byte=$root/services/fatfs/fatfs.byte" ;;
             write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M
@@ -118,10 +129,13 @@ if [ -n "${hold:-}" ]; then
 fi
 while kill -0 $q 2>/dev/null && ! grep -aq '^ext2: ended\|^ops: ended\|PANIC\|^process 1 ' "$log"; do sleep 0.3; done
 fi
+quiet=$(($(date +%s) - $(stat -c %Y "$log")))
 kill $q 2>/dev/null || true; wait $q 2>/dev/null || true
 [ -n "${OUT:-}" ] && cp "$log" "$OUT"
 say() { echo "ext2: $1 $2"; }
-grep -aq '^ext2: ended\|^ops: ended' "$log" || say "$part: the boot came to its end" FAIL
+# (cut off at the limit: where it was, and how long it had said nothing: still at work, or stopped)
+grep -aq '^ext2: ended\|^ops: ended' "$log" ||
+    say "$part: the boot came to its end" "FAIL (${LIMIT:-240} s at most; the last line, $quiet s before: $(tr -d '\r' < "$log" | tail -n 1))"
 # (EXT2FS_CHECK, ops.ml: an index that is not what the directory is)
 grep -aq '^ext2fs: CHECK' "$log" && say "$part: $(grep -a '^ext2fs: CHECK' "$log" | tr -d '\r' | head -n 1)" FAIL
 case $part in
@@ -138,6 +152,9 @@ case $part in
         grep -aqx 'words on a stick' "$out/said" && say "a USB stick at /mnt/usb0 by itself, a file read:" ok || say "a USB stick at /mnt/usb0 by itself, a file read:" FAIL
         [ "$(debugfs -R 'cat /sub/z' "$out/stick.img" 2>/dev/null)" = "from MyNOS" ] && e2fsck -fn "$out/stick.img" > "$out/fsck" 2>&1 &&
             ! grep -q 'not cleanly' "$out/fsck" && say "the stick written, and left clean:" ok || say "the stick written, and left clean:" FAIL ;;
+    names*) tr -d '\r' < "$log" | sed -n 's/^model: //p' | LC_ALL=C sort > "$out/found"
+        if cmp -s "$out/found" "$out/want"; then say "$part: names that lead elsewhere not shown, the $(grep -c . "$out/want") others there:" ok
+        else say "$part: names that lead elsewhere not shown:" FAIL; grep -a '^ops: FAIL' "$log" || true; diff "$out/found" "$out/want" | head -n 12; fi ;;
     posix) tr -d '\r' < "$log" | grep -a '^posix: .*FAIL\|^posix: .*checks passed' | sed 's/^posix: /ext2: posix: /'
         $t/judge.py left "$disk" ;;
     programs)

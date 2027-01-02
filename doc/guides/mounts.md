@@ -150,7 +150,7 @@ stops working, the suite says so.
 
 | You see | What to do |
 |---|---|
-| no `/mnt/usb0` | `log` says what the drive is: `umsd: usb0: ...`; a stick that is not FAT, exFAT or ext2 (NTFS) is not mounted. A stick put in before MyNOS started, with no other disk, is MyNOS's disk itself, `/mnt/disk0` |
+| no `/mnt/usb0` | `log` says what the drive is: `umsd: usb0: ...`; a stick that is not FAT, exFAT, ext2, NTFS or ext4 is not mounted. NTFS and ext4 are read only. A stick put in before MyNOS started, with no other disk, is MyNOS's disk itself, `/mnt/disk0` |
 | `sshfs: no command sshfs` | `pkg install nettools` (1.12) |
 | `sshfs: ... Permission denied` | the key is not in the other's `authorized_keys`, or the password is wrong |
 | `sshfs: not a folder there` | the path after the colon is a file, or does not exist |

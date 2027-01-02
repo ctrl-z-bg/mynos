@@ -69,21 +69,21 @@ let superblock_at base =
   | b when u16 b 56 = 0xEF53 -> Some b
   | _ | exception _ -> None
 
-(* the whole disk, or its first Linux partition (an MBR's, type 0x83) *)
+(* the whole disk, or its first Linux partition (an MBR's 0x83, a GPT's
+   Linux file system: Parttab, as services/fs/drives.ml finds it) that
+   holds one *)
 let base, sb =
   match superblock_at 0 with
   | Some b -> 0, b
   | None ->
-    let s0 = try Bytes.of_string (Block.read dev 0 1) with _ -> Bytes.make 512 '\000' in
-    let rec first i =
-      if i = 4 then give_up "no ext2 file system"
-      else
-        let e = 446 + 16 * i in
-        if u16 s0 510 = 0xAA55 && u8 s0 (e + 4) = 0x83 then
-          let at = try u32 s0 (e + 8) with Too_large -> -3 in
-          match superblock_at at with Some b -> at, b | None -> first (i + 1)
-        else first (i + 1) in
-    first 0
+    let parts = match Parttab.read ~backup:false (fun lba n -> Block.read dev lba n) ~sectors:(Block.sectors dev) with
+      | Some t -> t.parts
+      | None | exception _ -> [] in
+    match List.find_map (fun (p : Parttab.part) ->
+        if (p.mbr_type = 0x83 || p.type_guid = Parttab.linux_fs) && p.first > 0 && p.first < (1 lsl 30) - 2
+        then Option.map (fun b -> (p.first, b)) (superblock_at p.first) else None) parts with
+    | Some x -> x
+    | None -> give_up "no ext2 file system"
 
 let field i = try u32 sb i with Too_large -> give_up "too large for this machine"
 
@@ -1006,20 +1006,25 @@ let need_names ?there d =
 (* a path inside the volume: its inode. A link on the way, or at the end if
    it is to be followed, is an error that says how much of the path is behind
    (as Mount.clean has it) and what the link says *)
-let walk names ~follow =
-  let rec go d behind = function
+let walk ?(into = false) names ~follow =
+  let rec go above d behind = function
     | [] -> d
     | name :: rest ->
       (* (a file on the way: ENOTDIR, not ENOENT, pjdfstest) *)
       if d.kind <> Dir then Fs.fail Fs.not_dir;
       need d Fs.a_exec;
       let f = step d name in
+      (* (a folder again on its own way down, on a damaged disk or one made on
+         purpose: cp -r, find would go round in it for ever, so nobody goes in;
+         into: who asks is about to; mynos-9rep) *)
+      let above = d.ino :: above in
+      if f.kind = Dir && (into || rest <> []) && name <> "." && name <> ".." && List.mem f.ino above then Fs.fail Fs.io;
       let behind = behind + String.length name + (if behind > 0 then 1 else 0) in
       if f.kind = Link && (follow || rest <> []) then Fs.fail_link behind (text_of f)
-      else go f behind rest in
-  go (inode root) 0 names
+      else go above f behind rest in
+  go [] (inode root) 0 names
 
-let lookup ?(follow = true) path = walk (parts path) ~follow
+let lookup ?(follow = true) ?into path = walk ?into (parts path) ~follow
 
 (* its directory, and its name there *)
 let parent path =
@@ -1027,13 +1032,13 @@ let parent path =
   | [] -> Fs.fail Fs.is_dir
   | name :: above ->
     if String.length name > 255 then Fs.fail Fs.invalid;
-    let d = walk (List.rev above) ~follow:true in
+    let d = walk ~into:true (List.rev above) ~follow:true in
     if d.kind <> Dir then Fs.fail Fs.not_dir;
     d, name
 
 let list path =
   let l = ref [] in
-  let d = lookup path in
+  let d = lookup path ~into:true in
   if d.kind = Dir && d.ino <> root then need d Fs.a_read;      (* (the root: fsync's, of anybody) *)
   ignore (scan d (fun ino name ->
       if name <> "." && name <> ".." then begin
@@ -1274,6 +1279,7 @@ let rename path target =
     if f.kind = Dir && d != d2 then need f Fs.a_write;        (* (its ".." changes) *)
     (* a directory inside itself, at any depth: nothing would lead to it *)
     if f.kind = Dir then begin
+      ignore (lookup path ~into:true ~follow:false);
       let rec above d n =
         if d == f || n > 1000 then Fs.fail Fs.invalid;
         if d.ino <> root then above (step d "..") (n + 1) in
@@ -1564,7 +1570,7 @@ let eject caller =
   sync ();
   say_clean ();
   if Sectors.owes sectors > 0 then Fs.fail Fs.io;
-  ended := if Drives.let_go ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
+  ended := if Drives.let_go ~eject:(not (Drives.from_disks caller)) ~say:(say "%s") ~at:("/mnt/" ^ device) device then `Ejected else `Waits
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in

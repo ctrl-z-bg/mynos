@@ -320,7 +320,8 @@ interface (`.mli`) for each module. Its modules, in link order:
 | `Textarea` | a text editor's area for `Gui`: Text and Studio use it |
 | `Power` | `power/1`: shutting down or restarting, a request to `init` |
 | `Supervisor` | `supervisor/1`: the services `init` supervises, started, stopped, restarted |
-| `Timed` | `time/1`: the time from the network, with `timed` |
+| `Timed` | `time/1`: the time from the network, with `timed`, and the machine's time zone |
+| `Zone` | time zones: a time as the clocks there show it, and back |
 | `Sound` | `sound/1`: sound through `soundd`, WAV files (E.15) |
 | `Pager` | `pager/1`: files mapped into memory, memory that may go to the swap (B.14) |
 

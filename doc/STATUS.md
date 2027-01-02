@@ -6183,6 +6183,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
   used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
   1.25, not published yet.
+- **2027-01-01** — Emacs (`emacs30-nox11`, and `emacs30` with X), Perl and SWI-Prolog for AArch64 too (mynos-7wqy.67), built inside
+  MyNOX and tried on MyNOS and MyNOX, emulated, never on a real machine. Published with their libraries, 12 packages
+  (Cesare's yes; mynos-packages de2a4ff). The cross-built C++ libraries ask for a libstdc++ that MyNOS has not (mynos-7wqy.68, open).
 - **2027-01-01** — The ASUS TUF Dash F15 starts from a stick with 16 processors, 48 GB and its I219 on the network. USB storage on an
   xHCI no longer sleeps after each transfer (mynos-h8wh: a program started in 8 ms there, not 735), Tab opens only the files that
   begin with the word; Ariadne's crash as a video plays corrected (mynos-446r).
@@ -6203,12 +6206,35 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and SDL 3 ask for it. Tests: tests/viewer ("hold: ..."), lane c; not tried on a real board yet. xserver revision 3 not published.
 - **2027-01-01** — mesa 26.3.3-3 published for MyNOS 2.1 (mynos-packages 7bfcf2e): on Intel buffers up to 64 MB, as Wine's Direct3D
   takes them (mynos-rozu). `ports/mesa/build.sh` unpacks a source again when its patch changed.
+- **2027-01-02** — The time zone (mynos-fskb, `doc/decisions/time-zone.md`): `date zone Europe/Rome`, or Settings' Time zone; the bar, the
+  Clock, `date`, `ls -l`, `touch -d` and ported programs (`/etc/localtime`) show local time, summer time by itself. The system's clock
+  stays UTC. All 598 zones are on the RAM disk (`/share/zoneinfo`). Lane k: `sec_zone`. FAT's dates and web pages' `Intl` are still UTC.
 - **2027-01-02** — x86-64 (mynos-sx86): the processors' full speed (HWP) and deep sleep (C6) for the idle ones, which leaves the turbo to those
   that work: on the ASUS TUF Dash F15 `bench cpu` 791 -> 1016. `nohwp`, `nodeep` on the kernel's line. `/proc/stat`'s idle time counted
   from the kernel's start.
 - **2027-01-02** — A PC's five Wi-Fi drivers (athd, ath5kd, iwmd; sta.c's rt2860d and brcmsd) scan again before a join if their list of networks is older than 15 s, so at every try again
   (mynos-hgx9): a router started again on another channel was tried for ever on the old one (the TravelMate, off the network for
   hours after a power cut). Compiled; not tried on a machine yet.
+- **2027-01-02** — Names that lead elsewhere (empty, `..`, with a `/` or a NUL), on a damaged or hostile disk or from another machine, are
+  left out of every file service's lists by the library (`Fs`, mynos-jdu2): on ext2 and FAT a walk (`cp -r`) never ended, or broke off.
+  FAT: the file by its short name. Lane k: `names`, `namesfat`. In `sshfs` from the next nettools.
+- **2027-01-02** — A folder that is, again, one it is in (a damaged disk, or one made on purpose) is listed and not entered, on ext2, FAT and
+  exFAT (an I/O error; mynos-9rep): `cp -r` and `find` went round in it for ever. Lane k: `names`, `namesfat`, `namesexfat`.
+- **2027-01-02** — ext4 drives, read only (mynos-e35k.14): `services/ext4/ext4fs.ml`, `doc/decisions/ext4.md`. The last changes of a drive
+  pulled out of a Linux machine are read from its journal, without writing it. What `ntfsfs` and `ext4fs` have in common is
+  `services/fs/readonly.ml`. Lane k: `sec_ext4` (disks that Linux filled, three of them pulled out, damaged ones, a stick in the whole
+  system). x86-64 and i386; not tried with a real disk.
+- **2027-01-02** — NTFS drives, read only (mynos-e35k.14): `services/ntfs/ntfsfs.ml`, `doc/decisions/ntfs.md`, started as `exfatfs` is
+  for a drive that is plugged in; compressed files and links too. Lane k: `sec_ntfs` (disks filled by ntfs-3g and by Linux's ntfs3,
+  damaged ones, a stick in the whole system). x86-64 and i386; not tried with a real disk, nor with one that Windows wrote.
+- **2027-01-02** — `exfatfs`: the same as `fatfs` below (mynos-9hl9): a stick pulled out during a rename had two names with one file's
+  clusters, and was read only from then on. The next mount's walk finishes the move; saving over a file never leaves its name missing.
+  Lane k: `fatcuts.py exfat`.
+- **2027-01-02** — `fatfs`: a machine that stops, or a stick pulled out, between any two writes leaves no cluster in two files (mynos-4qc2).
+  The FAT's sectors go to the disk in an order in which no file leads to a cluster still free there; a rename is one write
+  where both entries are in one sector, else both are marked as one file's until it is done, and `fatfs` finishes it when it next reads
+  either folder; a file renamed over another (every `Save`) takes its entry, so that the name is there all the time, and keeps its
+  date. Lane k, `cutsfat`: the disk after every one of 2900 writes, FAT16 and FAT32 (`tests/ext2/fatcuts.py`).
 - **2027-01-02** — UHCI, the USB 1.1 controllers of Intel's chipsets and VIA's (mynos-r9g1, `services/usb/uhci.c`): keyboards and mice
   that an EHCI without a hub of its own hands over (ICH4 to ICH10), and all of USB on PCs before USB 2; sticks too. Up to 12 controllers
   (an ICH9 has 8). No isochronous transfers, as on OHCI. Lane c: `sec_uhci`, a low-speed keyboard made of a script
@@ -6222,3 +6248,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   four. Lane c: `sec_eject`. Tried in QEMU (x86-64), not on a real stick.
 - **2027-01-02** — usbd: USB 3 hubs (mynos-e35k.2), and devices at 10 and 20 Gb/s, whose first packet had the wrong size. Lane c: a hub
   made of a script (`fakedev.py hub3`), no devices behind it; neither tried with a real hub or a real 10 Gb/s device yet.
+- **2027-01-02** — The Hardware window by device and by driver, live (mynos-hb75; doc/decisions/hwsupport.md): who drives each device and how
+  that driver runs now (since when, restarts, processor, memory, its last lines), each driver's devices, a device plugged in or taken out
+  said within seconds. From Settings' "This machine..."; sysmonitor 1.5 (not published) opens it on a driver. No start or stop there, by the
+  owner's choice. Lane c: `sec_hwsupport` plugs devices in and out with the window open. Seen on i386 in QEMU only.
+- **2027-01-02** — fatfs (mynos-69f2): new files' entries and the FAT written together once a second, new data in a free piece of the disk: on a USB
+  stick a small file made in 15 ms, not 60. A closed file is on the disk within 1.25 s; an fsync, a removal or a rename writes at once.
+- **2027-01-02** — nettools 1.25 (mynos-packages b203a1d; mynos-2sfy) and sysmonitor 1.5 (cce6d44; mynos-hb75) published, MyNOS 2.1's index
+  only, on Cesare's yes. Checked online: the index's versions and the archives' hashes; `pkg upgrade` from the web not tried.

@@ -6,6 +6,7 @@ this test's (a second machine's ssh, a page served, an ssh -L).
 KEEPDIR: the files kept there."""
 from pathlib import Path
 import glob, os, re, shutil, signal, subprocess, sys, tarfile, tempfile, time
+os.umask(0o022)     # (the disks' files have the modes this gives them: a host's 002 made them 664, mynos-3kc0)
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here)); os.chdir(root)
 os.environ["PATH"] += ":/usr/sbin:/sbin"
 D = os.environ.get("KEEPDIR") or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)

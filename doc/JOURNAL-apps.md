@@ -5169,3 +5169,22 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Lesson:** what is used again must be let go by everyone who held it, not only
   emptied. And a fault in 4 % of the turns had a way to be made certain: ask what
   would make the unlucky moment last.
+
+## 2027-01-01 — AArch64's Emacs wanted a library it did not declare, and GMP's C++ half one that MyNOS has not (mynos-7wqy.67)
+
+- **Symptom:** `emacs30` (with X), built inside MyNOX AArch64, installed by pkg on a
+  clean disk: it did not start, for want of `libXfixes`. And `libgmpxx`, of the GMP
+  cross-built with pkgsrc, asks for `libstdc++.so.6`.
+- **Cause:** the first is the i386's of two days before (GMP, mynos-7wqy.67) again:
+  libXfixes had been put in the build machine beforehand, and Emacs's configure takes
+  it if it is there. The second: MyNOS has no shared libstdc++, and the cross
+  compiler links a C++ library to it all the same.
+- **Fix:** Emacs built again in the machine without libXfixes: it asks for the same
+  libraries as the i386's, and has the same files. GMP built inside MyNOX, as the
+  i386's: a C++ program that uses it runs, exceptions too.
+- **Not fixed:** the cross compiler. With libstdc++ put inside the library it links, but
+  the programs that use it crash as they start, and the cause is not known. The C++
+  libraries of ncurses, db4, flac and tiff, published for the three processors, have
+  the same defect; no published package uses them (mynos-7wqy.68).
+- **Lesson:** in the build machine only what the package declares. And `NEEDED`, compared
+  with another processor's archive of the same package, tells it before the clean disk does.

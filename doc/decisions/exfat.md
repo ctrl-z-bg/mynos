@@ -37,7 +37,14 @@ tables.
   disks and Ventoy's sticks the FAT one is what starts a PC.
 - **The order of writing**: bitmap, FAT, entries; a file removed or cut, the
   entry first. A stick pulled at any moment has at worst clusters that are
-  nobody's, never one of two files.
+  nobody's, never one of two files (mynos-9hl9: looked at after every write,
+  `tests/ext2/fatcuts.py exfat`). A rename is one write where both sets are in
+  one sector. Else the new set says that it is the new one, in a byte exFAT does
+  not use, until the old one is deleted; if the stick is pulled before, the walk
+  of the next mount deletes the old. A file renamed over another takes its set:
+  the name is there all the time. A set's first two slots, which every write to
+  a file changes, are in one sector; the root, as long as its chain, gets its
+  new end on the disk before it is led to.
 - **Left dirty** (pulled while it was written): walked before it is mounted, and
   clusters that files have but the bitmap says are free are marked. It stays
   marked dirty, so that Windows or `fsck.exfat` looks at it and finds the
@@ -50,6 +57,8 @@ tables.
 - **Names that exFAT forbids** (`" * : < > ? \ |`) are refused, not changed.
 - **Names that a sane disk has not** (`.`, `..`, with `/` or a control character): not
   shown. Cut by C at its NUL such a name is the folder itself, and `cp -r` never ends.
+  (Since mynos-jdu2 `Fs` leaves those out of every service's lists; the control
+  characters, which exFAT forbids and ext2 has not, here.)
 - Two FATs (TexFAT) and a medium that says it fails: read only.
 
 ## Not there

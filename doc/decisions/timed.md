@@ -57,7 +57,7 @@ which drifts, and may be set wrong.
 
 ## What it does not do
 
-- Time zones: the clock, `date` and the graphical session's bar are UTC.
+- Time zones were added later: doc/decisions/time-zone.md.
 - Set a PC's own clock: it is read at boot only (a Pi 5's is set).
 - Authenticated time (NTS, RFC 8915).
 

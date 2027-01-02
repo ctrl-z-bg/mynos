@@ -200,6 +200,8 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
 | `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
 | `exfat-DEVICE` | `services/exfat/exfatfs.ml` | OCaml | — | fatfs, when an exFAT drive comes | fs/1 |
+| `ntfs-DEVICE` | `services/ntfs/ntfsfs.ml` | OCaml | — | fatfs, when an NTFS drive comes | fs/1, read only |
+| `ext4-DEVICE` | `services/ext4/ext4fs.ml` | OCaml | — | fatfs, when an ext4 drive comes | fs/1, read only |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -209,7 +211,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `board` | `services/board/boardd.ml` | OCaml | — | by hand | board/1: the agents' board, tasks, results and notes; whoever fits takes a task, held by a lease (post, changes, item, take, renew, finish, release, stop) |
 | `trace` | `trace/traced.ml` | OCaml | — | by hand | trace/1: this machine's recorder for another (`trace -m`): start, stop, chunk (the events, in pieces) |
 | `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/etc/secrets/telegram.env`) |
-| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/etc/ntp`) when the network is up, then each hour |
+| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/etc/ntp`) when the network is up, then each hour; the machine's time zone (`/etc/localtime`), told and set |
 | `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | `start` | approvals/1: an agent's questions, answered by a person (`approve`, the Approvals window, httpd's `/approvals`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |
 | — | `pkg/pkg.ml` (`pkg boot`) | OCaml | — | `start` | runs once: upgrades packages if asked (H.9) |
@@ -351,7 +353,7 @@ without a leading slash; `""` is its root.
 | 2 | `read` | `(fd:I,max:I)` | `S`: up to 16,384 bytes; `""` at the end | yes |
 | 3 | `write` | `(fd:I,data:S)` | `I`: bytes written | |
 | 4 | `seek` | `(fd:I,offset:I,whence:I)` | `I`: the new position | yes |
-| 5 | `list` | `path:S` | `L<(name:S,size:I)>`, size −1: a directory | yes |
+| 5 | `list` | `path:S` | `L<(name:S,size:I)>`, size −1: a directory. Never a name that is empty, `.`, `..`, or has a `/` or a NUL, whatever the disk or the other machine has (`Fs`, mynos-jdu2) | yes |
 | 6 | `remove` | `path:S` | `U` | |
 | 7 | `mkdir` | `path:S` | `U` | |
 | 8 | `rmdir` | `path:S` (empty) | `U` | |
@@ -582,6 +584,25 @@ quiet seconds: one pulled out in that time is looked at when it comes back (`it 
 not left clean`), and is mounted read only if two files have the same
 clusters. What the disk does not take is owed to it, as for ext2, below. The design:
 `doc/decisions/exfat.md`.
+
+### NTFS drives
+
+`ntfsfs.byte DEVICE` (`services/ntfs/ntfsfs.ml`, OCaml) serves the NTFS volume
+of a block service as `ntfs-DEVICE` and mounts it at `/mnt/DEVICE`, read only;
+the disk's `fatfs` starts one as it does for exFAT. Nothing is ever written to
+the drive: what would change it is refused (`read_only`). NTFS's own
+compression is read; files encrypted by Windows (`denied`) or kept by it in
+another way (`io`) are not, and the log says why. Symbolic links and junctions are
+links. The design: `doc/decisions/ntfs.md`.
+
+### ext4 drives
+
+`ext4fs.byte DEVICE` (`services/ext4/ext4fs.ml`, OCaml) serves the ext4 volume
+of a block service as `ext4-DEVICE` and mounts it at `/mnt/DEVICE`, read only.
+An ext3 that was not left clean is its work too; what `ext2fs` can have is
+`ext2fs`'s. The last changes of a drive pulled out of a Linux machine are read from
+its journal, and the drive is not written. Modes and owners are shown; encrypted files
+are refused (`denied`). The design: `doc/decisions/ext4.md`.
 
 ### ext2 drives
 

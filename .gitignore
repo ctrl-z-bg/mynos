@@ -223,6 +223,9 @@ tests/smp/thsig
 tests/smp/sigflood
 tests/smp/lateness
 tests/smp/compat32
+tests/smp/rusage
+tests/smp/rss
+tests/smp/pairs
 tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd
@@ -243,8 +246,13 @@ tests/dyn/ocamlrun
 tests/usb/usbdev
 /tests/mounts/fencetry
 /services/fatfs/drives.ml
+/services/disks/drives.ml
 /services/ext2/drives.ml
 /services/exfat/drives.ml
+/services/ntfs/drives.ml
+/services/ntfs/readonly.ml
+/services/ext4/drives.ml
+/services/ext4/readonly.ml
 /services/users/login
 /services/users/su
 /services/users/sudo
@@ -256,3 +264,4 @@ tests/uvd/uvd-sim
 tests/gpud3d/r3d-sim
 tests/hwsupport/table.ml
 tests/hwsupport/result.txt
+/system/zoneinfo/

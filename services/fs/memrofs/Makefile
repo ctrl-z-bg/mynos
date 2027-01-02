@@ -36,6 +36,8 @@ all: memrofsd
 		make -C $$i;\
 	done
 
+$(OFILES): memrofs.h
+
 memrofsd: $(OFILES) ../../../mynos-lib/lib/libmynos.a
 	$(CC) $(OFILES) -o memrofsd $(LDFLAGS)
 

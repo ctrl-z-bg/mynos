@@ -78,9 +78,14 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 void * arch_cow_window(paddr_t * phys);
 
 
-/* an entry written (mem/, the pager): on x86 a store; an architecture
-   whose entries carry more than MyNOS's bits sets them here (aarch64) */
-static inline void pte_set(pte_t * p, pte_t v) { *p = v; }
+/* an entry written (mem/, the pager, the loader, fork, IPC's pages): a
+   store, and its page table's count of entries with a user frame kept
+   (ppagedes_t's used, space.c): what __OS_residentPages sums, instead
+   of reading every entry of every table under the big lock (~2 ms in
+   Wine's space, at each getrusage and ps: mynos-1ryo). Every write of a
+   process's entry goes through here; an architecture whose entries carry
+   more than MyNOS's bits sets them in its own (aarch64) */
+void pte_set(pte_t * p, pte_t v);
 /* the pager's clock: the page's use, its writes, forgotten */
 /* (atomically: another processor's walk may set the other bit meanwhile) */
 static inline void pte_mark_old(pte_t * p) { __atomic_fetch_and(p, ~(pte_t)0x20, __ATOMIC_SEQ_CST); }    /* accessed */

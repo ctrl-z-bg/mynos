@@ -228,3 +228,8 @@ that is today's, and a finer lock's work (not begun).
 The processors are taken in the order of ACPI's table. A PC whose first
 eight are four cores counted twice had the others idle; with sixteen an
 i7-12650H's ten cores all work. Fast and slow cores are not told apart.
+
+2027-01-02 (mynos-mg23, the owner's yes): the second stage, decided by
+measurements: the big lock removed part by part, messages first (41% of
+its held time in a Wine run on four processors), then memory, processes
+and the rest; doc/decisions/ipc-locks.md.
