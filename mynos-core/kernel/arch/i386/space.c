@@ -568,15 +568,14 @@ void pte_set(pte_t * p, pte_t v) {
    (native 38): the sum of its tables' counts, pte_set's, one word for
    4 MB, not one for each page (mynos-1ryo) */
 uint32_t __OS_residentPages(process_descriptor_t * p) {
-  uint32_t * w, saved, unused, i, n = 0;
+  uint32_t * w, saved, i, n = 0;
   uint32_t pdFrame;
   if (p == NULL || !p->isAlive || p->tss == NULL) return 0;
   pdFrame = ((uint32_t)p->tss->pgdir) >> 12;
+  /* (the directory alone in the window: no table mapped after it) */
   w = __mem_mapFrame(pdFrame, &saved);
   for (i = _asm_last_kernel_page_dir_entry_used + 1; i < LAST_PDPT_INDEX; i++) {
-    uint32_t pde;
-    w = __mem_mapFrame(pdFrame, &unused);
-    pde = w[i];
+    uint32_t pde = w[i];
     if (!(pde & PF_PRESENT) || isRamdiskPT(pde >> 12)) continue;
     n += pmem_used(pde >> 12);
   }
