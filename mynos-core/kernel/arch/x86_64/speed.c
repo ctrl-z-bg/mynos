@@ -24,8 +24,8 @@
  * measured, left as it is.
  *
  * How much turbo is left to those that work depends on how many cores are
- * awake, and one in HLT (C1) counts as awake: there 4.6 GHz with one, 4.4
- * with three, 4.1 with five or more. So a processor idle for longer than
+ * awake, and one in HLT (C1) counts as awake: there 4.7 GHz with two, 4.4
+ * with four, 4.1 with more. So a processor idle for longer than
  * a turn of its timer (10 ms) sleeps in C6 (MWAIT), where its core counts
  * no more; until then in HLT, which it leaves in 2 us and not in 170.
  * Processor 0, the devices' interrupts and the clock, never does.
@@ -46,9 +46,7 @@
 #define HWP_CAPABILITIES 0x771
 #define HWP_REQUEST      0x774
 
-#define TURBO_RATIO_LIMIT 0x1AD
-
-int x86_option_nohwp, x86_option_nodeep, x86_option_clocklog;
+int x86_option_nohwp, x86_option_nodeep;
 static int deep;                       /* C6 by MWAIT: there, and wanted */
 
 static struct { uint32_t left, full, levels, kind; } speed[MAXCPUS];
@@ -133,18 +131,10 @@ void x86_speed_say(int n)
   print_uint(speed[n].full);
 }
 
-/* the turbo's levels by how many cores are awake (the trial) */
-void x86_speed_turbo(void)
+/* how idle processors wait, said once */
+void x86_idle_say(void)
 {
-  uint64_t r;
-  int i;
-  if (speed[0].levels) {
-    r = rdmsr(TURBO_RATIO_LIMIT);
-    printk("Turbo, by the cores awake:");
-    for (i = 0; i < 8; i++, r >>= 8) { printk(" "); print_uint(r & 0xFF); }
-    printk("\n");
-  }
-  printk(deep ? "Idle processors: C6\n" : "Idle processors: HLT\n");
+  printk(deep ? "Idle processors sleep in C6\n" : "Idle processors wait in HLT\n");
 }
 
 /* processor n's idle loop, one turn: interrupts on, the next one waited
@@ -162,21 +152,4 @@ void x86_idle(int n)
   }
   __asm__ volatile ("monitor" : : "a"(watched), "c"(0), "d"(0));
   __asm__ volatile ("sti; mwait; cli" : : "a"(0x20), "c"(0));
-}
-
-/* "clocklog": every 5 s, the clock of a processor that worked for more
-   than a tenth of them (at its timer's interrupt; the trial) */
-void x86_speed_tick(int n)
-{
-  static struct { uint64_t a, m, t; uint32_t n; } last[MAXCPUS];
-  uint64_t a, m, t;
-  if (!x86_option_clocklog || !speed[n].left || ++last[n].n % 500) return;
-  a = rdmsr(APERF); m = rdmsr(MPERF); t = clock_tsc();
-  if (last[n].t && (m - last[n].m) * 10 > t - last[n].t) {
-    printk("clock: processor "); print_uint(n); printk(": ");
-    print_uint((uint32_t)((a - last[n].a) * (clock_tsc_hz / 1000000) / (m - last[n].m)));
-    printk(" MHz, awake ");
-    print_uint((uint32_t)((m - last[n].m) * 100 / (t - last[n].t))); printk("%\n");
-  }
-  last[n].a = a; last[n].m = m; last[n].t = t;
 }

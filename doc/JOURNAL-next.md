@@ -7876,3 +7876,21 @@ row was 24 GB away. Made to happen in QEMU (8 processors, a page that adds a par
 at the same instruction after 122 pictures; with the fix, 1201 pictures shown in 40 s, none lost.
 **Fix.** Every length read before the runtime is released; the four records registered as roots, so that their pixels stay.
 **Lesson.** Between `caml_enter_blocking_section` and its end no `Field`, nor a macro that hides one.
+
+## 2027-01-02 — bench slower on the PC itself than in QEMU on it: the turbo that idle processors used up (mynos-sx86)
+
+**Symptom.** The ASUS TUF (i7-12650H, 16 processors): `bench cpu` 791 started from a stick, 1040-1060 in QEMU on the same PC.
+**Diagnosis.** Each processor's true clock, measured as it starts (APERF, MPERF), and on which ones bench ran (the idle time in `/proc/stat`).
+Two causes. Processor 0 was at 4.6 GHz as the firmware left it, the others at 2.2-3.7. And the turbo's limit falls as more cores are
+awake (MSR 0x1AD there: 4.7 GHz with two, 4.4 with four, 4.1 with more): a processor idle in HLT (C1) counts as awake, so all did,
+always, and one that worked had 4.07 GHz.
+**Not the cause.** The slow E-cores: bench never ran there (processor 1, and 2, are the first that idle).
+**Fix.** HWP turned on, on every processor, its whole range, speed preferred; a processor idle for more than a turn of its timer (10 ms)
+sleeps in MWAIT's C6, processor 0 never. `nohwp` and `nodeep` on the kernel's line leave each out.
+**Measured.** There, HLT and C6: 4.07 and 4.43-4.55 GHz while bench runs, `bench cpu` 922 and 1016, `system` 1080 and 1162 (an IPC round
+trip 2.6 and 2.5 us: C6's 170 us to wake are not met by what runs often). One run of each. The PC was on mains power; what it draws was not measured.
+**Trap.** HWP's preference in the middle (0x80, Linux's balance_performance) took processor 0 from 4.6 GHz down to 3.8, and hid in the
+first trial what C6 gives: one setting at a time.
+**Trap.** `/proc/stat` showed every idle processor 20% busy: the kernel's counters gave the TSC since power-on as the time passed, 20 s of
+firmware and GRUB with it. Now since the kernel's start.
+**To try the C6 path in QEMU:** `-cpu host,migratable=no,+monitor -overcommit cpu-pm=on` (without it the guest has no MWAIT).

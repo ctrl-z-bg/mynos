@@ -300,7 +300,6 @@ void smp_interrupt(uint64_t vector)
     processTable[c->process]->cpuTicks += 10;     /* PIT ticks: 1 ms */
   if (vector == VEC_TIMER && c->thread)
     c->thread->cpuTicks += 10;                    /* and its thread's */
-  if (vector == VEC_TIMER) x86_speed_tick((int)c->id);
   sched();
 }
 
@@ -483,7 +482,7 @@ void arch_smp_start(void)
   printk("Processor 0");
   x86_speed_say(0);
   printk("\n");
-  x86_speed_turbo();
+  x86_idle_say();
   boot_exit();
   lapic = PHYS_TO_VIRT(rdmsr(0x1B) & 0xFFFFF000);
   lapic_enable();
