@@ -206,6 +206,7 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
     for (i = 0; i < ncpus && i < KSTAT_CPUS; i++)
       if (cpus[i].thread == cpus[i].idle && k.cpu[i].idle_since)
         k.cpu[i].idle_cycles += k.cycles - k.cpu[i].idle_since;
+    k.cycles -= kstat_start;
     if (n && copy_to_user((void *)arg1, &k, n)) return MYNOS_ERR_INVALID;
     return sizeof kstat;
   }

@@ -4,6 +4,9 @@
 answering, and its full screen in MyNOS's Terminal (the logo, the prompt, the answers), with your own account;
 bash and BusyBox for its Bash tool.
 
+**The short way:** the package `talos` does all of this (`pkg install talos`, then `talos`; not published
+yet). This page is the same by hand.
+
 **What you need:**
 
 - MyNOS 2.1 on x86-64 (a PC, or QEMU with `CPU=host`); about 400 MB free on the disk;
@@ -68,11 +71,11 @@ MyNOS has not yet.
 
 ## 5. Starting it
 
-Your account: on your PC, `claude setup-token` (after a login in its browser) gives a token for your
-subscription; put it in `/home/user/.claude/token`, a file only you read. An API key works too, as
-`ANTHROPIC_API_KEY`. Copy [claude-code.sh](claude-code.sh) to `/home/user/claude.sh`, the launcher: it
-gives Claude Code the token, its shell (`CLAUDE_CODE_SHELL`: `/usr/local/bin/bash`), the BusyBox folder
-(`CLAUDE_ENV_FILE`) and no updater (it would put another binary in this one's place).
+Your account is Claude Code's to ask: `/login` in its full screen (a link to open in a browser, on any
+device, and a code to paste back: not tried on MyNOS yet), or an API key as `ANTHROPIC_API_KEY`. Copy
+[claude-code.sh](claude-code.sh) to `/home/user/claude.sh`, the launcher: it gives Claude Code its shell
+(`CLAUDE_CODE_SHELL`: `/usr/local/bin/bash`), the BusyBox folder (`CLAUDE_ENV_FILE`) and no updater (it
+would put another binary in this one's place).
 
 <!-- not run -->
 ```
@@ -95,7 +98,7 @@ Linux. The console, in text mode, has no Unicode: use the Terminal.
 - A line "Linux syscall N not implemented": a call of Linux's that MyNOS has not yet; the program goes on
   with ENOSYS. Say which (a bead), with the program. Claude Code makes two at its start (294 inotify_init1,
   327 preadv2) and does without them.
-- "Not logged in · Please run /login": no `/home/user/.claude/token` (or it is empty), and no
+- "Not logged in · Please run /login": sign in with `/login` in its full screen (the Terminal), or set
   `ANTHROPIC_API_KEY`.
 - Its Bash tool says "tar: command not found" (or another BusyBox command): it was not started by
   `claude.sh` (no `CLAUDE_ENV_FILE`), or `/home/user/.claude/busybox-path.sh` is not there.

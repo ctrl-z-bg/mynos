@@ -21,6 +21,7 @@
 #include "kutils.h"
 #include "mem/mem.h"
 #include "boot.h"
+#include "speed.h"
 
 #define MB1_MAGIC 0x2BADB002
 #define MB2_MAGIC 0x36D76289
@@ -326,19 +327,26 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
 }
 
 /* "nopit" on the kernel's command line: the PIT taken for one that does
-   not count (clock.c's way tried where it does) */
+   not count (clock.c's way tried where it does); "nohwp", "nodeep": speed.c */
 int x86_option_nopit;
-static void options(const multiboot_info_t * mb)
+static int option(const multiboot_info_t * mb, const char * w)
 {
-  const char * s, * w = "nopit";
+  const char * s;
   int i;
-  if (!(mb->flags & 0x4)) return;
+  if (!(mb->flags & 0x4)) return 0;
   for (s = (const char *)(vaddr_t)mb->cmdline; *s; s++) {
     for (i = 0; w[i] && s[i] == w[i]; i++) ;
     if (!w[i] && (s[i] == 0 || s[i] == ' ') &&
         (s == (const char *)(vaddr_t)mb->cmdline || s[-1] == ' '))
-      x86_option_nopit = 1;
+      return 1;
   }
+  return 0;
+}
+static void options(const multiboot_info_t * mb)
+{
+  x86_option_nopit = option(mb, "nopit");
+  x86_option_nohwp = option(mb, "nohwp");
+  x86_option_nodeep = option(mb, "nodeep");
 }
 
 /* start.asm's: the information in Multiboot 1's form, the memory's size

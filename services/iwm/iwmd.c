@@ -1438,6 +1438,10 @@ struct bss {
 #define MAX_BSS 64
 static struct bss bsses[MAX_BSS];
 static int nbss, nframes;
+static long long scanned_at;                    /* (the list's last scan) */
+#define SCAN_OLD_US 15000000LL                  /* (an older list: scanned again before a join, as a
+                                                   router started again may be on another channel;
+                                                   the retries, every 20 s, always: mynos-hgx9) */
 static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 
 static int phy_rssi(const struct iwm_rx_phy_info * p)
@@ -1634,6 +1638,7 @@ static int lmac_scan(void)
   req->channel_opt[1].non_ebs_ratio = 1;
   pthread_mutex_lock(&qlock);
   nbss = 0;
+  scanned_at = now_us();
   pthread_mutex_unlock(&qlock);
   nframes = 0;
   scan_complete = 0;
@@ -2269,7 +2274,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   long long t0 = now_us();
   leave(1);
   for (k = 0; k < 2 && found < 0; k++) {
-    if (k == 1 || !nbss) lmac_scan();
+    if (k == 1 || !nbss || now_us() - scanned_at > SCAN_OLD_US) lmac_scan();
     pthread_mutex_lock(&qlock);
     for (i = 0; i < nbss; i++) if (!strcmp(bsses[i].ssid, ssid) && bsses[i].channel) { found = i; break; }
     if (found >= 0) lk.b = bsses[found];
