@@ -6,12 +6,14 @@
      stress [N]                the test, its rounds N times (default 1)
      stress client PORT SIZE   a child: sends SIZE bytes to PORT, checks the
                                reply, exits 0 when it is right
+     stress connect PORT       a child: one connection, the kernel's own call
      stress badptr PORT        a child: passes bad pointers to the kernel
 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <mynos.h>
@@ -397,6 +399,30 @@ static int ipc_rounds(int port, int rounds) {
   return bad;
 }
 
+/* more connectors than wait at a port (10: port.h's MAXREQ), before it
+   listens: the kernel refuses one more at once (BUSY), and the library waits
+   its turn, so each is served. When it did not, a service that registered
+   its name while many others did ended at boot (mynos-k9ey) */
+#define CROWD 14
+static int crowd(int port) {
+  int pids[CROWD], k, st, busy = 0, bad = 0;
+  char ps[16];
+  char * client[] = { "stress", "client", ps, "100", NULL };
+  char * raw[] = { "stress", "connect", ps, NULL };
+  snprintf(ps, sizeof ps, "%d", port);
+  for (k = 0; k < CROWD; k++) pids[k] = spawn_child(client);
+  for (k = 0; k < 50 && !busy; k++) {           /* (once ten of them are there) */
+    int pid = spawn_child(raw), i;
+    for (i = 0; i < 20 && waitpid(pid, &st, WNOHANG) != pid; i++) mynos_sleep(50000);
+    if (i == 20) { kill(pid, SIGKILL); waitpid(pid, &st, 0); }   /* (it waited: one of the ten) */
+    else busy = WIFEXITED(st) && WEXITSTATUS(st) == 20;
+  }
+  for (k = 0; k < CROWD; k++) if (pids[k] < 0 || !serve(port)) bad++;
+  for (k = 0; k < CROWD; k++)
+    if (waitpid(pids[k], &st, 0) != pids[k] || !WIFEXITED(st) || WEXITSTATUS(st) != 0) bad++;
+  return busy && !bad;
+}
+
 /* ---- timers and threads ---- */
 
 #define NTHREADS 16
@@ -524,6 +550,7 @@ static int test(void) {
      batch come one after the other, not together): until nothing grows for
      three, 20 at most, so that what leaks at each still shows below */
   base = free_pages();
+  crowd(port);                     /* (the most processes at once: the peak of the kernel's memory) */
   for (i = same = 0; i < 20 && same < 3; i++) {
     unsigned int now;
     ipc_rounds(port, NSIZES / BATCH);
@@ -536,6 +563,7 @@ static int test(void) {
 
   check("IPC: 120 clients, 1 B to 64 KB, 4 at a time",
         ipc_rounds(port, 30 * repeat) == 0);
+  check("a port with its queue full: each gets its turn", crowd(port));
   {
     int ok = 1;
     for (i = 0; i < 20 * repeat; i++) ok &= timer_round(i & 1);
@@ -577,6 +605,8 @@ static int test(void) {
 int main(int argc, char ** argv) {
   if (argc == 4 && !strcmp(argv[1], "client"))
     return client(atoi(argv[2]), (unsigned int)atoi(argv[3]));
+  if (argc == 3 && !strcmp(argv[1], "connect"))         /* without the library's wait */
+    return native(22, atoi(argv[2]), 0, 0) == MYNOS_ERR_BUSY ? 20 : 0;
   if (argc == 3 && !strcmp(argv[1], "badptr"))
     return badptr(atoi(argv[2]));
   if (argc == 4 && !strcmp(argv[1], "unpriv"))
