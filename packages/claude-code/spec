@@ -1,0 +1,18 @@
+# The package claude-code (tools/pkg-build.sh): Claude Code on MyNOS
+# (mynos-n1kt.5). Anthropic's binary is not in it: claude.ml downloads it
+# from npm at the first run (the version it names, checked by SHA-512)
+# into ~/.claude/mynos, and starts it with bash and BusyBox for its Bash
+# tool (doc/guides/claude-code.md)
+NAME=claude-code
+VERSION=2.1.358
+DESCRIPTION='Claude Code, the coding agent by Anthropic, on MyNOS (x86-64): its Linux build, downloaded from npm at the first run and checked, then started with bash and BusyBox for its Bash tool and a memory telling it that this is MyNOS; with your own account (a token from claude setup-token in ~/.claude/token, or an API key)'
+CATEGORY=programming
+LICENSE='MIT (this launcher); Claude Code itself is not in the package: it is downloaded from npm under the terms of Anthropic'
+LIBRARIES='unix'
+SRC=packages/claude-code
+SOURCES='claude.ml'
+COMMANDS='claude'
+DEPENDS='bash busybox'
+EXTRA='packages/claude-code/busybox-path.sh packages/claude-code/CLAUDE.md'
+DOC=packages/claude-code/README.md
+PRIMITIVES=tree
