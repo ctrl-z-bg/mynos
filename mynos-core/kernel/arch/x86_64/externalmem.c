@@ -31,7 +31,7 @@ static paddr_t space_of(pid_t pid)
 
 static void setExternal(pid_t pid, vaddr_t va, paddr_t frame, pte_t flags)
 {
-  *arch_pte_make_in(space_of(pid), va) = frame | flags;
+  pte_set(arch_pte_make_in(space_of(pid), va), frame | flags);
 }
 
 /* the sender's page given to the receiver [pid], into its new region
@@ -55,7 +55,7 @@ static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t m
       return 0;
     }
     if (*pte & PF_READWRITE) {
-      *pte = (*pte | PF_COW) & ~(pte_t)PF_READWRITE;
+      pte_set(pte, (*pte | PF_COW) & ~(pte_t)PF_READWRITE);
       INVALIDATE_THE_CACHE(sender);
     }
     frame = PTE_FRAME(*pte);
@@ -66,7 +66,7 @@ static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t m
     if (*pte & PF_COW) __mem_cowManager(sender);
     pte = arch_pte(sender);
     if (!(*pte & PF_SHARED)) {
-      *pte |= PF_SHARED;
+      pte_set(pte, *pte | PF_SHARED);
       INVALIDATE_THE_CACHE(sender);
     }
     frame = PTE_FRAME(*pte);
@@ -109,5 +109,5 @@ pte_t * __mem_externalPTE(pid_t pid, vaddr_t laddr)
 
 void __mem_setExternalPTE(pid_t pid, vaddr_t laddr, pte_t entry)
 {
-  *arch_pte_make_in(space_of(pid), laddr) = entry;
+  pte_set(arch_pte_make_in(space_of(pid), laddr), entry);
 }

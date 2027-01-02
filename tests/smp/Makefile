@@ -13,7 +13,7 @@ LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink
 
-all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness compat32 dmapages rusage
+all: smp kcount heap clock argrace ipchigh gsbase thsig sigflood lateness compat32 dmapages rusage rss
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
@@ -64,8 +64,13 @@ kcount: kcount.o ../../mynos-lib/lib/libmynos.a
 rusage: rusage.o ../../mynos-lib/lib/libmynos.a
 	$(CC) rusage.o -o rusage $(LDFLAGS)
 
+# a process's pages in memory, as procstat says them (mynos-1ryo):
+# tools/run-tests.sh, lane a
+rss: rss.o ../../mynos-lib/lib/libmynos.a
+	$(CC) rss.o -o rss $(LDFLAGS)
+
 smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
 clean:
-	rm -f *~ *.o *.cm[io] smp kcount rusage heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte
+	rm -f *~ *.o *.cm[io] smp kcount rusage rss heap clock argrace ipchigh gsbase thsig sigflood argchild argchild.h smpwork.byte

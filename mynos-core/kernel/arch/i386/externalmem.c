@@ -106,7 +106,7 @@ static int32_t __setExternalProcessPage(pid_t pid, uint32_t table,
   }
 
   pt = __EXTERNAL_VMSPACE_PAGE;
-  pt[entry] = (phyPage<<12) | flags;
+  pte_set(&pt[entry], (phyPage<<12) | flags);
 
   return 0;
 }

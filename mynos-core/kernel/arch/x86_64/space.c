@@ -104,6 +104,22 @@ static int isRamdiskFrame(paddr_t f)
 #endif
 }
 
+/* an entry counted in its page table's used (physicalmem.h): a user
+   frame, not the RAM disk's (what __OS_residentPages always counted) */
+static int counted(pte_t e)
+{
+  return HAS_FRAME(e) && (e & PF_USER) && !isRamdiskFrame(PTE_FRAME(e));
+}
+
+/* (paging.h) every table is reached through the direct map: the entry's
+   address says its table's frame */
+void pte_set(pte_t * p, pte_t v)
+{
+  int d = counted(v) - counted(*p);
+  if (d) pmem_usedAdd((uint32_t)(((paddr_t)p - DIRECT_MAP) >> 12), d);
+  *p = v;
+}
+
 /* a new space: the kernel's half shared, the process's PDPT empty */
 static paddr_t new_space(void)
 {
@@ -256,14 +272,14 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
     if (!prot) continue;
     if (!file) {
       if ((e = arch_pte_make_in(top, va)) == NULL) goto nomem;
-      *e = mem_protFlags(prot) | PF_LOGICAL_PRESENT;
+      pte_set(e, mem_protFlags(prot) | PF_LOGICAL_PRESENT);
       continue;
     }
     {
       paddr_t f = new_frame();
       e = f ? arch_pte_make_in(top, va) : NULL;
       if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
-      *e = f | PF_PRESENT | mem_protFlags(prot);
+      pte_set(e, f | PF_PRESENT | mem_protFlags(prot));
     }
   }
   for (i = 0; i < eh.phnum; i++) {
@@ -284,13 +300,13 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   for (va = ustackBottom; va < ustackTop - stack.npages * PAGE_SIZE; va += PAGE_SIZE) {
     pte_t * e = arch_pte_make_in(top, va);
     if (e == NULL) goto nomem;
-    *e = mem_protFlags(RG_READ | RG_WRITE) | PF_LOGICAL_PRESENT;
+    pte_set(e, mem_protFlags(RG_READ | RG_WRITE) | PF_LOGICAL_PRESENT);
   }
   for (; stackPages < stack.npages; stackPages++, va += PAGE_SIZE) {
     paddr_t f = (paddr_t)stack.page[stackPages] - DIRECT_MAP;
     pte_t * e = arch_pte_make_in(top, va);
     if (e == NULL) goto nomem;
-    *e = f | PF_PRESENT | mem_protFlags(RG_READ | RG_WRITE);
+    pte_set(e, f | PF_PRESENT | mem_protFlags(RG_READ | RG_WRITE));
   }
 
   /* the process information and the first thread's kernel stack: the
@@ -363,6 +379,7 @@ static void freeSpace(paddr_t top)
   pte_t * pml4 = PHYS_TO_VIRT(top);
   pte_t * pdpt = PHYS_TO_VIRT(PTE_FRAME(pml4[0]));
   int i, j, k;
+  uint32_t n;
   for (i = 0; i < 512; i++) {
     pte_t * pd;
     if (!(pdpt[i] & PF_PRESENT)) continue;
@@ -371,8 +388,22 @@ static void freeSpace(paddr_t top)
       pte_t * pt;
       if (!(pd[j] & PF_PRESENT)) continue;
       pt = PHYS_TO_VIRT(PTE_FRAME(pd[j]));
+      n = 0;
       for (k = 0; k < 512; k++)
-	if (HAS_FRAME(pt[k])) unsetFrame(PTE_FRAME(pt[k]));
+	if (HAS_FRAME(pt[k])) {
+	  n += counted(pt[k]);
+	  unsetFrame(PTE_FRAME(pt[k]));
+	}
+      /* (the table's count as it should be: every entry written through
+	 pte_set. Said, never mended: a count off is a write that bypassed
+	 it, the test suite's to find, mynos-1ryo) */
+      if (n != pmem_used(PTE_FRAME(pd[j]) >> 12)) {
+	printk("rss: a page table of ");
+	print_uint(n);
+	printk(" user frames counted ");
+	print_uint(pmem_used(PTE_FRAME(pd[j]) >> 12));
+	print_char('\n');
+      }
       unsetFrame(PTE_FRAME(pd[j]));
     }
     unsetFrame(PTE_FRAME(pdpt[i]));
@@ -401,11 +432,13 @@ void freeAddressSpace(process_descriptor_t * d)
   d->processData = NULL;
 }
 
+/* (the sum of its page tables' counts, pte_set's: one word for 2 MB, not
+   one for each page, under the big lock: mynos-1ryo) */
 uint32_t __OS_residentPages(process_descriptor_t * p)
 {
   pte_t * pml4, * pdpt;
   uint32_t n = 0;
-  int i, j, k;
+  int i, j;
   if (p == NULL || !p->isAlive || p->tss == NULL) return 0;
   pml4 = PHYS_TO_VIRT(THREAD_SPACE(p->tss));
   pdpt = PHYS_TO_VIRT(PTE_FRAME(pml4[0]));
@@ -414,13 +447,7 @@ uint32_t __OS_residentPages(process_descriptor_t * p)
     if (!(pdpt[i] & PF_PRESENT)) continue;
     pd = PHYS_TO_VIRT(PTE_FRAME(pdpt[i]));
     for (j = 0; j < 512; j++) {
-      pte_t * pt;
-      if (!(pd[j] & PF_PRESENT)) continue;
-      pt = PHYS_TO_VIRT(PTE_FRAME(pd[j]));
-      for (k = 0; k < 512; k++)
-	if (HAS_FRAME(pt[k]) && (pt[k] & PF_USER) &&
-	    !isRamdiskFrame(PTE_FRAME(pt[k])))
-	  n++;
+      if (pd[j] & PF_PRESENT) n += pmem_used(PTE_FRAME(pd[j]) >> 12);
     }
   }
   return n;
@@ -445,7 +472,7 @@ vaddr_t __OS_mapRamdisk(void)
   for (i = 0; i < npages; i++) {
     vaddr_t va = RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE;
     paddr_t f = (paddr_t)BOOT_PA(ramdisk) + (paddr_t)i * PAGE_SIZE;
-      *arch_pte_make_in(top, va) = f | PF_PRESENT | PF_USER | PF_SHARED | PF_NX;
+      pte_set(arch_pte_make_in(top, va), f | PF_PRESENT | PF_USER | PF_SHARED | PF_NX);
   }
   return RAMDISK_BASE;
 #else
@@ -487,23 +514,23 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
       for (k = 0; k < 512; k++) {
 	pte_t e = spt[k];
 	if (IS_NOACCESS_ENTRY(e)) {           /* no access: the frame shared */
-	  dpt[k] = e;
+	  pte_set(&dpt[k], e);
 	  pmem_set(PTE_FRAME(e) >> 12);
 	  continue;
 	}
-	if (!(e & PF_PRESENT)) { dpt[k] = e; continue; }
+	if (!(e & PF_PRESENT)) { pte_set(&dpt[k], e); continue; }
 	if (!(e & PF_USER)) {                 /* the kernel's: a copy */
 	  paddr_t f = new_frame();
 	  if (f == 0) { nomem = 1; break; }
 	  kmemcpy(PHYS_TO_VIRT(f), PHYS_TO_VIRT(PTE_FRAME(e)), PAGE_SIZE);
-	  dpt[k] = f | PTE_FLAGS(e);
+	  pte_set(&dpt[k], f | PTE_FLAGS(e));
 	  continue;
 	}
 	if (!(e & PF_SHARED) && (e & PF_READWRITE) && !(e & PF_COW)) {
 	  e = (e | PF_COW) & ~(pte_t)PF_READWRITE;
-	  spt[k] = e;
+	  pte_set(&spt[k], e);
 	}
-	dpt[k] = e;
+	pte_set(&dpt[k], e);
 	if (!isRamdiskFrame(PTE_FRAME(e))) pmem_set(PTE_FRAME(e) >> 12);
       }
       if (nomem) break;
