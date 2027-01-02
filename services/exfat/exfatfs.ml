@@ -379,7 +379,7 @@ let bad_in_name = function '\000' .. '\031' | '"' | '*' | '/' | ':' | '<' | '>' 
 
 (* one that a damaged disk, or one made on purpose, may have and no program may
    see: cut by C at its NUL it is the folder itself, or it leads elsewhere *)
-let misleading name = name = "." || name = ".." || String.exists (fun c -> c < ' ' || c = '/') name
+let misleading name = Fs.misleading name || String.exists (fun c -> c < ' ') name
 
 (* UTF-16, as on the disk *)
 let units name =

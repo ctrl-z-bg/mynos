@@ -351,7 +351,7 @@ without a leading slash; `""` is its root.
 | 2 | `read` | `(fd:I,max:I)` | `S`: up to 16,384 bytes; `""` at the end | yes |
 | 3 | `write` | `(fd:I,data:S)` | `I`: bytes written | |
 | 4 | `seek` | `(fd:I,offset:I,whence:I)` | `I`: the new position | yes |
-| 5 | `list` | `path:S` | `L<(name:S,size:I)>`, size −1: a directory | yes |
+| 5 | `list` | `path:S` | `L<(name:S,size:I)>`, size −1: a directory. Never a name that is empty, `.`, `..`, or has a `/` or a NUL, whatever the disk or the other machine has (`Fs`, mynos-jdu2) | yes |
 | 6 | `remove` | `path:S` | `U` | |
 | 7 | `mkdir` | `path:S` | `U` | |
 | 8 | `rmdir` | `path:S` (empty) | `U` | |
