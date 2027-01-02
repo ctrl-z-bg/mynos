@@ -627,7 +627,7 @@ int fallocate(int fd, int mode, off_t off, off_t len)
    kernel's lock. Wine's NtYieldExecution asks twice at each sched_yield,
    and wined3d's thread yielding in a loop for its command thread kept
    every other processor waiting for the lock: Direct3D 0-1 frames a
-   second, 32 now (mynos-5xe5) */
+   second, 24-32 now (mynos-5xe5) */
 int getrusage(int who, struct rusage * ru)
 {
   unsigned int st[6];
