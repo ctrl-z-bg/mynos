@@ -46,49 +46,37 @@ let model d name =
   | exception _ -> kind_name name
 
 (* {1 Volumes}: where a disk's FAT volume starts (the whole disk, or the
-   first FAT partition of its MBR), as fatfs reads it (services/fs/drives.ml) *)
+   first FAT partition of its MBR or its GPT), as fatfs reads it
+   (services/fs/drives.ml); the tables read by Parttab *)
 
-let fat_types = [ 0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E ]
+let fat_types = Parttab.fat_types
+let is_bpb = Parttab.is_bpb
+let u64 = Parttab.u64
+let esp_type = Parttab.esp
+let data_type = Parttab.basic_data
 
-let is_bpb s = u16 s 11 = 512 && List.mem (u8 s 13) [ 1; 2; 4; 8; 16; 32; 64; 128 ] && (u8 s 16 = 1 || u8 s 16 = 2)
-
+(* sector 0's entries: (type, first sector, sectors) *)
 let partitions s0 =
-  if u16 s0 510 <> 0xAA55 then []
-  else List.filter_map (fun i ->
-      let e = 446 + 16 * i in
-      if u8 s0 (e + 4) = 0 then None else Some (u8 s0 (e + 4), u32 s0 (e + 8), u32 s0 (e + 12))) [ 0; 1; 2; 3 ]
-
-(* 64 bits (an i386's: the low 30, disks of 512 GB) *)
-let u64 s i = if Sys.int_size > 32 then u32 s i lor ((u32 s (i + 4)) lsl 32) else u32 s i
-
-(* a GPT (mynos-85gq: a machine's own disk): its protective MBR (0xEE) and
-   its primary header; its entries: (type GUID's bytes, first, last sector) *)
-let esp_type = "\x28\x73\x2A\xC1\x1F\xF8\xD2\x11\xBA\x4B\x00\xA0\xC9\x3E\xC9\x3B"
-let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7"
+  List.map (fun (p : Parttab.part) -> (p.mbr_type, p.first, p.last - p.first + 1)) (Parttab.mbr_entries s0)
 
 let is_protective s0 = List.exists (fun (t, _, _) -> t = 0xEE) (partitions s0)
 
-let gpt_header h = String.length h >= 92 && String.sub h 0 8 = "EFI PART"
+let gpt_header = Parttab.is_gpt_header
 
-(* the entries a header [h] points to *)
+let reader d = fun lba n -> Block.read d lba n
+
+(* the entries a GPT header [h] points to: (type GUID's bytes, first, last sector) *)
 let gpt_entries d h =
-  let at = u64 h 72 and n = min (u32 h 80) 128 and size = u32 h 84 in
-  if size < 128 || size > 512 || 512 mod size <> 0 || at < 2 || at >= Block.sectors d then []
-  else
-    let per = 512 / size in
-    let e = Block.read d at ((n + per - 1) / per) in
-    List.filter_map (fun i ->
-        let o = i * size in
-        let t = String.sub e o 16 in
-        if t = String.make 16 '\000' then None else Some (t, u64 e (o + 32), u64 e (o + 40)))
-      (List.init n Fun.id)
+  List.map (fun (p : Parttab.part) -> (p.type_guid, p.first, p.last))
+    (Parttab.gpt_entries (reader d) ~sectors:(Block.sectors d) h)
+
+let table d = Parttab.read (reader d) ~sectors:(Block.sectors d)
 
 let gpt_partitions d =
-  let s0 = Block.read d 0 1 in
-  if not (u16 s0 510 = 0xAA55 && is_protective s0) then []
-  else
-    let h = Block.read d 1 1 in
-    if gpt_header h then gpt_entries d h else []
+  match table d with
+  | Some { Parttab.scheme = Parttab.Gpt; parts; _ } ->
+    List.map (fun (p : Parttab.part) -> (p.type_guid, p.first, p.last)) parts
+  | _ -> []
 
 let fat_base d =
   let s0 = Block.read d 0 1 in
@@ -163,9 +151,7 @@ let ext2_mynos d =
 let probe_name = "IMGPROBE.TMP"
 let probe_short = "IMGPROBETMP"
 
-let random_bytes n =
-  try In_channel.with_open_bin "/dev/urandom" (fun ic -> really_input_string ic n)
-  with _ -> Random.self_init (); String.init n (fun _ -> Char.chr (Random.int 256))
+let random_bytes = Parttab.random_bytes
 
 let holds_probe d token =
   match fat_base d with

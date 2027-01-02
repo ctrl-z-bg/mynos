@@ -2,7 +2,7 @@
 
 - **Issues:** mynos-onhm (this epic, steps .1 to .9), mynos-85gq (the installer)
 - **Date:** 2027-01-02
-- **Status:** proposed. The scope is the owner's (2027-01-02): all four ways
+- **Status:** accepted: the six choices as proposed (the owner, 2027-01-02). The scope is the owner's: all four ways
   of choosing the disk in the installer, FAT32, ext2 and exFAT made by MyNOS,
   a command and a window
 - **Before it:** `ext2-system-disk.md` (a system disk of two partitions),

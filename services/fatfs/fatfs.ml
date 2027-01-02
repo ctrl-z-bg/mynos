@@ -1451,7 +1451,7 @@ let eject caller =
         else if alive d.client then d.client :: l else l) descs []);
     if Sectors.owes sectors > 0 then raise (Status Fs.io);
     let say m = Mynos.log ("fatfs: " ^ m) in
-    ended := if Drives.let_go ~say ~at:("/mnt/" ^ device) device then `Ejected else `Waits
+    ended := if Drives.let_go ~eject:(not (Drives.from_disks caller)) ~say ~at:("/mnt/" ^ device) device then `Ejected else `Waits
   | _ -> raise (Status denied)
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->

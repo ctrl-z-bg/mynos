@@ -102,14 +102,14 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 	../httpd/httpd.byte ../trace/traced.byte ../vncd/vncd.byte \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/board/boardd.byte \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
-	../services/fatfs/fatfs.byte ../services/ext2/ext2fs.byte ../services/exfat/exfatfs.byte ../services/ntfs/ntfsfs.byte ../services/ext4/ext4fs.byte ../services/secrets/secretsd.byte ../services/users/userd.byte ../services/svcfs/svcfs.byte ../services/procfs/procfs.byte ../services/logd/logd.byte
+	../services/fatfs/fatfs.byte ../services/ext2/ext2fs.byte ../services/exfat/exfatfs.byte ../services/ntfs/ntfsfs.byte ../services/ext4/ext4fs.byte ../services/secrets/secretsd.byte ../services/disks/disksd.byte ../services/users/userd.byte ../services/svcfs/svcfs.byte ../services/procfs/procfs.byte ../services/logd/logd.byte
 
 BIN = ocamlrun kilo ../services/users/login ../services/users/su ../services/users/sudo ../services/users/user.byte ../init/shutdown.byte ../init/reboot ../init/probation.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte ../gui/turnoff.byte \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
-	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../mounts/eject ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte ../hwsupport/hwsupport.byte ../hwsupport/hardware.byte \
+	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../mounts/eject ../services/disks/disk.byte ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte ../hwsupport/hwsupport.byte ../hwsupport/hardware.byte \
 	../services/approvals/approve.byte ../services/smb/smbfs.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
 	../services/pager/mapcat.byte ../editor/edit.byte ../sh/sh.byte ../shell/shell.byte \
 	../pkg/pkg.byte ../pkg/packages.byte ../pkg/apps.byte ocamlc.byte \
@@ -124,7 +124,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../third_party/num/nums.cma $(NUM_CMI) \
 	../graphics/graphics.cma ../graphics/graphics.cmi \
 	../mynos-runtime/primitives \
-	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/fs.cmi \
+	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/parttab.cmi ../mynos-lib/ocaml/diskctl.cmi ../mynos-lib/ocaml/fs.cmi \
 	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi ../mynos-lib/ocaml/save.cmi ../mynos-lib/ocaml/identity.cmi ../mynos-lib/ocaml/users.cmi \
 	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi ../mynos-lib/ocaml/usb.cmi \
 	../mynos-lib/ocaml/tracer.cmi ../mynos-lib/ocaml/json.cmi ../mynos-lib/ocaml/http.cmi \

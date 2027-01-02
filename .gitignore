@@ -246,6 +246,7 @@ tests/dyn/ocamlrun
 tests/usb/usbdev
 /tests/mounts/fencetry
 /services/fatfs/drives.ml
+/services/disks/drives.ml
 /services/ext2/drives.ml
 /services/exfat/drives.ml
 /services/ntfs/drives.ml
